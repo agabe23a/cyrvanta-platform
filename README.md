@@ -80,13 +80,36 @@ pytest
 python scripts/run_backtest.py
 ```
 
-### 5. Run Local Backend API Server (Demo Mode Only)
+### 5. Run CYRVANTA V2.0 (Backend + Frontend Together)
+
+#### Option A — Single Command Launcher (Recommended)
 
 ```bash
+./scripts/dev_start.sh
+```
+
+Then open **http://127.0.0.1:3000** (Public Homepage -> *Explore Platform* / *Get Started* / *Launch Instant Interactive Demo Workspace*).
+
+#### Option B — Separate Terminals (Full Control)
+
+Terminal 1 — FastAPI Backend (`:8000`, 68 OpenAPI endpoints):
+
+```bash
+source .venv/bin/activate
 uvicorn backend.main:app --reload --host 127.0.0.1 --port 8000
 ```
 
-API health checks: `GET http://127.0.0.1:8000/health` and `GET http://127.0.0.1:8000/health/ready`.
+Terminal 2 — Next.js 15 Web Application (`:3000`):
+
+```bash
+cd apps/web
+npm install   # first time only
+npm run dev
+```
+
+API docs & health probes:
+- Swagger UI: `http://127.0.0.1:8000/docs`
+- Health: `GET http://127.0.0.1:8000/health` and `GET http://127.0.0.1:8000/health/ready`
 
 ---
 
