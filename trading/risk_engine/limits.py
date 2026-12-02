@@ -1,4 +1,4 @@
-"""Deterministic risk limit configuration and kill-switch state."""
+"""Deterministic risk limit configuration, adaptive $10+ lot modes, and kill-switch state."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ from datetime import datetime
 
 from pydantic import BaseModel, Field, model_validator
 
-from shared.constants.markets import AutonomyMode
+from shared.constants.markets import AccountLotMode, AutonomyMode
 
 
 class RiskLimits(BaseModel):
@@ -17,13 +17,23 @@ class RiskLimits(BaseModel):
     max_drawdown_pct: float = Field(default=10.0, gt=0.0, le=30.0)
     max_exposure_pct: float = Field(default=30.0, gt=0.0, le=100.0)
     max_single_instrument_exposure_pct: float = Field(default=15.0, gt=0.0, le=50.0)
+    max_currency_concentration_pct: float = Field(default=25.0, gt=0.0, le=100.0)
+    max_strategy_exposure_pct: float = Field(default=25.0, gt=0.0, le=100.0)
+    max_correlation_threshold: float = Field(default=0.80, ge=0.30, le=1.0)
     max_open_positions: int = Field(default=3, ge=1, le=20)
     max_position_lots: float = Field(default=1.0, gt=0.0, le=10.0)
     min_risk_reward: float = Field(default=1.5, ge=1.0, le=10.0)
-    max_spread_pips: float = Field(default=3.0, gt=0.0, le=20.0)
+    max_spread_pips: float = Field(default=3.0, gt=0.0, le=100.0)
     max_data_age_seconds: int = Field(default=60, ge=5, le=600)
     duplicate_cooldown_seconds: int = Field(default=300, ge=0, le=86400)
     leverage: float = Field(default=30.0, gt=1.0, le=500.0)
+    # Adaptive micro-capital support (allows safe percentage risk down to $10 equity)
+    account_lot_mode: AccountLotMode = AccountLotMode.STANDARD
+    adaptive_micro_sizing: bool = True
+    # Economic calendar blackout gates
+    economic_blackout_enabled: bool = True
+    economic_pre_event_minutes: int = Field(default=15, ge=0, le=120)
+    economic_post_event_minutes: int = Field(default=15, ge=0, le=120)
     allow_live_trading: bool = False
 
     @model_validator(mode="after")

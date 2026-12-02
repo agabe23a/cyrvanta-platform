@@ -113,3 +113,27 @@ def mt5_tick(symbol: str) -> dict[str, Any]:
         "ask": float(tick.ask),
         "pip_size": 0.0001 if "JPY" not in symbol.upper() else 0.01,
     }
+
+
+@app.get("/symbols", dependencies=[Depends(_verify_bridge_auth)])
+def mt5_discover_symbols() -> dict[str, Any]:
+    """Discover broker-available symbols and contract specifications from Windows MT5."""
+    mt5 = _load_mt5()
+    symbols = mt5.symbols_get() or []
+    discovered = []
+    for sym in symbols:
+        if not getattr(sym, "visible", True):
+            continue
+        discovered.append(
+            {
+                "symbol": sym.name,
+                "contract_size": float(getattr(sym, "trade_contract_size", 100_000.0)),
+                "min_lot": float(getattr(sym, "volume_min", 0.01)),
+                "max_lot": float(getattr(sym, "volume_max", 50.0)),
+                "lot_step": float(getattr(sym, "volume_step", 0.01)),
+                "digits": int(getattr(sym, "digits", 5)),
+                "swap_long": float(getattr(sym, "swap_long", 0.0)),
+                "swap_short": float(getattr(sym, "swap_short", 0.0)),
+            }
+        )
+    return {"count": len(discovered), "symbols": discovered}

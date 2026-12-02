@@ -1,0 +1,374 @@
+"""Economic calendar provider adapters (Trading Economics, FMP, and transparent Demo Reference)."""
+
+from __future__ import annotations
+
+import time
+from abc import ABC, abstractmethod
+from datetime import datetime, timedelta
+from typing import Any
+
+import httpx
+
+from shared.utilities.time_utils import ensure_utc, utc_now
+from trading.economic_calendar.models import EconomicEvent, EconomicImpact, ReleaseStatus
+
+
+class EconomicCalendarProvider(ABC):
+    """Replaceable external economic calendar provider contract with caching & health state."""
+
+    provider_name: str
+    is_live_provider: bool = False
+
+    def __init__(self, *, cache_ttl_seconds: int = 180) -> None:
+        self._cache_ttl = cache_ttl_seconds
+        self._cache_expires_at: float = 0.0
+        self._cached_events: list[EconomicEvent] = []
+        self._request_count = 0
+        self._last_error: str | None = None
+        self._last_success_utc: datetime | None = None
+
+    @abstractmethod
+    def _fetch_raw(self, start_utc: datetime, end_utc: datetime) -> list[EconomicEvent]:
+        """Retrieve events directly from the upstream provider."""
+
+    def fetch_events(
+        self,
+        start_utc: datetime,
+        end_utc: datetime,
+        *,
+        force_refresh: bool = False,
+    ) -> list[EconomicEvent]:
+        now_mono = time.monotonic()
+        if not force_refresh and self._cached_events and now_mono < self._cache_expires_at:
+            return [
+                e
+                for e in self._cached_events
+                if ensure_utc(start_utc) <= ensure_utc(e.scheduled_utc) <= ensure_utc(end_utc)
+            ]
+        try:
+            self._request_count += 1
+            events = self._fetch_raw(ensure_utc(start_utc), ensure_utc(end_utc))
+            self._cached_events = events
+            self._cache_expires_at = now_mono + self._cache_ttl
+            self._last_error = None
+            self._last_success_utc = utc_now()
+            return events
+        except Exception as exc:
+            self._last_error = str(exc)
+            raise
+
+    def health_status(self) -> dict[str, Any]:
+        return {
+            "provider": self.provider_name,
+            "is_live_provider": self.is_live_provider,
+            "healthy": self._last_error is None,
+            "request_count": self._request_count,
+            "last_success_utc": self._last_success_utc.isoformat() if self._last_success_utc else None,
+            "last_error": self._last_error,
+        }
+
+
+class TradingEconomicsAdapter(EconomicCalendarProvider):
+    """Trading Economics REST API adapter (requires paid commercial license for SaaS redistribution)."""
+
+    provider_name = "trading_economics"
+    is_live_provider = True
+
+    def __init__(
+        self,
+        api_key: str,
+        *,
+        base_url: str = "https://api.tradingeconomics.com",
+        timeout_seconds: float = 10.0,
+        cache_ttl_seconds: int = 300,
+        transport: httpx.BaseTransport | None = None,
+    ) -> None:
+        super().__init__(cache_ttl_seconds=cache_ttl_seconds)
+        self._api_key = api_key
+        self._base_url = base_url.rstrip("/")
+        self._client = httpx.Client(timeout=timeout_seconds, transport=transport)
+
+    def _fetch_raw(self, start_utc: datetime, end_utc: datetime) -> list[EconomicEvent]:
+        d1 = start_utc.strftime("%Y-%m-%d")
+        d2 = end_utc.strftime("%Y-%m-%d")
+        url = f"{self._base_url}/calendar/country/All/{d1}/{d2}"
+        resp = self._client.get(url, params={"c": self._api_key, "f": "json"})
+        resp.raise_for_status()
+        items = resp.json()
+        events: list[EconomicEvent] = []
+        for row in items:
+            imp_num = int(row.get("Importance", 1) or 1)
+            impact = (
+                EconomicImpact.HIGH
+                if imp_num >= 3
+                else (EconomicImpact.MEDIUM if imp_num == 2 else EconomicImpact.LOW)
+            )
+            dt = ensure_utc(datetime.fromisoformat(str(row["Date"]).replace("Z", "+00:00")))
+            actual = row.get("Actual") or None
+            revised = row.get("Revised") or None
+            status = (
+                ReleaseStatus.REVISED
+                if revised
+                else (ReleaseStatus.RELEASED if actual else ReleaseStatus.SCHEDULED)
+            )
+            events.append(
+                EconomicEvent(
+                    event_id=f"te-{row.get('CalendarId', dt.timestamp())}",
+                    title=str(row.get("Event", "Economic Release")),
+                    country=str(row.get("Country", "Unknown")),
+                    currency=str(row.get("Currency", "USD")).upper()[:3],
+                    impact=impact,
+                    impact_color=impact.ui_color,
+                    scheduled_utc=dt,
+                    actual=str(actual) if actual is not None else None,
+                    previous=str(row.get("Previous")) if row.get("Previous") else None,
+                    revised_previous=str(revised) if revised else None,
+                    consensus=str(row.get("Forecast")) if row.get("Forecast") else None,
+                    source=str(row.get("Source", "Trading Economics")),
+                    release_status=status,
+                    data_source=self.provider_name,
+                    is_demo_reference=False,
+                )
+            )
+        return events
+
+
+class FMPCalendarAdapter(EconomicCalendarProvider):
+    """Financial Modeling Prep Economic Calendar API adapter (commercial agreement required for SaaS)."""
+
+    provider_name = "financial_modeling_prep"
+    is_live_provider = True
+
+    def __init__(
+        self,
+        api_key: str,
+        *,
+        base_url: str = "https://financialmodelingprep.com/api/v3",
+        timeout_seconds: float = 10.0,
+        cache_ttl_seconds: int = 300,
+        transport: httpx.BaseTransport | None = None,
+    ) -> None:
+        super().__init__(cache_ttl_seconds=cache_ttl_seconds)
+        self._api_key = api_key
+        self._base_url = base_url.rstrip("/")
+        self._client = httpx.Client(timeout=timeout_seconds, transport=transport)
+
+    def _fetch_raw(self, start_utc: datetime, end_utc: datetime) -> list[EconomicEvent]:
+        resp = self._client.get(
+            f"{self._base_url}/economic_calendar",
+            params={
+                "from": start_utc.strftime("%Y-%m-%d"),
+                "to": end_utc.strftime("%Y-%m-%d"),
+                "apikey": self._api_key,
+            },
+        )
+        resp.raise_for_status()
+        items = resp.json()
+        events: list[EconomicEvent] = []
+        for idx, row in enumerate(items):
+            raw_imp = str(row.get("impact", "Low")).lower()
+            impact = (
+                EconomicImpact.HIGH
+                if "high" in raw_imp
+                else (EconomicImpact.MEDIUM if "medium" in raw_imp else EconomicImpact.LOW)
+            )
+            dt = ensure_utc(datetime.fromisoformat(str(row["date"]).replace(" ", "T")))
+            actual = row.get("actual")
+            events.append(
+                EconomicEvent(
+                    event_id=f"fmp-{idx}-{int(dt.timestamp())}",
+                    title=str(row.get("event", "Macro Event")),
+                    country=str(row.get("country", "US")),
+                    currency=str(row.get("currency", "USD")).upper()[:3],
+                    impact=impact,
+                    impact_color=impact.ui_color,
+                    scheduled_utc=dt,
+                    actual=str(actual) if actual is not None else None,
+                    previous=str(row.get("previous")) if row.get("previous") is not None else None,
+                    consensus=str(row.get("estimate")) if row.get("estimate") is not None else None,
+                    source="Financial Modeling Prep",
+                    release_status=ReleaseStatus.RELEASED if actual is not None else ReleaseStatus.SCHEDULED,
+                    data_source=self.provider_name,
+                    is_demo_reference=False,
+                )
+            )
+        return events
+
+
+class DemoReferenceCalendarProvider(EconomicCalendarProvider):
+    """Transparent offline demonstration calendar used when no paid commercial API key is set."""
+
+    provider_name = "demo_reference"
+    is_live_provider = False
+
+    def _fetch_raw(self, start_utc: datetime, end_utc: datetime) -> list[EconomicEvent]:
+        anchor = utc_now().replace(minute=0, second=0, microsecond=0)
+        templates = [
+            (
+                -2,
+                "Eurozone Core CPI Flash (YoY)",
+                "Euro Area",
+                "EUR",
+                EconomicImpact.HIGH,
+                "2.7%",
+                "2.8%",
+                "2.7%",
+                "2.7%",
+                "Eurostat (Demo Ref)",
+                ReleaseStatus.REVISED,
+            ),
+            (
+                3,
+                "US Consumer Price Index (CPI YoY)",
+                "United States",
+                "USD",
+                EconomicImpact.HIGH,
+                None,
+                "2.6%",
+                None,
+                "2.5%",
+                "US Bureau of Labor Statistics (Demo Ref)",
+                ReleaseStatus.SCHEDULED,
+            ),
+            (
+                6,
+                "Federal Reserve Interest Rate Decision (FOMC)",
+                "United States",
+                "USD",
+                EconomicImpact.HIGH,
+                None,
+                "4.50%",
+                None,
+                "4.25%",
+                "Federal Reserve (Demo Ref)",
+                ReleaseStatus.SCHEDULED,
+            ),
+            (
+                22,
+                "ECB Monetary Policy Rate Decision",
+                "Euro Area",
+                "EUR",
+                EconomicImpact.HIGH,
+                None,
+                "3.15%",
+                None,
+                "3.00%",
+                "European Central Bank (Demo Ref)",
+                ReleaseStatus.SCHEDULED,
+            ),
+            (
+                28,
+                "UK Retail Sales (MoM)",
+                "United Kingdom",
+                "GBP",
+                EconomicImpact.MEDIUM,
+                None,
+                "0.3%",
+                None,
+                "0.4%",
+                "ONS (Demo Ref)",
+                ReleaseStatus.SCHEDULED,
+            ),
+            (
+                44,
+                "Japan National Core CPI (YoY)",
+                "Japan",
+                "JPY",
+                EconomicImpact.MEDIUM,
+                None,
+                "2.3%",
+                None,
+                "2.4%",
+                "Statistics Bureau of Japan (Demo Ref)",
+                ReleaseStatus.SCHEDULED,
+            ),
+            (
+                52,
+                "US Non-Farm Payrolls (NFP)",
+                "United States",
+                "USD",
+                EconomicImpact.HIGH,
+                None,
+                "212K",
+                "205K",
+                "190K",
+                "US Bureau of Labor Statistics (Demo Ref)",
+                ReleaseStatus.SCHEDULED,
+            ),
+            (
+                76,
+                "Australia Employment Change",
+                "Australia",
+                "AUD",
+                EconomicImpact.MEDIUM,
+                None,
+                "34.2K",
+                None,
+                "25.0K",
+                "ABS (Demo Ref)",
+                ReleaseStatus.SCHEDULED,
+            ),
+            (
+                120,
+                "Switzerland ZEW Expectations Survey",
+                "Switzerland",
+                "CHF",
+                EconomicImpact.LOW,
+                None,
+                "-4.2",
+                None,
+                "-2.0",
+                "UBS / CFA (Demo Ref)",
+                ReleaseStatus.SCHEDULED,
+            ),
+            (
+                192,
+                "Canada CPI Inflation (YoY)",
+                "Canada",
+                "CAD",
+                EconomicImpact.HIGH,
+                None,
+                "2.0%",
+                None,
+                "2.1%",
+                "Statistics Canada (Demo Ref)",
+                ReleaseStatus.SCHEDULED,
+            ),
+        ]
+
+        events: list[EconomicEvent] = []
+        for idx, (
+            offset_h,
+            title,
+            country,
+            currency,
+            impact,
+            actual,
+            prev,
+            rev_prev,
+            cons,
+            src,
+            st,
+        ) in enumerate(templates):
+            dt = anchor + timedelta(hours=offset_h)
+            if start_utc <= dt <= end_utc:
+                events.append(
+                    EconomicEvent(
+                        event_id=f"demo-econ-{idx + 1}",
+                        title=title,
+                        country=country,
+                        currency=currency,
+                        impact=impact,
+                        impact_color=impact.ui_color,
+                        scheduled_utc=dt,
+                        actual=actual,
+                        previous=prev,
+                        revised_previous=rev_prev,
+                        consensus=cons,
+                        source=src,
+                        release_status=st,
+                        data_source="demo_reference",
+                        is_demo_reference=True,
+                    )
+                )
+        return events

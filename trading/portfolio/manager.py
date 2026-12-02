@@ -1,4 +1,4 @@
-"""Portfolio management: internal position ledger, exposure, and asset-class allocation."""
+"""Portfolio management: internal position ledger, exposure, currency concentration & allocation."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from shared.models.trading import AccountSnapshot, Position
 
 
 class PortfolioManager:
-    """Maintains internal position state, exposure breakdown, and asset allocation."""
+    """Maintains internal position state, exposure breakdown, currency concentration & allocation."""
 
     def __init__(self, leverage: float = 30.0) -> None:
         self._leverage = leverage
@@ -38,6 +38,30 @@ class PortfolioManager:
             notional = (pos.volume_lots * spec.contract_size * pos.current_price) / self._leverage
             totals[spec.asset_class.value] = round(totals[spec.asset_class.value] + notional, 2)
         return totals
+
+    def exposure_by_strategy_usd(self) -> dict[str, float]:
+        """Compute leveraged notional exposure grouped by strategy_id."""
+        totals: dict[str, float] = {}
+        for pos in self._positions.values():
+            spec = get_instrument_spec(pos.symbol)
+            notional = (pos.volume_lots * spec.contract_size * pos.current_price) / self._leverage
+            totals[pos.strategy_id] = round(totals.get(pos.strategy_id, 0.0) + notional, 2)
+        return totals
+
+    def currency_concentration_pct(self, snapshot: AccountSnapshot) -> dict[str, float]:
+        """Decompose open FX positions into single-currency exposure % of equity."""
+        if snapshot.equity_usd <= 0:
+            return {}
+        ccy_usd: dict[str, float] = {}
+        for pos in self._positions.values():
+            spec = get_instrument_spec(pos.symbol)
+            notional = (pos.volume_lots * spec.contract_size * pos.current_price) / self._leverage
+            ccy_usd[spec.base_currency] = ccy_usd.get(spec.base_currency, 0.0) + notional
+            ccy_usd[spec.quote_currency] = ccy_usd.get(spec.quote_currency, 0.0) + notional
+        return {
+            ccy: round((usd / snapshot.equity_usd) * 100.0, 2)
+            for ccy, usd in sorted(ccy_usd.items(), key=lambda item: item[1], reverse=True)
+        }
 
     def allocation_percentages(self, snapshot: AccountSnapshot) -> dict[str, float]:
         """Compute portfolio allocation percentages across asset classes and unallocated cash."""

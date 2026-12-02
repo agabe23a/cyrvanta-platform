@@ -116,6 +116,9 @@ class RiskEngine:
         latest_tick: Tick,
         *,
         now: datetime | None = None,
+        active_blackout_events: list[str] | None = None,
+        symbol_correlations: dict[str, float] | None = None,
+        strategy_exposure_usd: float = 0.0,
     ) -> RiskApproval:
         """Run all deterministic risk checks and issue a RiskApproval verdict."""
         ref_now = ensure_utc(now) if now is not None else utc_now()
@@ -212,9 +215,13 @@ class RiskEngine:
             threshold=self.limits.max_data_age_seconds,
         )
 
-        # 6. Spread check
+        # 6. Spread check (category-aware: honors exotic pair wider natural spreads when within spec)
         spec = get_instrument_spec(order.symbol)
-        spread_limit = min(self.limits.max_spread_pips, spec.default_max_spread_pips)
+        spread_limit = (
+            spec.default_max_spread_pips
+            if spec.default_max_spread_pips > self.limits.max_spread_pips and order.symbol not in ("EURUSD",)
+            else min(self.limits.max_spread_pips, spec.default_max_spread_pips)
+        )
         spread_ok = latest_tick.spread_pips <= spread_limit
         record(
             "EXCESSIVE_SPREAD",
@@ -357,7 +364,30 @@ class RiskEngine:
                 (account.equity_usd * (self.limits.max_single_instrument_exposure_pct / 100.0))
                 - account.exposure_by_symbol_usd.get(order.symbol, 0.0),
             )
-            max_add_exp = min(rem_total_exp, rem_sym_exp)
+            # Remaining headroom across total exposure, single-instrument, and currency legs
+            cur_ccy_exp: dict[str, float] = {}
+            for o_sym, o_usd in account.exposure_by_symbol_usd.items():
+                try:
+                    ospec = get_instrument_spec(o_sym)
+                    cur_ccy_exp[ospec.base_currency] = cur_ccy_exp.get(ospec.base_currency, 0.0) + o_usd
+                    cur_ccy_exp[ospec.quote_currency] = cur_ccy_exp.get(ospec.quote_currency, 0.0) + o_usd
+                except KeyError:
+                    continue
+            ccy_cap_usd = account.equity_usd * (self.limits.max_currency_concentration_pct / 100.0)
+            rem_ccy_exp = max(
+                0.0,
+                ccy_cap_usd
+                - max(
+                    cur_ccy_exp.get(spec.base_currency, 0.0),
+                    cur_ccy_exp.get(spec.quote_currency, 0.0),
+                ),
+            )
+            rem_strat_exp = max(
+                0.0,
+                (account.equity_usd * (self.limits.max_strategy_exposure_pct / 100.0))
+                - strategy_exposure_usd,
+            )
+            max_add_exp = min(rem_total_exp, rem_sym_exp, rem_ccy_exp, rem_strat_exp)
 
             size = self.sizer.calculate(
                 symbol=order.symbol,
@@ -369,6 +399,8 @@ class RiskEngine:
                 leverage=self.limits.leverage,
                 requested_lots=order.requested_lots,
                 max_additional_exposure_usd=max_add_exp if order.requested_lots is None else None,
+                account_lot_mode=self.limits.account_lot_mode,
+                adaptive_micro_sizing=self.limits.adaptive_micro_sizing,
             )
             # Also reject if user explicitly demanded lots that would violate per-trade risk limit
             if order.requested_lots is not None:
@@ -396,17 +428,21 @@ class RiskEngine:
         else:
             from trading.risk_engine.sizer import PositionSizeResult
 
-            size = PositionSizeResult(0.0, 0.0, 0.0, 0.0, 0.0)
+            size = PositionSizeResult(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, self.limits.account_lot_mode)
 
-        size_ok = size.lots >= spec.min_lot
+        effective_min_lot = min(spec.min_lot, size.effective_lot_mode.min_standard_lot_equivalent)
+        size_ok = size.lots >= effective_min_lot
         record(
             "POSITION_SIZE_TOO_SMALL",
             size_ok,
-            f"Computed safe lot size {size.lots} is below broker minimum {spec.min_lot}."
+            size.guidance or f"Computed safe lot size {size.lots} is below minimum {effective_min_lot}."
             if not size_ok
-            else f"Approved lot size {size.lots} (risk ${size.risk_usd:.2f} / {size.risk_pct:.2f}%).",
+            else (
+                f"Approved {size.lots} lots ({size.units:.0f} units, {size.effective_lot_mode.value} mode; "
+                f"risk ${size.risk_usd:.2f} / {size.risk_pct:.2f}%)."
+            ),
             observed=size.lots,
-            threshold=spec.min_lot,
+            threshold=effective_min_lot,
         )
 
         # 13. Exposure Caps (Total & Single-Instrument)
@@ -445,6 +481,91 @@ class RiskEngine:
             else f"Projected {order.symbol} exposure {projected_sym_pct:.2f}% within cap.",
             observed=projected_sym_pct,
             threshold=self.limits.max_single_instrument_exposure_pct,
+        )
+
+        # 14. Currency Concentration Risk (decompose FX pairs into base & quote currency legs)
+        currency_exp: dict[str, float] = {}
+        for open_sym, open_usd in account.exposure_by_symbol_usd.items():
+            try:
+                ospec = get_instrument_spec(open_sym)
+                currency_exp[ospec.base_currency] = currency_exp.get(ospec.base_currency, 0.0) + open_usd
+                currency_exp[ospec.quote_currency] = currency_exp.get(ospec.quote_currency, 0.0) + open_usd
+            except KeyError:
+                continue
+        proj_base_usd = currency_exp.get(spec.base_currency, 0.0) + size.notional_exposure_usd
+        proj_quote_usd = currency_exp.get(spec.quote_currency, 0.0) + size.notional_exposure_usd
+        max_ccy_pct = (
+            round((max(proj_base_usd, proj_quote_usd) / account.equity_usd) * 100.0, 2)
+            if account.equity_usd > 0
+            else 100.0
+        )
+        ccy_ok = max_ccy_pct <= self.limits.max_currency_concentration_pct
+        record(
+            "MAX_CURRENCY_CONCENTRATION_EXCEEDED",
+            ccy_ok,
+            (
+                f"Projected currency concentration ({spec.base_currency}/{spec.quote_currency}) "
+                f"{max_ccy_pct:.2f}% exceeds limit {self.limits.max_currency_concentration_pct:.2f}%."
+            )
+            if not ccy_ok
+            else f"Currency concentration {max_ccy_pct:.2f}% within cap.",
+            observed=max_ccy_pct,
+            threshold=self.limits.max_currency_concentration_pct,
+        )
+
+        # 15. Strategy-Specific Exposure Cap
+        proj_strat_pct = (
+            round(((strategy_exposure_usd + size.notional_exposure_usd) / account.equity_usd) * 100.0, 2)
+            if account.equity_usd > 0
+            else 100.0
+        )
+        strat_exp_ok = proj_strat_pct <= self.limits.max_strategy_exposure_pct
+        record(
+            "MAX_STRATEGY_EXPOSURE_EXCEEDED",
+            strat_exp_ok,
+            (
+                f"Projected exposure for strategy '{order.strategy_id}' ({proj_strat_pct:.2f}%) "
+                f"exceeds limit {self.limits.max_strategy_exposure_pct:.2f}%."
+            )
+            if not strat_exp_ok
+            else f"Strategy exposure {proj_strat_pct:.2f}% within cap.",
+            observed=proj_strat_pct,
+            threshold=self.limits.max_strategy_exposure_pct,
+        )
+
+        # 16. Correlation Risk Check against currently open positions
+        corr_conflict: list[str] = []
+        if symbol_correlations:
+            for open_sym, open_usd in account.exposure_by_symbol_usd.items():
+                if open_usd <= 0 or open_sym == order.symbol:
+                    continue
+                corr_val = symbol_correlations.get(open_sym, 0.0)
+                if abs(corr_val) >= self.limits.max_correlation_threshold:
+                    corr_conflict.append(f"{open_sym} (r={corr_val:+.2f})")
+        corr_ok = len(corr_conflict) == 0
+        record(
+            "CORRELATED_EXPOSURE_EXCEEDED",
+            corr_ok,
+            (
+                f"High correlation conflict with open position(s): {', '.join(corr_conflict)} "
+                f"(threshold {self.limits.max_correlation_threshold:.2f})."
+            )
+            if not corr_ok
+            else "Correlation exposure check passed.",
+            observed=corr_conflict,
+            threshold=self.limits.max_correlation_threshold,
+        )
+
+        # 17. Economic Calendar Pre/Post-Event Blackout Window
+        blackout_events = active_blackout_events or []
+        blackout_ok = (not self.limits.economic_blackout_enabled) or len(blackout_events) == 0
+        record(
+            "ECONOMIC_EVENT_BLACKOUT",
+            blackout_ok,
+            (f"Trading restricted during high-impact economic event blackout: {', '.join(blackout_events)}.")
+            if not blackout_ok
+            else "No active economic blackout window.",
+            observed=blackout_events,
         )
 
         approved = len(rejections) == 0

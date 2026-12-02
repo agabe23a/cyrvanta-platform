@@ -1,4 +1,4 @@
-"""Authentication, workspace, and broker connection Pydantic schemas."""
+"""Authentication, IAM, MFA, sessions, legal consent, workspace, and broker Pydantic schemas."""
 
 from __future__ import annotations
 
@@ -15,11 +15,17 @@ class RegisterRequest(BaseModel):
     full_name: str = Field(min_length=2, max_length=120)
     password: str = Field(min_length=10, max_length=128)
     workspace_name: str = Field(default="Primary Demo Workspace", min_length=2, max_length=120)
+    country_code: str = Field(default="US", min_length=2, max_length=3)
+    age: int = Field(default=21, ge=1, le=120)
+    accept_required_policies: bool = True
+    accepted_consents: dict[str, str] | None = None
 
 
 class LoginRequest(BaseModel):
     email: EmailStr
     password: str = Field(min_length=1, max_length=128)
+    mfa_code: str | None = Field(default=None, min_length=6, max_length=8)
+    device_label: str = Field(default="Web Client", max_length=160)
 
 
 class TokenResponse(BaseModel):
@@ -27,6 +33,7 @@ class TokenResponse(BaseModel):
     refresh_token: str
     token_type: str = "bearer"  # noqa: S105
     expires_in_seconds: int
+    session_id: str | None = None
 
 
 class UserResponse(BaseModel):
@@ -37,7 +44,45 @@ class UserResponse(BaseModel):
     full_name: str
     role: UserRole
     is_active: bool
+    email_verified: bool = False
+    account_status: str = "active"
+    country_code: str = "US"
+    kyc_status: str = "not_required_demo"
+    mfa_enabled: bool = False
     created_at: datetime
+
+
+class EmailVerifyRequest(BaseModel):
+    token: str = Field(min_length=10, max_length=256)
+
+
+class PasswordResetRequest(BaseModel):
+    email: EmailStr
+
+
+class PasswordResetConfirmRequest(BaseModel):
+    token: str = Field(min_length=10, max_length=256)
+    new_password: str = Field(min_length=10, max_length=128)
+
+
+class MFACodeRequest(BaseModel):
+    code: str = Field(min_length=6, max_length=8)
+
+
+class SessionResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    device_label: str
+    ip_address: str | None = None
+    revoked: bool
+    expires_at: datetime
+    created_at: datetime
+
+
+class AccountStatusUpdateRequest(BaseModel):
+    account_status: str = Field(pattern="^(active|suspended)$")
+    reason: str = Field(min_length=3, max_length=255)
 
 
 class WorkspaceCreateRequest(BaseModel):
@@ -54,7 +99,13 @@ class WorkspaceResponse(BaseModel):
     autonomy_mode: AutonomyMode
     trading_environment: TradingEnvironment
     subscription_tier: str
+    subscription_status: str = "trialing"
+    trial_ends_at: datetime | None = None
     created_at: datetime
+
+
+class SubscriptionChangeRequest(BaseModel):
+    tier_id: str = Field(pattern="^(explorer|professional|advanced|enterprise)$")
 
 
 class BrokerConnectionCreateRequest(BaseModel):

@@ -6,6 +6,7 @@ from datetime import datetime
 from uuid import uuid4
 
 from shared.constants.markets import (
+    ALL_CANONICAL_FOREX_PAIRS,
     OrderSide,
     OrderStatus,
     Timeframe,
@@ -33,6 +34,8 @@ from trading.market_data.historical import (
     generate_synthetic_eurusd_m15,
     resample_bars_causal,
 )
+from trading.market_data.multi_pair import generate_multi_pair_forex_m15
+from trading.market_data.symbol_mapper import BrokerSymbolMapper
 
 
 class SimulatedDemoBrokerAdapter(BrokerAdapter):
@@ -63,6 +66,7 @@ class SimulatedDemoBrokerAdapter(BrokerAdapter):
         self._positions: dict[str, Position] = {}
         self._closed_trades: list[ClosedTrade] = []
         self._ticks: dict[str, Tick] = {}
+        self.symbol_mapper = BrokerSymbolMapper()
 
         if data_store is None:
             self._data_store = HistoricalDataStore()
@@ -72,8 +76,42 @@ class SimulatedDemoBrokerAdapter(BrokerAdapter):
             self._data_store.put_bars(h4)
             last_close = m15[-1].close
             self.set_market_price("EURUSD", last_close, spread_pips=default_spread_pips)
+
+            # Seed coherent multi-pair Forex quotes & history across all 43 FX pairs
+            other_pairs = [p for p in ALL_CANONICAL_FOREX_PAIRS if p != "EURUSD"]
+            multi = generate_multi_pair_forex_m15(symbols=other_pairs, num_bars=260, seed=101)
+            for sym, pair_bars in multi.items():
+                self._data_store.put_bars(pair_bars)
+                self._data_store.put_bars(resample_bars_causal(pair_bars, Timeframe.H4))
+                self.set_market_price(sym, pair_bars[-1].close, spread_pips=pair_bars[-1].spread_pips)
+
+            # Register simulated broker symbols with realistic specs (all 43 canonical FX available)
+            self.symbol_mapper.discover_from_broker(
+                [
+                    {
+                        "symbol": f"{sym}.demo",
+                        "contract_size": get_instrument_spec(sym).contract_size,
+                        "min_lot": 0.00001,  # Demo broker supports adaptive nano/cent/standard lots
+                        "max_lot": 50.0,
+                        "lot_step": 0.00001,
+                        "spread_pips": self._ticks[sym].spread_pips if sym in self._ticks else 1.2,
+                    }
+                    for sym in ALL_CANONICAL_FOREX_PAIRS
+                ]
+            )
         else:
             self._data_store = data_store
+            self.symbol_mapper.discover_from_broker([{"symbol": "EURUSD"}])
+
+    def set_demo_balance(self, new_balance_usd: float) -> AccountSnapshot:
+        """Reset/adjust simulated demo balance (supports any positive capital down to $10)."""
+        if new_balance_usd < 10.0:
+            raise ValueError("Minimum supported demo balance is $10.00.")
+        self._balance_usd = round(float(new_balance_usd), 2)
+        self._start_of_day_equity_usd = self._balance_usd
+        self._high_water_mark_usd = self._balance_usd
+        self._daily_realized_pnl_usd = 0.0
+        return self.get_account_snapshot()
 
     @property
     def broker_name(self) -> str:
@@ -151,7 +189,13 @@ class SimulatedDemoBrokerAdapter(BrokerAdapter):
         end_time: datetime | None = None,
     ) -> list[OHLCVBar]:
         self._check_connection()
-        return self._data_store.get_bars(symbol, timeframe, limit=limit, end_time=end_time)
+        bars = self._data_store.get_bars(symbol, timeframe, limit=limit, end_time=end_time)
+        if not bars and timeframe != Timeframe.M15:
+            m15 = self._data_store.get_bars(symbol, Timeframe.M15, limit=10_000, end_time=end_time)
+            if m15 and timeframe.minutes >= Timeframe.M15.minutes:
+                resampled = resample_bars_causal(m15, timeframe)
+                return resampled[-limit:] if limit > 0 else resampled
+        return bars
 
     def _mark_positions_to_market(self, symbol: str, tick: Tick) -> None:
         spec = get_instrument_spec(symbol)

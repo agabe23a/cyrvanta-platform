@@ -31,7 +31,7 @@ class EURUSDTrendFollowingStrategy(BaseStrategy):
 
     strategy_id = "eurusd_trend_following"
     version = "1.0.0"
-    supported_symbols = ("EURUSD",)
+    supported_symbols: tuple[str, ...] = ("EURUSD",)
     entry_timeframe = Timeframe.M15
     context_timeframe = Timeframe.H4
 

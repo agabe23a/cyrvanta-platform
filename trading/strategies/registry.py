@@ -5,9 +5,20 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from shared.constants.markets import ALL_CANONICAL_FOREX_PAIRS
 from shared.models.trading import OHLCVBar, TradeSignal
 from trading.strategies.base import BaseStrategy
+from trading.strategies.breakout import BreakoutStrategy
 from trading.strategies.eurusd_trend_following import EURUSDTrendFollowingStrategy
+from trading.strategies.mean_reversion import MeanReversionStrategy
+
+
+class MultiPairTrendFollowingStrategy(EURUSDTrendFollowingStrategy):
+    """Multi-pair extension of the validated M15/H4 Trend Following strategy across all 43 FX pairs."""
+
+    strategy_id = "multi_pair_trend_following"
+    version = "2.0.0"
+    supported_symbols = ALL_CANONICAL_FOREX_PAIRS
 
 
 @dataclass
@@ -16,6 +27,7 @@ class StrategyRegistration:
     enabled: bool = True
     description: str = ""
     status: str = "active"  # "active" | "paused" | "planned"
+    autonomous_authorized: bool = False
 
 
 class StrategyRegistry:
@@ -26,7 +38,25 @@ class StrategyRegistry:
         self.register(
             EURUSDTrendFollowingStrategy(),
             enabled=True,
-            description="Multi-timeframe EUR/USD trend-following strategy (M15 entry, H4 directional bias).",
+            description="Milestone 1 EUR/USD M15/H4 trend-following strategy.",
+            status="active",
+        )
+        self.register(
+            MultiPairTrendFollowingStrategy(),
+            enabled=True,
+            description="Multi-pair Forex M15/H4 trend-following strategy across Majors, Minors & Exotics.",
+            status="active",
+        )
+        self.register(
+            MeanReversionStrategy(),
+            enabled=True,
+            description="Bollinger Z-score + RSI mean-reversion strategy for ranging FX regimes.",
+            status="active",
+        )
+        self.register(
+            BreakoutStrategy(),
+            enabled=True,
+            description="Donchian volatility-expansion breakout strategy with ATR risk sizing.",
             status="active",
         )
 
@@ -37,12 +67,14 @@ class StrategyRegistry:
         enabled: bool = True,
         description: str = "",
         status: str = "active",
+        autonomous_authorized: bool = False,
     ) -> None:
         self._strategies[strategy.strategy_id] = StrategyRegistration(
             strategy=strategy,
             enabled=enabled,
             description=description,
             status=status,
+            autonomous_authorized=autonomous_authorized,
         )
 
     def get(self, strategy_id: str) -> BaseStrategy:
@@ -74,6 +106,7 @@ class StrategyRegistry:
                     "context_timeframe": s.context_timeframe.value,
                     "enabled": reg.enabled,
                     "status": reg.status,
+                    "autonomous_authorized": reg.autonomous_authorized,
                     "description": reg.description,
                     "parameters": s.parameters,
                 }
@@ -95,11 +128,16 @@ class StrategyCoordinator:
         symbol: str,
         m15_bars: list[OHLCVBar],
         h4_bars: list[OHLCVBar],
+        *,
+        strategy_ids: list[str] | None = None,
     ) -> list[TradeSignal]:
         signals: list[TradeSignal] = []
         sym = symbol.upper().replace("/", "")
-        for reg in self._registry._strategies.values():
+        allowed = set(strategy_ids) if strategy_ids else None
+        for sid, reg in self._registry._strategies.items():
             if not reg.enabled:
+                continue
+            if allowed is not None and sid not in allowed:
                 continue
             if sym not in reg.strategy.supported_symbols:
                 continue
@@ -107,7 +145,7 @@ class StrategyCoordinator:
             if sig is not None:
                 signals.append(sig)
 
-        # Conflict resolution: if multiple strategies disagree on direction for same symbol, drop both
+        # Conservative conflict resolution: conflicting directional signals cancel out
         if len(signals) > 1:
             sides = {s.side for s in signals}
             if len(sides) > 1:
