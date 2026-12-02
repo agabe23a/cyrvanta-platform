@@ -1,0 +1,60 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: cyrvanta
+      POSTGRES_USER: cyrvanta
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-cyrvanta_dev_only_pw}
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ../database/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cyrvanta -d cyrvanta"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "127.0.0.1:6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  backend:
+    build:
+      context: ../..
+      dockerfile: infrastructure/docker/Dockerfile.backend
+    env_file:
+      - ../../.env
+    environment:
+      CYRVANTA_DATABASE_URL: postgresql+psycopg://cyrvanta:${POSTGRES_PASSWORD:-cyrvanta_dev_only_pw}@postgres:5432/cyrvanta
+      CYRVANTA_REDIS_URL: redis://redis:6379/0
+      CYRVANTA_TRADING_ENVIRONMENT: demo
+      CYRVANTA_ALLOW_LIVE_TRADING: "false"
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  web:
+    build:
+      context: ../..
+      dockerfile: infrastructure/docker/Dockerfile.web
+    environment:
+      NEXT_PUBLIC_API_URL: http://127.0.0.1:8000
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      - backend
+
+volumes:
+  postgres_data:
