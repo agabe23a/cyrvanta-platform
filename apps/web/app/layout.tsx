@@ -1,23 +1,18 @@
 import type { Metadata } from "next";
-import "../styles/tokens.css";
+import "../styles/globals.css";
+import { AuthProvider } from "@/hooks/useAuth";
 
 export const metadata: Metadata = {
   title: "CYRVANTA — Intelligence. Precision. Control.",
-  description: "Adaptive multi-market algorithmic trading intelligence platform (DEMO scaffold).",
+  description:
+    "Adaptive multi-market algorithmic trading intelligence platform featuring CYRVANTA Radar, deterministic risk engineering, and complete Forex coverage.",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en">
-      <body
-        style={{
-          margin: 0,
-          backgroundColor: "var(--cy-bg-primary)",
-          color: "var(--cy-text-primary)",
-          fontFamily: "var(--cy-font-sans)",
-        }}
-      >
-        {children}
+      <body>
+        <AuthProvider>{children}</AuthProvider>
       </body>
     </html>
   );

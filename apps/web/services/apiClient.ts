@@ -1,50 +1,296 @@
 /**
- * Typed HTTP client scaffold for the CYRVANTA FastAPI backend (/api/v1).
- * Never embeds broker credentials or secret tokens in client bundles.
+ * Typed HTTP client for the CYRVANTA V2 FastAPI Backend (/api/v1).
+ * Never embeds provider API keys or broker secrets in client bundles.
  */
 
-export interface HealthResponse {
-  status: string;
-  service: string;
-  version: string;
+export const API_BASE_URL =
+  process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, "") ?? "http://127.0.0.1:8000";
+
+export interface ApiErrorShape {
+  detail?: string;
+  error?: { code?: string; message?: string };
+}
+
+export async function apiFetch<T = any>(
+  path: string,
+  options: RequestInit & { token?: string | null } = {},
+): Promise<T> {
+  const { token, headers, ...rest } = options;
+  const res = await fetch(`${API_BASE_URL}${path}`, {
+    ...rest,
+    headers: {
+      "Content-Type": "application/json",
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(headers ?? {}),
+    },
+    cache: "no-store",
+  });
+
+  if (!res.ok) {
+    let msg = `Request failed (${res.status})`;
+    try {
+      const body = (await res.json()) as ApiErrorShape;
+      msg = body.detail || body.error?.message || msg;
+    } catch {
+      const txt = await res.text();
+      if (txt) msg = txt;
+    }
+    throw new Error(msg);
+  }
+  return res.json() as Promise<T>;
+}
+
+export interface UserProfile {
+  id: string;
+  email: string;
+  full_name: string;
+  role: string;
+  is_active: boolean;
+  email_verified: boolean;
+  account_status: string;
+  country_code: string;
+  kyc_status: string;
+  mfa_enabled: boolean;
+  created_at: string;
+}
+
+export interface WorkspaceItem {
+  id: string;
+  name: string;
+  owner_id: string;
+  autonomy_mode: "manual" | "assisted" | "autonomous";
   trading_environment: "demo" | "live";
-  timestamp: string;
+  subscription_tier: string;
+  subscription_status: string;
+  trial_ends_at?: string | null;
 }
 
-export class CyrvantaApiClient {
-  private readonly baseUrl: string;
+export const cyrvantaApi = {
+  health: () => apiFetch<{ status: string; version: string; trading_environment: string }>("/health"),
+  readiness: () =>
+    apiFetch<{ status: string; database: string; broker_adapter: string; live_trading_allowed: boolean }>(
+      "/health/ready",
+    ),
+  policies: () => apiFetch<any>("/api/v1/policies"),
+  subscriptionPlans: () => apiFetch<{ billing_active: boolean; plans: any[] }>("/api/v1/subscriptions/plans"),
 
-  constructor(baseUrl = process.env.NEXT_PUBLIC_API_URL ?? "http://127.0.0.1:8000") {
-    this.baseUrl = baseUrl.replace(/\/$/, "");
-  }
+  // IAM & Auth
+  register: (body: {
+    email: string;
+    full_name: string;
+    password: string;
+    workspace_name?: string;
+    country_code?: string;
+    age?: number;
+    accept_required_policies?: boolean;
+  }) => apiFetch<any>("/api/v1/auth/register", { method: "POST", body: JSON.stringify(body) }),
+  login: (body: { email: string; password: string; mfa_code?: string; device_label?: string }) =>
+    apiFetch<{ access_token: string; refresh_token: string; session_id?: string }>("/api/v1/auth/login", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  logout: (token: string) => apiFetch("/api/v1/auth/logout", { method: "POST", token }),
+  me: (token: string) => apiFetch<UserProfile>("/api/v1/auth/me", { token }),
+  verifyEmail: (tokenStr: string) =>
+    apiFetch("/api/v1/auth/verify-email", { method: "POST", body: JSON.stringify({ token: tokenStr }) }),
+  mfaSetup: (token: string) => apiFetch<any>("/api/v1/auth/mfa/setup", { method: "POST", token }),
+  mfaEnable: (token: string, code: string) =>
+    apiFetch<any>("/api/v1/auth/mfa/enable", { method: "POST", token, body: JSON.stringify({ code }) }),
+  mfaDisable: (token: string, code: string) =>
+    apiFetch<any>("/api/v1/auth/mfa/disable", { method: "POST", token, body: JSON.stringify({ code }) }),
+  listSessions: (token: string) => apiFetch<any[]>("/api/v1/auth/sessions", { token }),
+  revokeSession: (token: string, sessionId: string) =>
+    apiFetch(`/api/v1/auth/sessions/${sessionId}/revoke`, { method: "POST", token }),
+  deleteAccount: (token: string) => apiFetch("/api/v1/auth/account", { method: "DELETE", token }),
+  workspaces: (token: string) => apiFetch<WorkspaceItem[]>("/api/v1/workspaces", { token }),
+  getSubscription: (token: string, wsId: string) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/subscription`, { token }),
+  changeSubscription: (token: string, wsId: string, tierId: string) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/subscription/change`, {
+      method: "POST",
+      token,
+      body: JSON.stringify({ tier_id: tierId }),
+    }),
+  listBrokers: (token: string, wsId: string) =>
+    apiFetch<any[]>(`/api/v1/workspaces/${wsId}/brokers`, { token }),
+  addBroker: (token: string, wsId: string, body: any) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/brokers`, {
+      method: "POST",
+      token,
+      body: JSON.stringify(body),
+    }),
 
-  async getHealth(): Promise<HealthResponse> {
-    const res = await fetch(`${this.baseUrl}/health`, { cache: "no-store" });
-    if (!res.ok) {
-      throw new Error(`Health check failed with status ${res.status}`);
-    }
-    return res.json() as Promise<HealthResponse>;
-  }
+  // Trading & Risk
+  tradingStatus: (token: string, wsId: string) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/trading/status`, { token }),
+  updateMode: (token: string, wsId: string, mode: string, authorizedStrategies: string[] = []) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/trading/mode`, {
+      method: "PUT",
+      token,
+      body: JSON.stringify({ autonomy_mode: mode, authorized_strategies: authorizedStrategies }),
+    }),
+  updateDemoCapital: (token: string, wsId: string, balanceUsd: number, adaptive = true) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/trading/demo-capital`, {
+      method: "PUT",
+      token,
+      body: JSON.stringify({ balance_usd: balanceUsd, adaptive_micro_sizing: adaptive }),
+    }),
+  intelligence: (token: string, wsId: string, symbol = "EURUSD") =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/trading/intelligence?symbol=${symbol}`, { token }),
+  previewOrder: (token: string, wsId: string, body: any) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/trading/orders/preview`, {
+      method: "POST",
+      token,
+      body: JSON.stringify(body),
+    }),
+  submitOrder: (token: string, wsId: string, body: any) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/trading/orders`, {
+      method: "POST",
+      token,
+      body: JSON.stringify(body),
+    }),
+  closePosition: (token: string, wsId: string, positionId: string) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/trading/positions/${positionId}/close`, {
+      method: "POST",
+      token,
+    }),
+  reconcile: (token: string, wsId: string) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/trading/reconcile`, { method: "POST", token }),
 
-  async request<T>(
-    path: string,
-    options: RequestInit & { accessToken?: string } = {},
-  ): Promise<T> {
-    const { accessToken, headers, ...rest } = options;
-    const res = await fetch(`${this.baseUrl}${path}`, {
-      ...rest,
-      headers: {
-        "Content-Type": "application/json",
-        ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
-        ...(headers ?? {}),
-      },
-      cache: "no-store",
-    });
+  riskStatus: (token: string, wsId: string) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/risk/status`, { token }),
+  updateRiskLimits: (token: string, wsId: string, body: any) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/risk/limits`, {
+      method: "PUT",
+      token,
+      body: JSON.stringify(body),
+    }),
+  emergencyStop: (token: string, wsId: string, reason: string, flatten = true) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/risk/emergency-stop`, {
+      method: "POST",
+      token,
+      body: JSON.stringify({ reason, flatten_positions: flatten }),
+    }),
+  resetHalt: (token: string, wsId: string, reenable: boolean, acknowledgment: string) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/risk/reset-halt`, {
+      method: "POST",
+      token,
+      body: JSON.stringify({ reenable_new_trades: reenable, acknowledgment }),
+    }),
+  disableNewTrades: (token: string, wsId: string, disabled: boolean) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/risk/disable-new-trades`, {
+      method: "POST",
+      token,
+      body: JSON.stringify({ disabled }),
+    }),
 
-    if (!res.ok) {
-      const text = await res.text();
-      throw new Error(`CYRVANTA API error (${res.status}): ${text}`);
-    }
-    return res.json() as Promise<T>;
-  }
-}
+  // Radar & Global Markets
+  radarScan: (token: string, wsId: string) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/radar/scan`, { token }),
+  radarAction: (token: string, wsId: string, action: "start" | "pause" | "resume") =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/radar/${action}`, { method: "POST", token }),
+  radarConfig: (token: string, wsId: string, body: any) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/radar/config`, {
+      method: "PUT",
+      token,
+      body: JSON.stringify(body),
+    }),
+  instruments: (token: string, wsId: string, category?: string) =>
+    apiFetch<any>(
+      `/api/v1/workspaces/${wsId}/markets/instruments${category ? `?category=${category}` : ""}`,
+      { token },
+    ),
+  toggleInstrument: (token: string, wsId: string, symbol: string, enabled: boolean) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/markets/instruments/${symbol}/toggle`, {
+      method: "PUT",
+      token,
+      body: JSON.stringify({ enabled }),
+    }),
+  watchlists: (token: string, wsId: string) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/markets/watchlists`, { token }),
+  addToWatchlist: (token: string, wsId: string, name: string, symbol: string) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/markets/watchlists/${name}/add/${symbol}`, {
+      method: "POST",
+      token,
+    }),
+  sessions: (token: string, wsId: string, tz = "UTC") =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/markets/sessions?timezone_name=${encodeURIComponent(tz)}`, {
+      token,
+    }),
+  currencyStrength: (token: string, wsId: string, lookback = 24) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/markets/currency-strength?lookback_bars=${lookback}`, {
+      token,
+    }),
+  heatmap: (token: string, wsId: string, group = "majors") =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/markets/heatmap?group=${group}`, { token }),
+  correlations: (token: string, wsId: string, group = "majors") =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/markets/correlations?group=${group}`, { token }),
+  liquidity: (token: string, wsId: string, group = "majors") =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/markets/liquidity?group=${group}`, { token }),
+  bars: (token: string, wsId: string, symbol = "EURUSD", timeframe = "M15", limit = 90) =>
+    apiFetch<any>(
+      `/api/v1/workspaces/${wsId}/markets/bars/${symbol}?timeframe=${timeframe}&limit=${limit}`,
+      { token },
+    ),
+
+  // Calendar, News, AI Analyst, Observatory
+  calendar: (
+    token: string,
+    wsId: string,
+    params: { horizon?: string; timezone_name?: string; currency?: string; impact?: string } = {},
+  ) => {
+    const qs = new URLSearchParams();
+    if (params.horizon) qs.set("horizon", params.horizon);
+    if (params.timezone_name) qs.set("timezone_name", params.timezone_name);
+    if (params.currency) qs.set("currency", params.currency);
+    if (params.impact) qs.set("impact", params.impact);
+    return apiFetch<any>(`/api/v1/workspaces/${wsId}/calendar?${qs.toString()}`, { token });
+  },
+  updateBlackout: (token: string, wsId: string, enabled: boolean, pre: number, post: number) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/calendar/blackout`, {
+      method: "PUT",
+      token,
+      body: JSON.stringify({ enabled, pre_event_minutes: pre, post_event_minutes: post }),
+    }),
+  news: (token: string, wsId: string, currency?: string) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/news${currency ? `?currency=${currency}` : ""}`, { token }),
+  analystQuery: (token: string, wsId: string, question: string, symbol = "EURUSD") =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/analyst/query`, {
+      method: "POST",
+      token,
+      body: JSON.stringify({ question, symbol }),
+    }),
+  observatory: (token: string, wsId: string) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/observatory`, { token }),
+
+  // Strategies, Arena, Simulation, Analytics & Audit
+  strategies: (token: string, wsId: string) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/strategies`, { token }),
+  toggleStrategy: (token: string, wsId: string, sid: string, enabled: boolean) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/strategies/${sid}/toggle`, {
+      method: "PUT",
+      token,
+      body: JSON.stringify({ enabled }),
+    }),
+  runArena: (token: string, wsId: string, body: any) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/strategies/arena/run`, {
+      method: "POST",
+      token,
+      body: JSON.stringify(body),
+    }),
+  runSimulation: (token: string, wsId: string, body: any) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/strategies/simulation/run`, {
+      method: "POST",
+      token,
+      body: JSON.stringify(body),
+    }),
+  analyticsSummary: (token: string, wsId: string) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/analytics/summary`, { token }),
+  analyticsJournal: (token: string, wsId: string, query = "") =>
+    apiFetch<any>(
+      `/api/v1/workspaces/${wsId}/analytics/journal${query ? `?query=${encodeURIComponent(query)}` : ""}`,
+      { token },
+    ),
+  auditDecisions: (token: string, wsId: string) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/audit/decisions`, { token }),
+};

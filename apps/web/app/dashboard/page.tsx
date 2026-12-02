@@ -1,0 +1,436 @@
+"use client";
+
+import React, { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { ShieldCheck, Sparkles, Radar, CalendarDays, Activity, RefreshCw } from "lucide-react";
+import { AppShell } from "@/components/layout/AppShell";
+import { TradingViewChart } from "@/components/charts/TradingViewChart";
+import { EmergencyStopPanel } from "@/components/risk/EmergencyStopPanel";
+import { cyrvantaApi } from "@/services/apiClient";
+import { useAuth } from "@/hooks/useAuth";
+
+const TIMEFRAMES = ["M15", "M30", "H1", "H4", "D1"];
+const CAPITAL_PRESETS = [10, 50, 250, 1000, 10000];
+
+export default function DashboardPage() {
+  const router = useRouter();
+  const { token, activeWorkspace } = useAuth();
+  const [symbol, setSymbol] = useState("EURUSD");
+  const [tf, setTf] = useState("M15");
+  const [status, setStatus] = useState<any>(null);
+  const [bars, setBars] = useState<any[]>([]);
+  const [intel, setIntel] = useState<any>(null);
+  const [radar, setRadar] = useState<any>(null);
+  const [calendar, setCalendar] = useState<any>(null);
+  const [observatory, setObservatory] = useState<any>(null);
+  const [analytics, setAnalytics] = useState<any>(null);
+  const [customCap, setCustomCap] = useState("10");
+  const [feedback, setFeedback] = useState<string | null>(null);
+
+  const loadAll = useCallback(async () => {
+    if (!token || !activeWorkspace) return;
+    const ws = activeWorkspace.id;
+    const [st, br, inRes, rad, cal, obs, an] = await Promise.all([
+      cyrvantaApi.tradingStatus(token, ws),
+      cyrvantaApi.bars(token, ws, symbol, tf, 80),
+      cyrvantaApi.intelligence(token, ws, symbol),
+      cyrvantaApi.radarScan(token, ws),
+      cyrvantaApi.calendar(token, ws, { horizon: "weekly" }),
+      cyrvantaApi.observatory(token, ws),
+      cyrvantaApi.analyticsSummary(token, ws),
+    ]);
+    setStatus(st);
+    setBars(br.bars ?? []);
+    setIntel(inRes);
+    setRadar(rad.scan);
+    setCalendar(cal);
+    setObservatory(obs);
+    setAnalytics(an.summary);
+  }, [token, activeWorkspace, symbol, tf]);
+
+  useEffect(() => {
+    loadAll().catch(() => {});
+  }, [loadAll]);
+
+  const acct = status?.account;
+  const riskBadge = status?.risk_status ?? "safe";
+  const riskClass =
+    riskBadge === "safe" ? "cy-badge-green" : riskBadge === "elevated" ? "cy-badge-amber" : "cy-badge-red";
+
+  return (
+    <AppShell
+      title="Trading Command Dashboard"
+      subtitle="Live verified DEMO workspace · Adaptive from $10 to institutional capital"
+    >
+      {feedback && (
+        <div
+          className="cy-card-elevated"
+          style={{ marginBottom: 14, borderColor: "rgba(0,213,235,0.45)", fontSize: 13 }}
+        >
+          {feedback}
+        </div>
+      )}
+
+      {/* Top KPI Strip */}
+      <div className="cy-grid-4 cy-tabular" style={{ marginBottom: 16 }}>
+        <div className="cy-card">
+          <div style={{ fontSize: 11.5, color: "var(--cy-text-secondary)" }}>ACCOUNT EQUITY (DEMO)</div>
+          <div style={{ fontSize: 26, fontWeight: 800, marginTop: 4 }}>
+            ${(acct?.equity_usd ?? 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+          </div>
+          <div style={{ fontSize: 12, color: "var(--cy-text-secondary)", marginTop: 2 }}>
+            Balance: ${(acct?.balance_usd ?? 0).toFixed(2)}
+          </div>
+        </div>
+
+        <div className="cy-card">
+          <div style={{ fontSize: 11.5, color: "var(--cy-text-secondary)" }}>TODAY&apos;S P/L</div>
+          <div
+            style={{
+              fontSize: 26,
+              fontWeight: 800,
+              marginTop: 4,
+              color: (acct?.daily_realized_pnl_usd ?? 0) + (acct?.daily_unrealized_pnl_usd ?? 0) >= 0 ? "#4ade80" : "#f87171",
+            }}
+          >
+            {((acct?.daily_realized_pnl_usd ?? 0) + (acct?.daily_unrealized_pnl_usd ?? 0)) >= 0 ? "+" : ""}$
+            {((acct?.daily_realized_pnl_usd ?? 0) + (acct?.daily_unrealized_pnl_usd ?? 0)).toFixed(2)}
+          </div>
+          <div style={{ fontSize: 12, color: "var(--cy-text-secondary)", marginTop: 2 }}>
+            Open Positions: {status?.open_positions?.length ?? 0}
+          </div>
+        </div>
+
+        <div className="cy-card">
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+            <span style={{ fontSize: 11.5, color: "var(--cy-text-secondary)" }}>RISK STATUS</span>
+            <span className={`cy-badge ${riskClass}`}>{riskBadge}</span>
+          </div>
+          <div style={{ fontSize: 26, fontWeight: 800, marginTop: 4 }}>
+            {acct
+              ? `${Math.max(0, ((acct.high_water_mark_equity_usd - acct.equity_usd) / Math.max(1, acct.high_water_mark_equity_usd)) * 100).toFixed(2)}%`
+              : "0.00%"}
+          </div>
+          <div style={{ fontSize: 12, color: "var(--cy-text-secondary)", marginTop: 2 }}>Current Drawdown</div>
+        </div>
+
+        <div className="cy-card">
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+            <span style={{ fontSize: 11.5, color: "var(--cy-text-secondary)" }}>WIN RATE / HEALTH</span>
+            <span className={`cy-badge ${observatory?.overall_status === "operational" ? "cy-badge-green" : "cy-badge-amber"}`}>
+              {observatory?.overall_status ?? "checking"}
+            </span>
+          </div>
+          <div style={{ fontSize: 26, fontWeight: 800, marginTop: 4 }}>
+            {analytics?.total_trades > 0 ? `${analytics.win_rate_pct}%` : "—"}
+          </div>
+          <div style={{ fontSize: 12, color: "var(--cy-text-secondary)", marginTop: 2 }}>
+            {analytics?.total_trades ?? 0} closed demo trades
+          </div>
+        </div>
+      </div>
+
+      {/* Autonomy Mode + Adaptive $10+ Demo Capital Strip */}
+      <div className="cy-card" style={{ marginBottom: 16 }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 12 }}>
+          <div>
+            <div style={{ fontSize: 12, color: "var(--cy-text-secondary)", marginBottom: 6 }}>
+              AUTONOMY MODE (SERVER-ENFORCED)
+            </div>
+            <div style={{ display: "inline-flex", gap: 6 }}>
+              {(["manual", "assisted", "autonomous"] as const).map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  className={`cy-btn ${status?.autonomy_mode === m ? "cy-btn-primary" : "cy-btn-secondary"}`}
+                  style={{ padding: "7px 14px", fontSize: 12.5, textTransform: "capitalize" }}
+                  onClick={async () => {
+                    if (!token || !activeWorkspace) return;
+                    await cyrvantaApi.updateMode(token, activeWorkspace.id, m, [
+                      "eurusd_trend_following",
+                      "multi_pair_trend_following",
+                    ]);
+                    setFeedback(`Autonomy mode switched to ${m.toUpperCase()}.`);
+                    await loadAll();
+                  }}
+                >
+                  {m}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <div style={{ fontSize: 12, color: "var(--cy-text-secondary)", marginBottom: 6 }}>
+              ADAPTIVE DEMO CAPITAL TESTER (WORKS DOWN TO $10)
+            </div>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
+              {CAPITAL_PRESETS.map((amt) => (
+                <button
+                  key={amt}
+                  type="button"
+                  className="cy-btn cy-btn-secondary"
+                  style={{ padding: "6px 10px", fontSize: 12 }}
+                  onClick={async () => {
+                    if (!token || !activeWorkspace) return;
+                    await cyrvantaApi.updateDemoCapital(token, activeWorkspace.id, amt, true);
+                    setFeedback(`Demo balance adapted to $${amt.toLocaleString()} (adaptive nano/cent/standard sizing active).`);
+                    await loadAll();
+                  }}
+                >
+                  ${amt.toLocaleString()}
+                </button>
+              ))}
+              <input
+                className="cy-input"
+                type="number"
+                min={10}
+                style={{ width: 84, padding: "6px 8px", fontSize: 12 }}
+                value={customCap}
+                onChange={(e) => setCustomCap(e.target.value)}
+              />
+              <button
+                type="button"
+                className="cy-btn cy-btn-primary"
+                style={{ padding: "6px 12px", fontSize: 12 }}
+                onClick={async () => {
+                  if (!token || !activeWorkspace) return;
+                  const val = Math.max(10, Number(customCap) || 10);
+                  await cyrvantaApi.updateDemoCapital(token, activeWorkspace.id, val, true);
+                  setFeedback(`Demo balance set to $${val.toFixed(2)}.`);
+                  await loadAll();
+                }}
+              >
+                Apply
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Main Dashboard Grid */}
+      <div className="cy-grid-dashboard">
+        {/* Left Column: Chart + Open Positions */}
+        <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+          <div className="cy-card">
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8, marginBottom: 12 }}>
+              <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                {["EURUSD", "GBPUSD", "USDJPY", "AUDUSD", "EURJPY", "GBPJPY"].map((s) => (
+                  <button
+                    key={s}
+                    type="button"
+                    className={`cy-btn ${symbol === s ? "cy-btn-primary" : "cy-btn-secondary"}`}
+                    style={{ padding: "5px 10px", fontSize: 12 }}
+                    onClick={() => setSymbol(s)}
+                  >
+                    {s}
+                  </button>
+                ))}
+              </div>
+              <div style={{ display: "flex", gap: 4 }}>
+                {TIMEFRAMES.map((t) => (
+                  <button
+                    key={t}
+                    type="button"
+                    className={`cy-btn ${tf === t ? "cy-btn-primary" : "cy-btn-secondary"}`}
+                    style={{ padding: "4px 9px", fontSize: 11.5 }}
+                    onClick={() => setTf(t)}
+                  >
+                    {t}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  className="cy-btn cy-btn-secondary"
+                  style={{ padding: "4px 8px" }}
+                  onClick={() => loadAll()}
+                  title="Refresh live data"
+                >
+                  <RefreshCw size={13} />
+                </button>
+              </div>
+            </div>
+            <TradingViewChart symbol={symbol} timeframe={tf} bars={bars} height={380} />
+          </div>
+
+          {/* Open Positions */}
+          <div className="cy-card">
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
+              <h3 style={{ margin: 0, fontSize: 15 }}>Open Demo Positions</h3>
+              <Link href="/trade" className="cy-btn cy-btn-primary" style={{ padding: "6px 12px", fontSize: 12 }}>
+                + New Risk-Checked Order
+              </Link>
+            </div>
+            {(status?.open_positions?.length ?? 0) === 0 ? (
+              <p style={{ margin: 0, fontSize: 13, color: "var(--cy-text-secondary)" }}>
+                No open demo positions. Visit the Trade Panel or CYRVANTA Radar to inspect risk-checked opportunities.
+              </p>
+            ) : (
+              <div className="cy-table-wrap">
+                <table className="cy-table cy-tabular">
+                  <thead>
+                    <tr>
+                      <th>Symbol</th>
+                      <th>Type</th>
+                      <th>Volume</th>
+                      <th>Entry</th>
+                      <th>Current</th>
+                      <th>P/L</th>
+                      <th>Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {status.open_positions.map((pos: any) => (
+                      <tr key={pos.position_id}>
+                        <td style={{ fontWeight: 700 }}>{pos.symbol}</td>
+                        <td>
+                          <span className={`cy-badge ${pos.side === "buy" ? "cy-badge-green" : "cy-badge-red"}`}>
+                            {pos.side}
+                          </span>
+                        </td>
+                        <td>{pos.volume_lots}</td>
+                        <td>{pos.entry_price}</td>
+                        <td>{pos.current_price}</td>
+                        <td style={{ color: pos.unrealized_pnl_usd >= 0 ? "#4ade80" : "#f87171", fontWeight: 700 }}>
+                          {pos.unrealized_pnl_usd >= 0 ? "+" : ""}${pos.unrealized_pnl_usd.toFixed(2)}
+                        </td>
+                        <td>
+                          <button
+                            type="button"
+                            className="cy-btn cy-btn-danger"
+                            style={{ padding: "5px 10px", fontSize: 12 }}
+                            onClick={async () => {
+                              if (!token || !activeWorkspace) return;
+                              await cyrvantaApi.closePosition(token, activeWorkspace.id, pos.position_id);
+                              setFeedback(`Closed demo position ${pos.symbol}.`);
+                              await loadAll();
+                            }}
+                          >
+                            Close
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Right Column: Radar Summary, AI Insights, Upcoming Events, System Status & Emergency Stop */}
+        <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+          <div className="cy-card">
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontWeight: 700, fontSize: 14 }}>
+                <Radar size={16} color="#00D5EB" /> CYRVANTA Radar
+              </span>
+              <Link href="/radar" style={{ fontSize: 12, color: "#00D5EB" }}>Open Scanner →</Link>
+            </div>
+            <div style={{ fontSize: 12.5, color: "var(--cy-text-secondary)", marginBottom: 10 }}>
+              Status: <strong style={{ color: "#F8FAFC" }}>{radar?.scanner_status ?? "—"}</strong> · Scanned{" "}
+              <strong>{radar?.instruments_scanned ?? 0}</strong> pairs · Strongest:{" "}
+              <strong style={{ color: "#4ade80" }}>{radar?.strongest_currency ?? "—"}</strong>
+            </div>
+            {(radar?.opportunities ?? []).slice(0, 3).map((opp: any) => (
+              <div
+                key={opp.opportunity_id}
+                className="cy-card-elevated"
+                style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6, padding: "8px 10px", fontSize: 12.5 }}
+              >
+                <div>
+                  <strong>{opp.symbol}</strong>{" "}
+                  <span className={`cy-badge ${opp.direction === "bullish" ? "cy-badge-green" : "cy-badge-red"}`}>
+                    {opp.direction}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="cy-btn cy-btn-secondary"
+                  style={{ padding: "4px 8px", fontSize: 11 }}
+                  onClick={() => router.push(`/trade?symbol=${opp.symbol}`)}
+                >
+                  Q {opp.signal_quality_score}
+                </button>
+              </div>
+            ))}
+          </div>
+
+          <div className="cy-card">
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontWeight: 700, fontSize: 14 }}>
+                <Sparkles size={16} color="#00D5EB" /> AI Insights
+              </span>
+              <span className="cy-badge cy-badge-neutral">Advisory Only</span>
+            </div>
+            <div style={{ fontWeight: 700, fontSize: 14, marginBottom: 4 }}>
+              {intel?.advisory_insight?.headline ?? "Analyzing Market Structure..."}
+            </div>
+            <p style={{ margin: "0 0 10px", fontSize: 12.5, color: "var(--cy-text-secondary)", lineHeight: 1.5 }}>
+              {intel?.advisory_insight?.summary ?? "Loading regime context..."}
+            </p>
+            <Link href="/analyst" style={{ fontSize: 12.5, color: "#00D5EB" }}>
+              Open Read-Only AI Analyst →
+            </Link>
+          </div>
+
+          <div className="cy-card">
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontWeight: 700, fontSize: 14 }}>
+                <CalendarDays size={16} color="#F59E0B" /> Upcoming High-Impact Events
+              </span>
+              <Link href="/calendar" style={{ fontSize: 12, color: "#00D5EB" }}>Calendar →</Link>
+            </div>
+            {(calendar?.events ?? [])
+              .filter((e: any) => e.impact === "high")
+              .slice(0, 3)
+              .map((ev: any) => (
+                <div key={ev.event_id} style={{ padding: "6px 0", borderBottom: "1px solid rgba(30,58,95,0.45)", fontSize: 12 }}>
+                  <div style={{ display: "flex", justifyContent: "space-between" }}>
+                    <strong>{ev.currency} · {ev.title}</strong>
+                    <span className="cy-badge cy-badge-red">HIGH</span>
+                  </div>
+                  <div style={{ color: "var(--cy-text-secondary)", fontSize: 11 }}>
+                    Consensus: {ev.consensus ?? "—"} · Prev: {ev.previous ?? "—"}
+                  </div>
+                </div>
+              ))}
+          </div>
+
+          <div className="cy-card">
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 13.5, fontWeight: 600 }}>
+                <Activity size={15} color="#22C55E" /> System Observatory
+              </span>
+              <Link href="/observatory" style={{ fontSize: 12, color: "#00D5EB" }}>
+                {observatory?.overall_status?.toUpperCase() ?? "CHECKING"} →
+              </Link>
+            </div>
+            <div style={{ fontSize: 11.5, color: "var(--cy-text-secondary)", marginTop: 6 }}>
+              <ShieldCheck size={12} style={{ verticalAlign: "middle", marginRight: 4 }} />
+              Broker: {status?.broker_adapter ?? "simulated_demo"} ({status?.broker_healthy ? "Connected" : "Offline"})
+            </div>
+          </div>
+
+          <EmergencyStopPanel
+            active={Boolean(status?.emergency_stop_active)}
+            reason={status?.emergency_stop_reason}
+            onEngage={async (reason, flatten) => {
+              if (!token || !activeWorkspace) return;
+              await cyrvantaApi.emergencyStop(token, activeWorkspace.id, reason, flatten);
+              setFeedback("EMERGENCY STOP ENGAGED — All trading halted server-side.");
+              await loadAll();
+            }}
+            onReset={async (reenable, ack) => {
+              if (!token || !activeWorkspace) return;
+              await cyrvantaApi.resetHalt(token, activeWorkspace.id, reenable, ack);
+              setFeedback("Emergency Stop reset cleanly.");
+              await loadAll();
+            }}
+          />
+        </div>
+      </div>
+    </AppShell>
+  );
+}

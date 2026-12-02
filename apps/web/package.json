@@ -1,8 +1,8 @@
 {
   "name": "@cyrvanta/web",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
-  "description": "CYRVANTA Web Application — Minimal technical scaffold awaiting Product Owner UI approval",
+  "description": "CYRVANTA V2.0 — Adaptive Multi-Market Algorithmic Trading Intelligence Web Platform",
   "scripts": {
     "dev": "next dev --port 3000",
     "build": "next build",
@@ -11,6 +11,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "lucide-react": "^0.468.0",
     "next": "^15.1.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"

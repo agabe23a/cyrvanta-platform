@@ -1,0 +1,150 @@
+"use client";
+
+import React, { useCallback, useEffect, useState } from "react";
+import { AppShell } from "@/components/layout/AppShell";
+import { cyrvantaApi } from "@/services/apiClient";
+import { useAuth } from "@/hooks/useAuth";
+
+export default function AnalyticsPage() {
+  const { token, activeWorkspace } = useAuth();
+  const [summary, setSummary] = useState<any>(null);
+  const [journal, setJournal] = useState<any>(null);
+  const [search, setSearch] = useState("");
+  const [expanded, setExpanded] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    if (!token || !activeWorkspace) return;
+    const [sum, jrn] = await Promise.all([
+      cyrvantaApi.analyticsSummary(token, activeWorkspace.id),
+      cyrvantaApi.analyticsJournal(token, activeWorkspace.id, search),
+    ]);
+    setSummary(sum.summary);
+    setJournal(jrn);
+  }, [token, activeWorkspace, search]);
+
+  useEffect(() => {
+    load().catch(() => {});
+  }, [load]);
+
+  const weekdays = Object.entries(summary?.pnl_by_weekday_usd ?? {});
+  const maxAbs = Math.max(10, ...weekdays.map(([, v]) => Math.abs(Number(v))));
+
+  return (
+    <AppShell
+      title="Analytics & Trading Intelligence Journal"
+      subtitle="Transparent gross vs net performance, cost drag attribution & replayable trade timelines"
+    >
+      <div className="cy-grid-4 cy-tabular" style={{ marginBottom: 16 }}>
+        <div className="cy-card">
+          <div style={{ fontSize: 11.5, color: "var(--cy-text-secondary)" }}>NET P/L (AFTER COSTS)</div>
+          <div style={{ fontSize: 24, fontWeight: 800, marginTop: 4, color: (summary?.net_pnl_usd ?? 0) >= 0 ? "#4ade80" : "#f87171" }}>
+            ${(summary?.net_pnl_usd ?? 0).toFixed(2)}
+          </div>
+        </div>
+        <div className="cy-card">
+          <div style={{ fontSize: 11.5, color: "var(--cy-text-secondary)" }}>WIN RATE</div>
+          <div style={{ fontSize: 24, fontWeight: 800, marginTop: 4 }}>{summary?.win_rate_pct ?? 0}%</div>
+        </div>
+        <div className="cy-card">
+          <div style={{ fontSize: 11.5, color: "var(--cy-text-secondary)" }}>PROFIT FACTOR</div>
+          <div style={{ fontSize: 24, fontWeight: 800, marginTop: 4, color: "#00D5EB" }}>{summary?.profit_factor ?? 0}</div>
+        </div>
+        <div className="cy-card">
+          <div style={{ fontSize: 11.5, color: "var(--cy-text-secondary)" }}>TOTAL COST DRAG</div>
+          <div style={{ fontSize: 24, fontWeight: 800, marginTop: 4, color: "#F59E0B" }}>
+            ${(summary?.total_cost_drag_usd ?? 0).toFixed(2)}
+          </div>
+        </div>
+      </div>
+
+      {/* Weekday P/L Bar Chart */}
+      <div className="cy-card" style={{ marginBottom: 16 }}>
+        <h3 style={{ margin: "0 0 14px", fontSize: 15 }}>Performance by Day of Week</h3>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(7, 1fr)", gap: 10, alignItems: "end", height: 140 }}>
+          {weekdays.map(([day, val]: [string, any]) => {
+            const num = Number(val);
+            const h = Math.max(8, (Math.abs(num) / maxAbs) * 100);
+            return (
+              <div key={day} style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 6 }}>
+                <span className="cy-tabular" style={{ fontSize: 11, color: num >= 0 ? "#4ade80" : "#f87171" }}>
+                  ${num.toFixed(0)}
+                </span>
+                <div
+                  style={{
+                    width: "100%",
+                    maxWidth: 42,
+                    height: h,
+                    borderRadius: "6px 6px 2px 2px",
+                    background:
+                      num > 0
+                        ? "linear-gradient(180deg, #00D5EB 0%, #16A34A 100%)"
+                        : num < 0
+                          ? "#EF4444"
+                          : "#1E3A5F",
+                  }}
+                />
+                <span style={{ fontSize: 11.5, color: "var(--cy-text-secondary)" }}>{day}</span>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Searchable Trading Intelligence Journal */}
+      <div className="cy-card">
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, marginBottom: 12 }}>
+          <h3 style={{ margin: 0, fontSize: 15 }}>
+            Trading Intelligence Journal ({journal?.count ?? 0} Closed Trades)
+          </h3>
+          <input
+            className="cy-input"
+            style={{ width: 260 }}
+            placeholder="Filter by symbol, strategy, regime..."
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+        </div>
+        {(journal?.journal?.length ?? 0) === 0 ? (
+          <p style={{ margin: 0, fontSize: 13, color: "var(--cy-text-secondary)" }}>
+            Close a demo trade from Dashboard or Trade Panel to inspect its 5-step replay timeline and performance attribution.
+          </p>
+        ) : (
+          <div style={{ display: "grid", gap: 10 }}>
+            {journal.journal.map((entry: any) => (
+              <div key={entry.trade_id} className="cy-card-elevated">
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+                  <div>
+                    <strong>{entry.symbol}</strong> · {entry.side.toUpperCase()} {entry.volume_lots} lots ·{" "}
+                    <span style={{ color: "var(--cy-text-secondary)", fontSize: 12 }}>{entry.strategy_id}</span>
+                  </div>
+                  <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                    <strong className="cy-tabular" style={{ color: entry.net_pnl_usd >= 0 ? "#4ade80" : "#f87171" }}>
+                      {entry.net_pnl_usd >= 0 ? "+" : ""}${entry.net_pnl_usd}
+                    </strong>
+                    <button
+                      type="button"
+                      className="cy-btn cy-btn-secondary"
+                      style={{ padding: "4px 10px", fontSize: 11.5 }}
+                      onClick={() => setExpanded(expanded === entry.trade_id ? null : entry.trade_id)}
+                    >
+                      {expanded === entry.trade_id ? "Hide Replay" : "Replay Timeline"}
+                    </button>
+                  </div>
+                </div>
+                {expanded === entry.trade_id && (
+                  <div style={{ marginTop: 10, paddingTop: 10, borderTop: "1px solid var(--cy-border-subtle)", display: "grid", gap: 6, fontSize: 12.5 }}>
+                    {(entry.replay_timeline ?? []).map((st: any) => (
+                      <div key={st.step}>
+                        <strong style={{ color: "#00D5EB" }}>Step {st.step} ({st.stage}):</strong> {st.detail}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </AppShell>
+  );
+}
