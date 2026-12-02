@@ -1,0 +1,1 @@
+"""CYRVANTA shared domain package."""

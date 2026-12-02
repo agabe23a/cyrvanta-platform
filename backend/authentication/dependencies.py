@@ -1,0 +1,111 @@
+"""FastAPI authentication, RBAC, and multi-tenant workspace authorization dependencies."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable
+from typing import Any
+
+from fastapi import Depends, HTTPException, Request, status
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from sqlalchemy.orm import Session
+
+from backend.authentication.security import decode_jwt_token
+from backend.config import Settings
+from backend.database.models import SecurityAuditLogModel, UserModel, WorkspaceModel
+from shared.constants.markets import UserRole
+from shared.utilities.exceptions import AuthenticationError
+
+bearer_scheme = HTTPBearer(auto_error=False)
+
+
+def get_app_settings(request: Request) -> Settings:
+    return request.app.state.settings
+
+
+def get_db_session(request: Request):
+    factory = request.app.state.session_factory
+    session: Session = factory()
+    try:
+        yield session
+    finally:
+        session.close()
+
+
+def record_security_audit(
+    db: Session,
+    *,
+    action: str,
+    resource: str,
+    outcome: str,
+    user_id: str | None = None,
+    workspace_id: str | None = None,
+    ip_address: str | None = None,
+    details: dict[str, Any] | None = None,
+) -> None:
+    entry = SecurityAuditLogModel(
+        user_id=user_id,
+        workspace_id=workspace_id,
+        action=action,
+        resource=resource,
+        outcome=outcome,
+        ip_address=ip_address,
+        details_json=json.dumps(details or {}, default=str),
+    )
+    db.add(entry)
+    db.commit()
+
+
+def get_current_user(
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+    settings: Settings = Depends(get_app_settings),
+    db: Session = Depends(get_db_session),
+) -> UserModel:
+    if credentials is None or not credentials.credentials:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Missing bearer authentication token.",
+        )
+    try:
+        payload = decode_jwt_token(credentials.credentials, settings, expected_type="access")
+    except AuthenticationError as exc:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=exc.message) from exc
+
+    user = db.get(UserModel, payload["sub"])
+    if user is None or not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="User account is inactive or no longer exists.",
+        )
+    return user
+
+
+def require_roles(*allowed_roles: UserRole) -> Callable[[UserModel], UserModel]:
+    allowed_values = {r.value for r in allowed_roles}
+
+    def _checker(user: UserModel = Depends(get_current_user)) -> UserModel:
+        if user.role not in allowed_values:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Role '{user.role}' is not permitted for this operation.",
+            )
+        return user
+
+    return _checker
+
+
+def get_authorized_workspace(
+    workspace_id: str,
+    user: UserModel = Depends(get_current_user),
+    db: Session = Depends(get_db_session),
+) -> WorkspaceModel:
+    """Enforce strict multi-tenant workspace isolation."""
+    workspace = db.get(WorkspaceModel, workspace_id)
+    if workspace is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workspace not found.")
+    if workspace.owner_id != user.id and user.role != UserRole.ADMIN.value:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied: workspace belongs to another tenant.",
+        )
+    return workspace
