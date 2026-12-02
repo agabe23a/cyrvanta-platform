@@ -2,6 +2,35 @@
 
 All notable changes to the CYRVANTA platform are documented in this file.
 
+## [0.2.1] — 2026-12-02 — V2.1 Institutional Refinement, 6 Core Strategies, Automation Engine & Unified Settings Hub
+
+### Added — 20 Permanent Engineering Standards & Full Non-Placeholder Legal Policies
+- Codified the **20 Permanent CYRVANTA Engineering Rules** in `docs/architecture/engineering-standards-20-rules.md`.
+- Upgraded all 7 legal/governance policies under `docs/account-management/legal-policies/` from brief stubs into thorough multi-section legal drafts (preserving honest pre-counsel-review disclaimers) and exposed whitelisted full Markdown reading via `GET /api/v1/policies/{policy_key}` and `<PolicyReader />` on `/legal` and `/settings`.
+
+### Added — All 6 Core Trading Strategies
+- Added `compute_macd()` (`trading/intelligence/indicators.py`) and implemented 3 additional causal strategy families:
+  - `MACDMomentumStrategy` (`macd_momentum` v1.0.0)
+  - `EMAScalpingStrategy` (`ema_scalping` v1.0.0)
+  - `SmartMoneyStructureStrategy` (`smc_structure_pullback` v1.0.0)
+- Updated `StrategyRegistry.core_six_competitors()`, Strategy Competition Arena (`POST /strategies/arena/run`), CYRVANTA Radar, and Simulation Lab to support all **6 core strategy families** head-to-head.
+
+### Added — Live Position Management, Automation Bot Orchestrator, Alerts & Exports
+- Built `LivePositionManager` (`trading/execution/position_manager.py`): Break-Even auto-move, ratcheting Trailing Stop (strictly never loosens), Partial Take-Profit scale-out, and directional-validated manual SL/TP modification (`PUT /trading/positions/{position_id}`).
+- Built `AutomationBotOrchestrator` (`trading/execution/bot_runner.py`): Assisted Pending Trade Proposal Queue (`approve`/`reject`), deterministic Autonomous Risk-Gated cycle runner, trading session filter, economic blackout gating, and automatic open-position maintenance.
+- Built `PriceAlertEngine` (`trading/market_data/alerts.py`) supporting `price_above`, `price_below`, and `spread_above` triggers.
+- Added interactive `$10+` Position Size / Pip / Margin Calculator (`POST /api/v1/calculator/position-size` & workspace `/trading/calculator`), downloadable Trade Journal CSV (`GET /analytics/export.csv`), and 7-Point Audit JSON (`GET /audit/export.json`).
+- Upgraded Broker Connection APIs with honest live connectivity probing (`POST /brokers/{id}/test`), active broker switching (`PUT /brokers/{id}/activate`), credential purging (`DELETE /brokers/{id}`), and masked non-secret metadata (passwords & bridge API keys strictly write-only).
+- Expanded FastAPI API from 68 to **86 OpenAPI endpoints**; added V2.1 test suite (`44/44` tests passing, `0` Ruff errors, `0` Mypy issues across 100 files).
+
+### Improved — Compact Radar, Unified Settings Hub, Institutional Homepage & Motion UI
+- Redesigned `CyrvantaRadarWidget` around a compact `185px` precision holographic dial paired with a **Live Scanned Instruments Matrix** (`scanned_instruments` telemetry showing real H4 bias, ADX, M15 RSI, ATR, spread, and `validated_signal` / `near_setup` / `monitoring` state — zero fabricated signals).
+- Streamlined `AppShell` into a grouped non-scrolling sidebar (`Trading`, `Intelligence`, `Control`) with working `⌘K` / `Ctrl+K` Quick Jump and consolidated secondary controls into a 6-tab **Settings Hub (`/settings`)** featuring **Broker & MT5 Automation Logins**, **Bot & Execution Rules**, **Account & Security**, **System Observatory**, **Plans**, and **Legal Policies**.
+- Upgraded `StartupSequence` into an orbital-emblem diagnostic loader with live ms latency readouts, created reusable `<CyrvantaLoader />` & shimmer skeletons, and fixed SVG gradient ID uniqueness via React `useId()` in `CyrvantaLogo`.
+- Rebuilt public Homepage (`/`) with live API verification strip, 5-stage non-bypassable execution blueprint, live interactive `$10`–`$50K` backend calculator, 6-strategy showcase, and transparent "What CYRVANTA Does vs. Never Does" governance matrix.
+
+---
+
 ## [0.2.0] — 2026-12-02 — Advanced Intelligence, Market Coverage, IAM & Full Web Platform
 
 ### Added — Stage 1 Audit & Policy Documentation

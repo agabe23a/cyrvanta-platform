@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import {
   Radar,
@@ -11,39 +11,95 @@ import {
   Lock,
   Activity,
   CheckCircle2,
+  XCircle,
   ChevronDown,
   ArrowRight,
-  BarChart3,
+  Calculator,
+  Layers,
+  FileCheck2,
 } from "lucide-react";
 import { CyrvantaLogo } from "@/components/common/CyrvantaLogo";
+import { cyrvantaApi } from "@/services/apiClient";
+
+const CORE_SIX_STRATEGIES = [
+  {
+    name: "Trend Following (M15 / H4)",
+    tag: "Trend",
+    desc: "Flagship multi-timeframe EMA20/50 + ADX directional pullback engine across EUR/USD and all 43 FX pairs.",
+  },
+  {
+    name: "Bollinger + RSI Mean Reversion",
+    tag: "Range",
+    desc: "Statistical Z-score band stretch + RSI exhaustion reversal restricted strictly to non-trending regimes.",
+  },
+  {
+    name: "Donchian Volatility Breakout",
+    tag: "Breakout",
+    desc: "20-bar Donchian channel break confirmed by ATR body expansion and H4 directional alignment.",
+  },
+  {
+    name: "MACD + EMA50 Momentum",
+    tag: "Momentum",
+    desc: "MACD(12,26,9) histogram momentum flip aligned with EMA50 structure and higher-timeframe bias.",
+  },
+  {
+    name: "EMA 5/13/34 Ribbon Scalping",
+    tag: "Scalping",
+    desc: "Tight-spread intraday EMA ribbon pullback rejection calibrated for high-liquidity trading sessions.",
+  },
+  {
+    name: "Smart-Money Structure (BOS + Fib)",
+    tag: "Structure",
+    desc: "Swing Break-of-Structure followed by 35%–70% discount/premium retracement rejection.",
+  },
+];
+
+const DOES_VS_NEVER = {
+  does: [
+    "Enforces 17 server-side deterministic risk rules before every order.",
+    "Scales safely from $10 micro demo accounts up to institutional desks.",
+    "Scans 43 canonical Forex pairs with real broker symbol discovery & spread caps.",
+    "Records immutable 7-point trade decision audit trails & CSV/JSON exports.",
+    "Protects credentials with bcrypt, RFC-6238 TOTP MFA, and Fernet encryption.",
+    "Separates read-only AI research strictly from broker execution privileges.",
+  ],
+  never: [
+    "Never guarantees trading profits, fixed returns, or win-rate promises.",
+    "Never fabricates synthetic prices, fake signals, or unverified 'online' badges.",
+    "Never allows strategies, AI, or frontend clients to bypass the Risk Engine.",
+    "Never activates live real-money execution without explicit production approval.",
+    "Never returns decrypted MT5 passwords or API keys in API responses or logs.",
+    "Never hides spread, commission, or slippage drag in backtests or Competition Arena.",
+  ],
+};
 
 const FAQS = [
   {
     q: "Does CYRVANTA guarantee trading profits?",
-    a: "No. Algorithmic trading carries substantial risk of loss. CYRVANTA is an engineering and quantitative research platform built around transparent cost-adjusted validation, deterministic risk limits, and full trade auditability — never profit guarantees.",
+    a: "No. Leveraged foreign exchange and algorithmic trading carry substantial risk of loss. CYRVANTA is an engineering, quantitative research, and disciplined risk-control platform — never a guaranteed-profit product.",
   },
   {
-    q: "Can CYRVANTA adapt to small demo accounts like $10?",
-    a: "Yes. Our Position Sizer supports adaptive micro/cent/nano unit-based sizing down to $10 demo accounts while strictly enforcing per-trade percentage risk ceilings and flagging brokers whose minimum lot floor exceeds safe risk bounds.",
+    q: "Can CYRVANTA really size trades safely on a $10 demo account?",
+    a: "Yes. Test the live calculator on this page: our deterministic Position Sizer adapts across Standard, Mini, Cent, and Nano (1-unit) precision while strictly honoring your per-trade percentage risk cap.",
   },
   {
-    q: "Can AI Market Analyst or strategies bypass the Risk Engine?",
-    a: "Never. Strategies and AI Market Analyst hold zero broker execution privileges. Every order must obtain a server-side RiskApproval checked against 17 deterministic rules including Emergency Stop, daily loss, drawdown, exposure, correlation, and economic blackouts.",
+    q: "How do I connect my MetaTrader 5 Demo account for automation?",
+    a: "Inside Settings Hub → Broker & MT5 Logins, select MetaTrader 5 (Windows Bridge), enter your Demo account login, server, Magic Number, and encrypted write-only password, then verify connectivity with the honest reachability probe.",
   },
   {
-    q: "How are Forex pairs and MetaTrader 5 handled?",
-    a: "CYRVANTA models all 43 canonical Forex pairs (7 Majors, 21 Minors, 15 Exotics) with dynamic broker symbol mapping and availability detection. MetaTrader 5 is isolated behind a dedicated Windows Demo execution bridge so Linux cloud services never depend on Windows terminals.",
+    q: "Can AI Market Analyst or any strategy bypass Risk Engine limits?",
+    a: "Never. Every order — Manual, Assisted Proposal, or Autonomous Bot — must obtain a server-side RiskApproval verifying Emergency Stop, daily loss, drawdown, exposure, currency concentration, correlation, and economic blackouts.",
   },
 ];
 
 const TIERS = [
   {
     name: "Explorer",
-    tag: "Demo & Foundations",
+    tag: "Demo Foundations",
     items: [
-      "Demo trading environment & $10+ adaptive sizing",
+      "Isolated DEMO workspace & $10+ adaptive sizing",
       "7 Forex Major pairs & TradingView charting",
-      "CYRVANTA Radar preview & deterministic Risk Centre",
+      "Compact CYRVANTA Radar & 17-Rule Risk Centre",
       "Read-only AI Market Analyst",
     ],
   },
@@ -52,46 +108,131 @@ const TIERS = [
     tag: "Active Systematic",
     featured: true,
     items: [
-      "Complete 43-pair Forex universe (Majors, Minors, Exotics)",
-      "Multi-timeframe CYRVANTA Radar (M15–D1)",
+      "Full 43-pair Forex universe (Majors, Minors, Exotics)",
+      "All 6 Core Strategies + 6-Way Competition Arena",
       "Economic Intelligence Centre & blackout automation",
-      "Strategy Competition Arena & Simulation Lab",
+      "Trailing Stop, Break-Even & Partial TP Bot Orchestrator",
     ],
   },
   {
     name: "Advanced",
     tag: "Quantitative Desk",
     items: [
-      "Up to 10 isolated workspaces & 15 active strategies",
-      "Windows MT5 Demo Bridge & advanced reconciliation",
-      "Stress-tested Market Simulation Laboratory",
-      "Full 7-point audit trail & attribution journal",
+      "Up to 10 isolated workspaces & MT5 Demo Bridge",
+      "Causal Market Simulation Laboratory & shock tests",
+      "Price & Spread Alert Engine + Assisted Proposal Queue",
+      "Full 7-point audit trail & CSV / JSON exports",
     ],
   },
   {
     name: "Enterprise",
     tag: "Institutional",
     items: [
-      "Custom workspaces, RBAC roles & dedicated support",
-      "Custom broker adapters & risk policy governance",
-      "System Observatory SLA telemetry & backups",
-      "Commercial data licensing coordination",
+      "Custom workspaces, 7-role RBAC & governance policies",
+      "Dedicated broker adapters & System Observatory SLAs",
+      "Commercial market & calendar feed integration",
+      "Security audit & compliance review collaboration",
     ],
   },
 ];
 
 export default function PublicHomePage() {
   const [openFaq, setOpenFaq] = useState<number | null>(0);
+  const [liveHealth, setLiveHealth] = useState<{ status: string; version: string; env: string } | null>(null);
+
+  // Interactive real backend $10+ position calculator state
+  const [calcEquity, setCalcEquity] = useState<number>(100);
+  const [calcRiskPct, setCalcRiskPct] = useState<number>(1.0);
+  const [calcSlPips, setCalcSlPips] = useState<number>(20);
+  const [calcSymbol, setCalcSymbol] = useState<string>("EURUSD");
+  const [calcResult, setCalcResult] = useState<any>(null);
+
+  useEffect(() => {
+    cyrvantaApi
+      .health()
+      .then((h) => setLiveHealth({ status: h.status, version: h.version, env: h.trading_environment }))
+      .catch(() => setLiveHealth(null));
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    cyrvantaApi
+      .publicCalculatePosition({
+        symbol: calcSymbol,
+        equity_usd: Math.max(10, calcEquity),
+        risk_pct: calcRiskPct,
+        stop_loss_pips: calcSlPips,
+        take_profit_pips: calcSlPips * 2,
+        account_lot_mode: "mini",
+        adaptive_micro_sizing: true,
+      })
+      .then((res) => {
+        if (active) setCalcResult(res);
+      })
+      .catch(() => {
+        if (active) setCalcResult(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [calcEquity, calcRiskPct, calcSlPips, calcSymbol]);
 
   return (
     <div style={{ minHeight: "100vh", background: "var(--cy-bg-primary)", color: "var(--cy-text-primary)" }}>
-      {/* Top Navigation */}
+      {/* Live Institutional Telemetry Ribbon */}
+      <div
+        style={{
+          background: "#040D1A",
+          borderBottom: "1px solid rgba(30, 58, 95, 0.7)",
+          padding: "7px 20px",
+          fontSize: 11.5,
+          color: "#94A3B8",
+        }}
+      >
+        <div
+          style={{
+            maxWidth: 1240,
+            margin: "0 auto",
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            flexWrap: "wrap",
+            gap: 10,
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: 14, flexWrap: "wrap" }}>
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+              <span
+                style={{
+                  width: 7,
+                  height: 7,
+                  borderRadius: 999,
+                  background: liveHealth?.status === "ok" ? "#22C55E" : "#F59E0B",
+                }}
+              />
+              API:{" "}
+              <strong style={{ color: "#E2E8F0" }}>
+                {liveHealth ? `VERIFIED ONLINE (v${liveHealth.version})` : "LOCAL STANDALONE MODE"}
+              </strong>
+            </span>
+            <span>
+              Execution Lock: <strong style={{ color: "#38E8FF" }}>DEMO-ONLY ENFORCED</strong>
+            </span>
+            <span>
+              Architecture: <strong style={{ color: "#E2E8F0" }}>17-Rule Non-Bypassable Risk Gate</strong>
+            </span>
+          </div>
+          <span>Provisional Brand · Zero Profit Guarantees · Transparent Audit Trail</span>
+        </div>
+      </div>
+
+      {/* Institutional Sticky Header */}
       <header
         style={{
           position: "sticky",
           top: 0,
           zIndex: 40,
-          background: "rgba(7, 20, 38, 0.9)",
+          background: "rgba(7, 20, 38, 0.92)",
           backdropFilter: "blur(14px)",
           borderBottom: "1px solid var(--cy-border-subtle)",
         }}
@@ -100,7 +241,7 @@ export default function PublicHomePage() {
           style={{
             maxWidth: 1240,
             margin: "0 auto",
-            padding: "14px 20px",
+            padding: "13px 20px",
             display: "flex",
             justifyContent: "space-between",
             alignItems: "center",
@@ -109,82 +250,81 @@ export default function PublicHomePage() {
           }}
         >
           <CyrvantaLogo size={32} showWordmark />
-          <nav style={{ display: "flex", alignItems: "center", gap: 18, fontSize: 13.5, color: "#CBD5E1" }}>
-            <a href="#coverage">Markets</a>
-            <a href="#radar">Radar</a>
-            <a href="#risk">Risk Control</a>
+          <nav style={{ display: "flex", alignItems: "center", gap: 20, fontSize: 13.5, color: "#CBD5E1" }}>
+            <a href="#architecture">Architecture</a>
+            <a href="#strategies">6 Strategies</a>
+            <a href="#calculator">Risk Calculator</a>
+            <a href="#standards">Governance</a>
             <a href="#subscriptions">Plans</a>
-            <a href="#faq">FAQ</a>
+            <Link href="/legal">Policies</Link>
           </nav>
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            <Link href="/auth/login" className="cy-btn cy-btn-secondary" style={{ padding: "8px 14px" }}>
+            <Link href="/auth/login" className="cy-btn cy-btn-secondary" style={{ padding: "8px 14px", fontSize: 13 }}>
               Sign In
             </Link>
-            <Link href="/auth/register" className="cy-btn cy-btn-primary" style={{ padding: "8px 16px" }}>
-              Get Started
+            <Link href="/auth/register" className="cy-btn cy-btn-primary" style={{ padding: "8px 16px", fontSize: 13 }}>
+              Launch Demo Desk
             </Link>
           </div>
         </div>
       </header>
 
-      {/* 1. Hero Section & 2. Company Identity */}
+      {/* Hero Section */}
       <section
         style={{
           background:
-            "radial-gradient(circle at 50% 10%, rgba(0, 213, 235, 0.16) 0%, rgba(30, 107, 241, 0.08) 38%, #071426 75%)",
-          padding: "76px 20px 64px",
+            "radial-gradient(circle at 50% 8%, rgba(0, 213, 235, 0.16) 0%, rgba(30, 107, 241, 0.08) 38%, #071426 74%)",
+          padding: "68px 20px 58px",
           borderBottom: "1px solid var(--cy-border-subtle)",
         }}
       >
-        <div style={{ maxWidth: 1120, margin: "0 auto", textAlign: "center" }}>
+        <div style={{ maxWidth: 1140, margin: "0 auto", textAlign: "center" }}>
           <span className="cy-badge cy-badge-cyan" style={{ marginBottom: 16 }}>
-            CYRVANTA V2.0 · INTELLIGENCE. PRECISION. CONTROL. · DEMO PLATFORM
+            CYRVANTA V2.1 · INTELLIGENCE. PRECISION. CONTROL.
           </span>
           <h1
             style={{
               fontFamily: "var(--cy-font-display)",
-              fontSize: "clamp(34px, 5vw, 56px)",
+              fontSize: "clamp(32px, 4.8vw, 54px)",
               lineHeight: 1.08,
               margin: "0 auto 18px",
-              maxWidth: 880,
+              maxWidth: 900,
               letterSpacing: "-0.02em",
             }}
           >
-            Adaptive Multi-Market Trading Intelligence Engineered Around{" "}
-            <span style={{ color: "#00D5EB" }}>Deterministic Capital Protection</span>
+            Institutional-Grade Quantitative Trading Infrastructure Built Around{" "}
+            <span style={{ color: "#00D5EB" }}>Deterministic Risk Control</span>
           </h1>
           <p
             style={{
-              fontSize: 17,
+              fontSize: 16.5,
               color: "var(--cy-text-secondary)",
-              maxWidth: 720,
-              margin: "0 auto 30px",
+              maxWidth: 740,
+              margin: "0 auto 28px",
               lineHeight: 1.65,
             }}
           >
-            Combine 43-pair Forex coverage, CYRVANTA Radar multi-timeframe scanning, macroeconomic
-            blackout awareness, read-only AI market research, and a non-bypassable 17-rule Risk
-            Engine — adaptive from $10 micro demo accounts to institutional desks.
+            Six causal strategy engines, 43-pair Forex coverage, real-time CYRVANTA Radar
+            telemetry, live Trailing-Stop & Break-Even management, MetaTrader 5 Demo Bridge
+            support, and an unbypassable 17-rule server-side Risk Engine — engineered cleanly from
+            $10 micro accounts to multi-desk operations.
           </p>
           <div style={{ display: "flex", justifyContent: "center", flexWrap: "wrap", gap: 12 }}>
-            <Link href="/auth/register" className="cy-btn cy-btn-primary" style={{ padding: "12px 24px", fontSize: 15 }}>
-              Get Started <ArrowRight size={16} />
+            <Link href="/dashboard" className="cy-btn cy-btn-primary" style={{ padding: "12px 24px", fontSize: 15 }}>
+              Launch Interactive Demo Workspace <ArrowRight size={16} />
             </Link>
-            <Link href="/dashboard" className="cy-btn cy-btn-secondary" style={{ padding: "12px 24px", fontSize: 15 }}>
-              Explore Platform
+            <Link href="/auth/register" className="cy-btn cy-btn-secondary" style={{ padding: "12px 22px", fontSize: 15 }}>
+              Create Isolated Account
             </Link>
-            <Link href="/auth/login" className="cy-btn cy-btn-secondary" style={{ padding: "12px 22px", fontSize: 15 }}>
-              Sign In
+            <Link href="/legal" className="cy-btn cy-btn-secondary" style={{ padding: "12px 20px", fontSize: 15 }}>
+              Inspect Risk & Legal Policies
             </Link>
           </div>
-          <p style={{ marginTop: 18, fontSize: 12, color: "var(--cy-text-muted)" }}>
-            Provisional brand status · Demo trading environment only · No guaranteed-profit claims
-          </p>
         </div>
 
-        {/* 4. Platform Preview (Explicitly Labeled Demonstration Data) */}
-        <div style={{ maxWidth: 1080, margin: "44px auto 0" }}>
-          <div className="cy-card" style={{ borderColor: "rgba(0,213,235,0.35)", boxShadow: "var(--cy-glow-cyan)" }}>
+        {/* Non-Bypassable Execution Blueprint */}
+        <div id="architecture" style={{ maxWidth: 1120, margin: "46px auto 0" }}>
+          <div className="cy-card" style={{ borderColor: "rgba(0,213,235,0.34)", boxShadow: "var(--cy-glow-cyan)" }}>
             <div
               style={{
                 display: "flex",
@@ -195,183 +335,251 @@ export default function PublicHomePage() {
                 marginBottom: 16,
               }}
             >
-              <span style={{ fontWeight: 700, fontSize: 14 }}>CYRVANTA Trading Command Preview</span>
-              <span className="cy-badge cy-badge-amber">ILLUSTRATIVE DEMO PREVIEW — NOT REAL PERFORMANCE</span>
+              <span style={{ fontWeight: 700, fontSize: 14, display: "inline-flex", alignItems: "center", gap: 7 }}>
+                <Layers size={15} color="#00D5EB" /> Non-Bypassable Server-Side Execution Pipeline
+              </span>
+              <span className="cy-badge cy-badge-green">ARCHITECTURAL SPECIFICATION · DEMO VERIFIED</span>
             </div>
-            <div className="cy-grid-4 cy-tabular">
-              <div className="cy-card-elevated">
-                <div style={{ fontSize: 11, color: "var(--cy-text-secondary)" }}>ADAPTIVE DEMO EQUITY</div>
-                <div style={{ fontSize: 22, fontWeight: 800, marginTop: 4 }}>$10 – $100K+</div>
-                <div style={{ fontSize: 11.5, color: "#00D5EB" }}>Nano / Cent / Standard Scaling</div>
-              </div>
-              <div className="cy-card-elevated">
-                <div style={{ fontSize: 11, color: "var(--cy-text-secondary)" }}>FOREX UNIVERSE</div>
-                <div style={{ fontSize: 22, fontWeight: 800, marginTop: 4 }}>43 Pairs</div>
-                <div style={{ fontSize: 11.5, color: "#4ade80" }}>7 Majors · 21 Minors · 15 Exotics</div>
-              </div>
-              <div className="cy-card-elevated">
-                <div style={{ fontSize: 11, color: "var(--cy-text-secondary)" }}>RISK ENGINE GATE</div>
-                <div style={{ fontSize: 22, fontWeight: 800, marginTop: 4, color: "#4ade80" }}>17 Rules</div>
-                <div style={{ fontSize: 11.5, color: "var(--cy-text-secondary)" }}>Server-Side · Kill-Switch</div>
-              </div>
-              <div className="cy-card-elevated">
-                <div style={{ fontSize: 11, color: "var(--cy-text-secondary)" }}>STRATEGY ARENA</div>
-                <div style={{ fontSize: 22, fontWeight: 800, marginTop: 4 }}>3 Engines</div>
-                <div style={{ fontSize: 11.5, color: "var(--cy-text-secondary)" }}>Trend · Mean Rev · Breakout</div>
-              </div>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 10 }}>
+              {[
+                { step: "01", title: "Market Validation", detail: "43 FX pairs · Spread, staleness & anomaly gates" },
+                { step: "02", title: "6 Causal Strategies", detail: "Zero lookahead bias · H4 regime & session filters" },
+                { step: "03", title: "17-Rule Risk Gate", detail: "Fixed-fractional $10+ sizing, DD, blackout & Kill Switch" },
+                { step: "04", title: "Demo Execution", detail: "Simulated Demo or isolated Windows MT5 Bridge" },
+                { step: "05", title: "7-Point Audit Trail", detail: "Immutable ledger, reconciliation & CSV/JSON export" },
+              ].map((s) => (
+                <div key={s.step} className="cy-card-elevated" style={{ padding: 13 }}>
+                  <div style={{ fontSize: 11, fontWeight: 800, color: "#00D5EB", letterSpacing: "0.08em" }}>
+                    STAGE {s.step}
+                  </div>
+                  <div style={{ fontWeight: 700, fontSize: 13.5, margin: "4px 0" }}>{s.title}</div>
+                  <div style={{ fontSize: 12, color: "var(--cy-text-secondary)", lineHeight: 1.45 }}>{s.detail}</div>
+                </div>
+              ))}
             </div>
           </div>
         </div>
       </section>
 
-      {/* 3. Product Introduction & 5. Market Coverage */}
-      <section id="coverage" style={{ maxWidth: 1180, margin: "0 auto", padding: "64px 20px" }}>
-        <div style={{ marginBottom: 28 }}>
-          <span className="cy-badge cy-badge-cyan">COMPLETE MARKET COVERAGE</span>
-          <h2 style={{ fontFamily: "var(--cy-font-display)", fontSize: 30, margin: "10px 0 8px" }}>
-            Full 43-Pair Forex Architecture + Multi-Asset Readiness
-          </h2>
-          <p style={{ color: "var(--cy-text-secondary)", maxWidth: 740, margin: 0, lineHeight: 1.6 }}>
-            CYRVANTA separates canonical pair classification from live broker availability via
-            automatic prefix/suffix discovery (`EURUSDm`, `EURUSD.raw`, `GBPUSD_i`), with clean
-            extensibility for Gold, Global Indices, and future regulated Digital Assets.
-          </p>
-        </div>
-
-        <div className="cy-grid-3">
-          <div className="cy-card">
-            <Globe2 size={22} color="#00D5EB" />
-            <h3 style={{ margin: "12px 0 6px" }}>7 Major Pairs</h3>
-            <p style={{ fontSize: 13, color: "var(--cy-text-secondary)", lineHeight: 1.6 }}>
-              EURUSD, GBPUSD, USDJPY, USDCHF, USDCAD, AUDUSD, NZDUSD — core institutional liquidity
-              with tight spread validation and M15/H4 directional context.
-            </p>
-          </div>
-          <div className="cy-card">
-            <BarChart3 size={22} color="#1E6BF1" />
-            <h3 style={{ margin: "12px 0 6px" }}>21 Minor / Cross Pairs</h3>
-            <p style={{ fontSize: 13, color: "var(--cy-text-secondary)", lineHeight: 1.6 }}>
-              Full EUR, GBP, AUD, NZD, CAD, CHF, and JPY crosses powered by live Relative Currency
-              Strength rankings and rolling correlation monitoring.
-            </p>
-          </div>
-          <div className="cy-card">
-            <Activity size={22} color="#F59E0B" />
-            <h3 style={{ margin: "12px 0 6px" }}>15 Exotic Pairs & Discovery</h3>
-            <p style={{ fontSize: 13, color: "var(--cy-text-secondary)", lineHeight: 1.6 }}>
-              USDTRY, USDZAR, USDMXN, USDSGD, USDPLN, USDSEK, USDNOK, USDCNH and more — plus
-              automatic discovery of extra crosses offered by your connected broker.
-            </p>
-          </div>
-        </div>
-      </section>
-
-      {/* 6. CYRVANTA Radar, 7. AI & Market Intelligence, 8. Strategy Coordination, 9. Risk Management */}
-      <section
-        id="radar"
-        style={{
-          background: "rgba(13, 30, 54, 0.45)",
-          borderTop: "1px solid var(--cy-border-subtle)",
-          borderBottom: "1px solid var(--cy-border-subtle)",
-          padding: "64px 20px",
-        }}
-      >
-        <div style={{ maxWidth: 1180, margin: "0 auto" }} className="cy-grid-2">
-          <div className="cy-card">
-            <Radar size={24} color="#00D5EB" />
-            <h3 style={{ margin: "12px 0 8px", fontSize: 20 }}>CYRVANTA RADAR Scanner</h3>
-            <p style={{ color: "var(--cy-text-secondary)", fontSize: 14, lineHeight: 1.6 }}>
-              Holographic multi-pair scanner spanning M15 through D1. Detects trends, breakouts,
-              mean-reversion stretches, volatility expansions, and price anomalies using strictly
-              verified data — never fabricating signals when feeds are stale or disconnected.
-            </p>
-          </div>
-
-          <div className="cy-card">
-            <Sparkles size={24} color="#00D5EB" />
-            <h3 style={{ margin: "12px 0 8px", fontSize: 20 }}>Read-Only AI Market Analyst</h3>
-            <p style={{ color: "var(--cy-text-secondary)", fontSize: 14, lineHeight: 1.6 }}>
-              Explains market regimes, macroeconomic calendar events, rejected risk decisions, and
-              personal journal history while strictly separating verified data facts from advisory
-              interpretation. Cannot execute trades or edit risk limits.
-            </p>
-          </div>
-
-          <div className="cy-card">
-            <Cpu size={24} color="#1E6BF1" />
-            <h3 style={{ margin: "12px 0 8px", fontSize: 20 }}>Strategy Coordination & Arena</h3>
-            <p style={{ color: "var(--cy-text-secondary)", fontSize: 14, lineHeight: 1.6 }}>
-              Compare Trend Following, Mean Reversion, and Breakout on identical out-of-sample
-              datasets with realistic spread, commission, and slippage drag, plus causal trade
-              replay and volatility shock testing in the Simulation Laboratory.
-            </p>
-          </div>
-
-          <div id="risk" className="cy-card" style={{ borderColor: "rgba(239, 68, 68, 0.35)" }}>
-            <ShieldCheck size={24} color="#22C55E" />
-            <h3 style={{ margin: "12px 0 8px", fontSize: 20 }}>Independent 17-Rule Risk Engine</h3>
-            <p style={{ color: "var(--cy-text-secondary)", fontSize: 14, lineHeight: 1.6 }}>
-              Enforces Manual, Assisted, and Autonomous permissions, fixed-fractional sizing down to
-              $10, daily loss & drawdown caps, currency concentration, correlation limits, economic
-              blackout windows, reconciliation halts, and instant Emergency Stop.
-            </p>
-          </div>
-        </div>
-      </section>
-
-      {/* 10. Product Features & 12. Security and Transparency */}
-      <section style={{ maxWidth: 1180, margin: "0 auto", padding: "64px 20px" }}>
-        <div className="cy-grid-2">
+      {/* Live Interactive $10 - $50K Risk & Sizing Calculator */}
+      <section id="calculator" style={{ maxWidth: 1160, margin: "0 auto", padding: "60px 20px" }}>
+        <div className="cy-grid-2" style={{ alignItems: "center" }}>
           <div>
-            <span className="cy-badge cy-badge-green">SECURITY & TRANSPARENCY</span>
-            <h2 style={{ fontFamily: "var(--cy-font-display)", fontSize: 28, margin: "12px 0 10px" }}>
-              Built Like Financial Infrastructure from Day One
+            <span className="cy-badge cy-badge-cyan">
+              <Calculator size={12} /> LIVE ENGINE DEMONSTRATION
+            </span>
+            <h2 style={{ fontFamily: "var(--cy-font-display)", fontSize: 30, margin: "10px 0 10px" }}>
+              Adaptive Capital Scaling: From $10 Micro Accounts to Institutional Desks
             </h2>
             <p style={{ color: "var(--cy-text-secondary)", lineHeight: 1.65, fontSize: 14.5 }}>
-              Security is engineered at every boundary: bcrypt passwords, RFC-6238 TOTP MFA,
-              server-tracked revocable sessions, brute-force lockout, 7-tier RBAC, strict tenant
-              workspace isolation, Fernet-encrypted write-only broker credentials, and a 7-point
-              immutable trade audit trail.
+              Most retail bots break on small balances or silently over-leverage. Test CYRVANTA&apos;s
+              real server-side <code>PositionSizer</code> live below — adjust account equity from{" "}
+              <strong>$10</strong> to <strong>$50,000</strong> and see exact lot mode, unit count,
+              pip value, and hard dollar risk ceiling.
+            </p>
+            <div style={{ display: "flex", gap: 7, flexWrap: "wrap", marginTop: 14 }}>
+              {[10, 50, 250, 1000, 10000, 50000].map((eq) => (
+                <button
+                  key={eq}
+                  type="button"
+                  className={`cy-btn ${calcEquity === eq ? "cy-btn-primary" : "cy-btn-secondary"}`}
+                  style={{ padding: "6px 11px", fontSize: 12 }}
+                  onClick={() => setCalcEquity(eq)}
+                >
+                  ${eq.toLocaleString()}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="cy-card" style={{ borderColor: "rgba(0,213,235,0.35)" }}>
+            <div className="cy-grid-3" style={{ gap: 10, marginBottom: 14 }}>
+              <div>
+                <label style={{ fontSize: 11, color: "var(--cy-text-secondary)" }}>Pair</label>
+                <select className="cy-select" value={calcSymbol} onChange={(e) => setCalcSymbol(e.target.value)}>
+                  {["EURUSD", "GBPUSD", "USDJPY", "AUDUSD", "EURJPY", "GBPJPY"].map((p) => (
+                    <option key={p} value={p}>{p}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label style={{ fontSize: 11, color: "var(--cy-text-secondary)" }}>Risk % (Max 5%)</label>
+                <input
+                  className="cy-input cy-tabular"
+                  type="number"
+                  step="0.25"
+                  min={0.25}
+                  max={5}
+                  value={calcRiskPct}
+                  onChange={(e) => setCalcRiskPct(Math.min(5, Math.max(0.25, Number(e.target.value) || 1)))}
+                />
+              </div>
+              <div>
+                <label style={{ fontSize: 11, color: "var(--cy-text-secondary)" }}>Stop Loss (Pips)</label>
+                <input
+                  className="cy-input cy-tabular"
+                  type="number"
+                  min={5}
+                  max={200}
+                  value={calcSlPips}
+                  onChange={(e) => setCalcSlPips(Math.max(5, Number(e.target.value) || 20))}
+                />
+              </div>
+            </div>
+
+            {calcResult ? (
+              <div className="cy-card-elevated cy-tabular" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, fontSize: 13 }}>
+                <div>
+                  <div style={{ fontSize: 10.5, color: "var(--cy-text-secondary)" }}>RECOMMENDED SIZE</div>
+                  <div style={{ fontSize: 18, fontWeight: 800, color: "#00D5EB" }}>
+                    {calcResult.recommended_lots} lots
+                  </div>
+                  <div style={{ fontSize: 11, color: "#94A3B8" }}>
+                    {calcResult.recommended_units} units · {calcResult.effective_lot_mode} mode
+                  </div>
+                </div>
+                <div>
+                  <div style={{ fontSize: 10.5, color: "var(--cy-text-secondary)" }}>HARD DOLLAR RISK</div>
+                  <div style={{ fontSize: 18, fontWeight: 800, color: "#4ADE80" }}>
+                    ${calcResult.estimated_risk_usd}
+                  </div>
+                  <div style={{ fontSize: 11, color: "#94A3B8" }}>
+                    {calcResult.estimated_risk_pct}% of ${calcEquity.toLocaleString()} · 2:1 Target ${calcResult.estimated_reward_usd}
+                  </div>
+                </div>
+                {calcResult.guidance && (
+                  <div style={{ gridColumn: "1 / -1", fontSize: 11.5, color: "#FCD34D", paddingTop: 4 }}>
+                    {calcResult.guidance}
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="cy-card-elevated" style={{ fontSize: 12.5, color: "var(--cy-text-secondary)" }}>
+                Start the local FastAPI backend on port 8000 to compute live adaptive position sizing.
+              </div>
+            )}
+          </div>
+        </div>
+      </section>
+
+      {/* 6 Core Trading Strategies Showcase */}
+      <section
+        id="strategies"
+        style={{
+          background: "rgba(13, 30, 54, 0.48)",
+          borderTop: "1px solid var(--cy-border-subtle)",
+          borderBottom: "1px solid var(--cy-border-subtle)",
+          padding: "60px 20px",
+        }}
+      >
+        <div style={{ maxWidth: 1180, margin: "0 auto" }}>
+          <div style={{ marginBottom: 26 }}>
+            <span className="cy-badge cy-badge-cyan">6 INSTITUTIONAL STRATEGY ENGINES</span>
+            <h2 style={{ fontFamily: "var(--cy-font-display)", fontSize: 30, margin: "10px 0 8px" }}>
+              All Six Core Systematic Methodologies — Head-to-Head in the Competition Arena
+            </h2>
+            <p style={{ color: "var(--cy-text-secondary)", maxWidth: 740, margin: 0, lineHeight: 1.6 }}>
+              Every strategy is versioned, strictly causal (zero future bar leakage), evaluated on
+              out-of-sample splits with spread/commission/slippage drag, and gated by CYRVANTA&apos;s
+              Risk Engine.
             </p>
           </div>
-          <div className="cy-card" style={{ display: "grid", gap: 10, fontSize: 13.5 }}>
-            {[
-              "TradingView live multi-pair charts + offline CYRVANTA candle fallback",
-              "Economic Intelligence Centre with DST timezone conversion & pre/post blackouts",
-              "Global Sessions (Sydney, Tokyo, London, NY), Currency Strength, Heatmap & Correlations",
-              "System Observatory monitoring verified DB, broker, feed freshness & latency",
-              "Zero credential exposure in frontend bundles or application logs",
-            ].map((feat) => (
-              <div key={feat} style={{ display: "flex", alignItems: "flex-start", gap: 10 }}>
-                <CheckCircle2 size={16} color="#00D5EB" style={{ marginTop: 2, flexShrink: 0 }} />
-                <span>{feat}</span>
+          <div className="cy-grid-3">
+            {CORE_SIX_STRATEGIES.map((s) => (
+              <div key={s.name} className="cy-card">
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+                  <Cpu size={18} color="#00D5EB" />
+                  <span className="cy-badge cy-badge-neutral">{s.tag}</span>
+                </div>
+                <h3 style={{ margin: "0 0 6px", fontSize: 16 }}>{s.name}</h3>
+                <p style={{ margin: 0, fontSize: 13, color: "var(--cy-text-secondary)", lineHeight: 1.55 }}>{s.desc}</p>
               </div>
             ))}
           </div>
         </div>
       </section>
 
-      {/* 11. Subscription Information */}
+      {/* Institutional Credibility Matrix: What CYRVANTA Does vs Never Does */}
+      <section id="standards" style={{ maxWidth: 1180, margin: "0 auto", padding: "60px 20px" }}>
+        <div style={{ textAlign: "center", marginBottom: 28 }}>
+          <span className="cy-badge cy-badge-green">
+            <FileCheck2 size={12} /> 20 PERMANENT ENGINEERING STANDARDS
+          </span>
+          <h2 style={{ fontFamily: "var(--cy-font-display)", fontSize: 30, margin: "10px 0 8px" }}>
+            Transparent Governance Without Marketing Hype
+          </h2>
+        </div>
+
+        <div className="cy-grid-2">
+          <div className="cy-card" style={{ borderColor: "rgba(34, 197, 94, 0.35)" }}>
+            <h3 style={{ margin: "0 0 14px", fontSize: 17, color: "#4ADE80" }}>
+              What CYRVANTA Is Engineered To Do
+            </h3>
+            <div style={{ display: "grid", gap: 10, fontSize: 13.5 }}>
+              {DOES_VS_NEVER.does.map((item) => (
+                <div key={item} style={{ display: "flex", gap: 9, alignItems: "flex-start" }}>
+                  <CheckCircle2 size={16} color="#22C55E" style={{ marginTop: 2, flexShrink: 0 }} />
+                  <span style={{ color: "#E2E8F0" }}>{item}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="cy-card" style={{ borderColor: "rgba(239, 68, 68, 0.35)" }}>
+            <h3 style={{ margin: "0 0 14px", fontSize: 17, color: "#F87171" }}>
+              What CYRVANTA Strictly Refuses To Do
+            </h3>
+            <div style={{ display: "grid", gap: 10, fontSize: 13.5 }}>
+              {DOES_VS_NEVER.never.map((item) => (
+                <div key={item} style={{ display: "flex", gap: 9, alignItems: "flex-start" }}>
+                  <XCircle size={16} color="#EF4444" style={{ marginTop: 2, flexShrink: 0 }} />
+                  <span style={{ color: "#CBD5E1" }}>{item}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        {/* Core Platform Capabilities Strip */}
+        <div className="cy-grid-4" style={{ marginTop: 18 }}>
+          {[
+            { icon: Radar, title: "Compact CYRVANTA Radar", desc: "Real indicator telemetry across all 43 FX pairs." },
+            { icon: Globe2, title: "Macro & News Shield", desc: "DST sessions, currency strength & blackout gates." },
+            { icon: Sparkles, title: "Read-Only AI Analyst", desc: "Explains regimes & risk blocks without trade keys." },
+            { icon: Activity, title: "System Observatory", desc: "Verified 5-state infrastructure & feed freshness." },
+          ].map((c) => {
+            const Icon = c.icon;
+            return (
+              <div key={c.title} className="cy-card-elevated">
+                <Icon size={18} color="#00D5EB" />
+                <div style={{ fontWeight: 700, fontSize: 14, margin: "8px 0 4px" }}>{c.title}</div>
+                <div style={{ fontSize: 12.5, color: "var(--cy-text-secondary)", lineHeight: 1.5 }}>{c.desc}</div>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* Subscription Tiers */}
       <section
         id="subscriptions"
         style={{
           background: "rgba(13, 30, 54, 0.45)",
           borderTop: "1px solid var(--cy-border-subtle)",
           borderBottom: "1px solid var(--cy-border-subtle)",
-          padding: "64px 20px",
+          padding: "60px 20px",
         }}
       >
         <div style={{ maxWidth: 1180, margin: "0 auto" }}>
-          <div style={{ textAlign: "center", marginBottom: 32 }}>
-            <span className="cy-badge cy-badge-cyan">SUBSCRIPTION ARCHITECTURE</span>
+          <div style={{ textAlign: "center", marginBottom: 30 }}>
+            <span className="cy-badge cy-badge-cyan">SAAS ARCHITECTURE</span>
             <h2 style={{ fontFamily: "var(--cy-font-display)", fontSize: 30, margin: "10px 0 8px" }}>
-              Configurable SaaS Tiers
+              Configurable Tier Entitlements
             </h2>
             <p style={{ color: "var(--cy-text-secondary)", margin: 0, fontSize: 14 }}>
-              Commercial pricing is configurable and currently in Demo Trial mode — no live payment gateway active.
+              Currently operating in Demo Trial mode — no live payment charges or commercial billing enabled yet.
             </p>
           </div>
-
           <div className="cy-grid-4">
             {TIERS.map((tier) => (
               <div
@@ -388,14 +596,14 @@ export default function PublicHomePage() {
                   <span className={`cy-badge ${tier.featured ? "cy-badge-cyan" : "cy-badge-neutral"}`}>
                     {tier.tag}
                   </span>
-                  <h3 style={{ margin: "12px 0 4px", fontSize: 20 }}>{tier.name}</h3>
-                  <div style={{ fontSize: 12, color: "var(--cy-text-muted)", marginBottom: 14 }}>
-                    Pricing TBD · Demo Trial Available
+                  <h3 style={{ margin: "12px 0 4px", fontSize: 19 }}>{tier.name}</h3>
+                  <div style={{ fontSize: 11.5, color: "var(--cy-text-muted)", marginBottom: 14 }}>
+                    Commercial Pricing TBD · Demo Trial Active
                   </div>
-                  <ul style={{ listStyle: "none", padding: 0, margin: 0, display: "grid", gap: 8, fontSize: 13 }}>
+                  <ul style={{ listStyle: "none", padding: 0, margin: 0, display: "grid", gap: 8, fontSize: 12.5 }}>
                     {tier.items.map((item) => (
                       <li key={item} style={{ display: "flex", gap: 8, color: "#CBD5E1" }}>
-                        <Lock size={13} color="#00D5EB" style={{ marginTop: 3, flexShrink: 0 }} />
+                        <Lock size={12} color="#00D5EB" style={{ marginTop: 3, flexShrink: 0 }} />
                         <span>{item}</span>
                       </li>
                     ))}
@@ -404,7 +612,7 @@ export default function PublicHomePage() {
                 <Link
                   href="/auth/register"
                   className={`cy-btn ${tier.featured ? "cy-btn-primary" : "cy-btn-secondary"}`}
-                  style={{ width: "100%", marginTop: 18 }}
+                  style={{ width: "100%", marginTop: 18, fontSize: 13 }}
                 >
                   Start Demo Trial
                 </Link>
@@ -414,10 +622,10 @@ export default function PublicHomePage() {
         </div>
       </section>
 
-      {/* 13. FAQ & 14. Contact / Support */}
-      <section id="faq" style={{ maxWidth: 960, margin: "0 auto", padding: "64px 20px" }}>
-        <h2 style={{ fontFamily: "var(--cy-font-display)", fontSize: 28, textAlign: "center", marginBottom: 24 }}>
-          Frequently Asked Questions
+      {/* FAQ */}
+      <section id="faq" style={{ maxWidth: 940, margin: "0 auto", padding: "58px 20px" }}>
+        <h2 style={{ fontFamily: "var(--cy-font-display)", fontSize: 28, textAlign: "center", marginBottom: 22 }}>
+          Technical & Risk Governance FAQ
         </h2>
         <div style={{ display: "grid", gap: 10 }}>
           {FAQS.map((item, idx) => (
@@ -430,9 +638,9 @@ export default function PublicHomePage() {
                   background: "transparent",
                   border: "none",
                   color: "#F8FAFC",
-                  padding: "16px 18px",
+                  padding: "15px 18px",
                   textAlign: "left",
-                  fontSize: 15,
+                  fontSize: 14.5,
                   fontWeight: 600,
                   cursor: "pointer",
                   display: "flex",
@@ -450,31 +658,16 @@ export default function PublicHomePage() {
                 />
               </button>
               {openFaq === idx && (
-                <div style={{ padding: "0 18px 16px", fontSize: 13.5, color: "var(--cy-text-secondary)", lineHeight: 1.6 }}>
+                <div style={{ padding: "0 18px 15px", fontSize: 13.5, color: "var(--cy-text-secondary)", lineHeight: 1.6 }}>
                   {item.a}
                 </div>
               )}
             </div>
           ))}
         </div>
-
-        <div className="cy-card" style={{ marginTop: 36, textAlign: "center" }}>
-          <h3 style={{ margin: "0 0 8px" }}>Contact & Engineering Support</h3>
-          <p style={{ margin: "0 0 14px", color: "var(--cy-text-secondary)", fontSize: 13.5 }}>
-            Questions about broker adapter integrations, commercial data feeds, or workspace onboarding?
-          </p>
-          <div style={{ display: "flex", justifyContent: "center", gap: 10, flexWrap: "wrap" }}>
-            <Link href="/dashboard" className="cy-btn cy-btn-primary">
-              Launch Demo Platform
-            </Link>
-            <Link href="/legal" className="cy-btn cy-btn-secondary">
-              Review Legal & Risk Disclosures
-            </Link>
-          </div>
-        </div>
       </section>
 
-      {/* 15. Legal Footer */}
+      {/* Institutional Legal Footer */}
       <footer
         style={{
           borderTop: "1px solid var(--cy-border-subtle)",
@@ -496,20 +689,23 @@ export default function PublicHomePage() {
           }}
         >
           <CyrvantaLogo size={26} showWordmark showTagline />
-          <div style={{ display: "flex", gap: 16, flexWrap: "wrap" }}>
-            <Link href="/legal">Terms of Service</Link>
-            <Link href="/legal">Privacy Policy</Link>
-            <Link href="/legal">Cookie Policy</Link>
-            <Link href="/legal">Risk Disclosure</Link>
-            <Link href="/legal">Automated Trading Disclosure</Link>
-            <Link href="/legal">Broker Agreement</Link>
+          <div style={{ display: "flex", gap: 15, flexWrap: "wrap" }}>
+            <Link href="/legal?doc=terms_of_service">Terms of Service</Link>
+            <Link href="/legal?doc=privacy_policy">Privacy Policy</Link>
+            <Link href="/legal?doc=cookie_policy">Cookie Policy</Link>
+            <Link href="/legal?doc=risk_disclosure">Risk Disclosure</Link>
+            <Link href="/legal?doc=acceptable_use_policy">Acceptable Use</Link>
+            <Link href="/legal?doc=automated_trading_disclosure">Automated Trading</Link>
+            <Link href="/legal?doc=broker_connection_agreement">Broker Agreement</Link>
           </div>
         </div>
         <p style={{ maxWidth: 1180, margin: "16px auto 0", fontSize: 11.5, lineHeight: 1.6 }}>
-          <strong>Risk Warning:</strong> Trading foreign exchange and leveraged financial instruments
-          carries a high level of risk and may not be suitable for all investors. CYRVANTA is a
-          software engineering and quantitative research platform operating in DEMO mode. All policy
-          documents are drafts awaiting legal counsel review. Brand name CYRVANTA is provisional.
+          <ShieldCheck size={12} style={{ verticalAlign: "middle", marginRight: 5 }} />
+          <strong>Risk Disclosure:</strong> Foreign exchange and leveraged CFD trading involves
+          significant risk of capital loss and is not suitable for every investor. CYRVANTA is a
+          quantitative software platform operating exclusively in DEMO mode unless separately
+          approved for production. All legal policies are comprehensive engineering drafts pending
+          external legal counsel sign-off. Brand identity CYRVANTA is provisional.
         </p>
       </footer>
     </div>

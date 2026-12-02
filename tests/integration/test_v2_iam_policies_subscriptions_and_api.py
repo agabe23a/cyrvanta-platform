@@ -269,14 +269,14 @@ def test_v2_api_endpoints_10_dollar_demo_radar_macro_analyst_and_observatory() -
     assert obs.status_code == 200
     assert obs.json()["overall_status"] in ("operational", "degraded", "disconnected")
 
-    # 4. Arena & Simulation Lab on $10 capital!
+    # 4. Arena (all 6 core strategies) & Simulation Lab on $10 capital!
     arena = client.post(
         f"/api/v1/workspaces/{ws_id}/strategies/arena/run",
         headers=h,
         json={"symbol": "EURUSD", "num_bars": 1200, "initial_capital_usd": 10.0},
     )
     assert arena.status_code == 200
-    assert len(arena.json()["entries"]) == 3
+    assert len(arena.json()["entries"]) == 6
 
     sim = client.post(
         f"/api/v1/workspaces/{ws_id}/strategies/simulation/run",

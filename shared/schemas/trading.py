@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from pydantic import BaseModel, Field
 
 from shared.constants.markets import AccountLotMode, AutonomyMode, OrderSide, OrderType, Timeframe
@@ -129,3 +131,43 @@ class BlackoutConfigRequest(BaseModel):
     enabled: bool = True
     pre_event_minutes: int = Field(default=15, ge=0, le=120)
     post_event_minutes: int = Field(default=15, ge=0, le=120)
+
+
+class PositionModifyRequest(BaseModel):
+    stop_loss: float | None = Field(default=None, gt=0)
+    take_profit: float | None = Field(default=None, gt=0)
+    trailing_stop: bool | None = None
+
+
+class BotConfigUpdateRequest(BaseModel):
+    enabled: bool | None = None
+    cycle_interval_seconds: int | None = Field(default=None, ge=15, le=3600)
+    allowed_sessions: list[str] | None = None
+    respect_session_filter: bool | None = None
+    respect_economic_blackout: bool | None = None
+    min_signal_quality: float | None = Field(default=None, ge=40.0, le=95.0)
+    magic_number: int | None = Field(default=None, ge=1, le=99999999)
+    max_slippage_pips: float | None = Field(default=None, ge=0.1, le=15.0)
+    position_management: dict[str, Any] | None = None
+
+
+class ProposalRejectRequest(BaseModel):
+    reason: str = Field(default="Rejected by trader", min_length=2, max_length=255)
+
+
+class PositionCalculatorRequest(BaseModel):
+    symbol: str = Field(default="EURUSD", min_length=3, max_length=16)
+    equity_usd: float = Field(default=100.0, ge=10.0, le=10_000_000.0)
+    risk_pct: float = Field(default=1.0, gt=0.0, le=5.0)
+    stop_loss_pips: float = Field(default=20.0, gt=0.5, le=1000.0)
+    take_profit_pips: float = Field(default=40.0, gt=0.5, le=3000.0)
+    account_lot_mode: AccountLotMode = AccountLotMode.MINI
+    adaptive_micro_sizing: bool = True
+    leverage: float = Field(default=30.0, ge=1.0, le=500.0)
+
+
+class PriceAlertCreateRequest(BaseModel):
+    symbol: str = Field(default="EURUSD", min_length=3, max_length=16)
+    condition: str = Field(pattern="^(price_above|price_below|spread_above)$")
+    threshold: float = Field(gt=0)
+    note: str = Field(default="", max_length=200)

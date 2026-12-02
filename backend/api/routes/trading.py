@@ -20,15 +20,23 @@ from backend.database.models import (
     UserModel,
     WorkspaceModel,
 )
-from shared.constants.markets import Timeframe, TradingEnvironment, UserRole
+from shared.constants.markets import Timeframe, TradingEnvironment, UserRole, get_instrument_spec
 from shared.models.trading import OrderRequest
 from shared.schemas.trading import (
     AutonomyModeUpdateRequest,
+    BotConfigUpdateRequest,
     DemoCapitalUpdateRequest,
     OrderSubmitRequest,
+    PositionCalculatorRequest,
+    PositionModifyRequest,
+    PriceAlertCreateRequest,
+    ProposalRejectRequest,
 )
+from shared.utilities.logging import get_logger
 from trading.brokers.simulated_demo import SimulatedDemoBrokerAdapter
+from trading.market_data.alerts import AlertCondition
 
+logger = get_logger(__name__)
 router = APIRouter(prefix="/api/v1/workspaces/{workspace_id}/trading", tags=["Trading"])
 
 
@@ -338,4 +346,312 @@ def preview_order_risk(
         "guidance": size.guidance,
         "active_blackout_events": blackout,
         "demo_only": True,
+    }
+
+
+@router.put("/positions/{position_id}")
+def modify_position_sl_tp(
+    position_id: str,
+    body: PositionModifyRequest,
+    request: Request,
+    workspace: WorkspaceModel = Depends(get_authorized_workspace),
+    user: UserModel = Depends(require_roles(UserRole.TRADER, UserRole.ADMIN)),
+    db: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Modify Stop Loss, Take Profit, or Trailing Stop on an open demo position."""
+    rt = _get_runtime(request, workspace)
+    positions = rt.broker.get_open_positions()
+    pos = next((p for p in positions if p.position_id == position_id), None)
+    if pos is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail=f"Position '{position_id}' not found."
+        )
+    try:
+        evt = rt.position_manager.modify_sl_tp(
+            pos,
+            stop_loss=body.stop_loss,
+            take_profit=body.take_profit,
+            trailing_stop=body.trailing_stop,
+            actor=user.id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    record_security_audit(
+        db,
+        action="trading.position.modify",
+        resource=f"position:{position_id}",
+        outcome="success",
+        user_id=user.id,
+        workspace_id=workspace.id,
+        details=json.loads(evt.model_dump_json()),
+    )
+    return {
+        "position": pos.model_dump(mode="json"),
+        "adjustment": evt.model_dump(mode="json"),
+    }
+
+
+@router.get("/bot/status")
+def bot_status(
+    request: Request,
+    workspace: WorkspaceModel = Depends(get_authorized_workspace),
+) -> dict[str, Any]:
+    """Return Automation Bot Orchestrator configuration, pending proposals & recent cycles."""
+    rt = _get_runtime(request, workspace)
+    pending = rt.bot_orchestrator.list_proposals(only_pending=True)
+    return {
+        "workspace_id": workspace.id,
+        "autonomy_mode": rt.risk_engine.state.autonomy_mode.value,
+        "active_broker_connection_id": rt.active_broker_connection_id,
+        "config": rt.bot_orchestrator.config.model_dump(mode="json"),
+        "pending_proposals_count": len(pending),
+        "recent_cycles": [c.model_dump(mode="json") for c in rt.bot_orchestrator.recent_cycles(15)],
+        "position_adjustments": [e.model_dump(mode="json") for e in rt.position_manager.history()[:20]],
+    }
+
+
+@router.put("/bot/config")
+def update_bot_config(
+    body: BotConfigUpdateRequest,
+    request: Request,
+    workspace: WorkspaceModel = Depends(get_authorized_workspace),
+    user: UserModel = Depends(require_roles(UserRole.TRADER, UserRole.ADMIN)),
+    db: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Update Automation Bot Orchestrator & Live Position Management rules."""
+    rt = _get_runtime(request, workspace)
+    patch = body.model_dump(exclude_none=True)
+    updated = rt.bot_orchestrator.update_config(patch)
+    record_security_audit(
+        db,
+        action="trading.bot.config_update",
+        resource=f"workspace:{workspace.id}",
+        outcome="success",
+        user_id=user.id,
+        workspace_id=workspace.id,
+        details=patch,
+    )
+    return {"config": updated.model_dump(mode="json")}
+
+
+@router.post("/bot/cycle")
+def run_bot_cycle(
+    request: Request,
+    workspace: WorkspaceModel = Depends(get_authorized_workspace),
+    user: UserModel = Depends(require_roles(UserRole.TRADER, UserRole.ADMIN)),
+    db: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Trigger one deterministic bot cycle (manage SL/TP, scan Radar, stage proposals or auto-execute)."""
+    rt = _get_runtime(request, workspace)
+    report = rt.bot_orchestrator.run_cycle()
+    record_security_audit(
+        db,
+        action="trading.bot.cycle",
+        resource=f"workspace:{workspace.id}",
+        outcome="success",
+        user_id=user.id,
+        workspace_id=workspace.id,
+        details={
+            "cycle_id": report.cycle_id,
+            "autonomy_mode": report.autonomy_mode,
+            "proposals_staged": report.proposals_staged,
+            "autonomous_orders_submitted": report.autonomous_orders_submitted,
+            "position_adjustments": report.position_adjustments,
+        },
+    )
+    return {
+        "cycle": report.model_dump(mode="json"),
+        "pending_proposals": [
+            p.model_dump(mode="json") for p in rt.bot_orchestrator.list_proposals(only_pending=True)
+        ],
+    }
+
+
+@router.get("/proposals")
+def list_trade_proposals(
+    request: Request,
+    only_pending: bool = False,
+    workspace: WorkspaceModel = Depends(get_authorized_workspace),
+) -> dict[str, Any]:
+    rt = _get_runtime(request, workspace)
+    items = rt.bot_orchestrator.list_proposals(only_pending=only_pending)
+    return {
+        "count": len(items),
+        "proposals": [p.model_dump(mode="json") for p in items],
+    }
+
+
+@router.post("/proposals/{proposal_id}/approve")
+def approve_trade_proposal(
+    proposal_id: str,
+    request: Request,
+    workspace: WorkspaceModel = Depends(get_authorized_workspace),
+    user: UserModel = Depends(require_roles(UserRole.TRADER, UserRole.ADMIN)),
+    db: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    rt = _get_runtime(request, workspace)
+    try:
+        result = rt.bot_orchestrator.approve_proposal(proposal_id, user_id=user.id)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    record_security_audit(
+        db,
+        action="trading.proposal.approve",
+        resource=f"proposal:{proposal_id}",
+        outcome="success",
+        user_id=user.id,
+        workspace_id=workspace.id,
+        details={"audit_id": result["audit_id"]},
+    )
+    return result
+
+
+@router.post("/proposals/{proposal_id}/reject")
+def reject_trade_proposal(
+    proposal_id: str,
+    body: ProposalRejectRequest,
+    request: Request,
+    workspace: WorkspaceModel = Depends(get_authorized_workspace),
+    user: UserModel = Depends(require_roles(UserRole.TRADER, UserRole.ADMIN)),
+    db: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    rt = _get_runtime(request, workspace)
+    try:
+        prop = rt.bot_orchestrator.reject_proposal(proposal_id, reason=body.reason)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    record_security_audit(
+        db,
+        action="trading.proposal.reject",
+        resource=f"proposal:{proposal_id}",
+        outcome="success",
+        user_id=user.id,
+        workspace_id=workspace.id,
+        details={"reason": body.reason},
+    )
+    return {"proposal": prop.model_dump(mode="json")}
+
+
+@router.post("/calculator")
+def workspace_position_calculator(
+    body: PositionCalculatorRequest,
+    request: Request,
+    workspace: WorkspaceModel = Depends(get_authorized_workspace),
+) -> dict[str, Any]:
+    """Calculate adaptive $10+ position size, pip value, margin & R:R using live broker price."""
+    rt = _get_runtime(request, workspace)
+    sym = body.symbol.upper().replace("/", "")
+    try:
+        spec = get_instrument_spec(sym)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    try:
+        tick = rt.broker.get_latest_tick(sym)
+        ref_price = tick.mid
+    except Exception:
+        ref_price = 150.0 if spec.quote_currency == "JPY" else 1.0850
+
+    stop_loss = ref_price - (body.stop_loss_pips * spec.pip_size)
+    size = rt.risk_engine.sizer.calculate(
+        symbol=sym,
+        equity_usd=body.equity_usd,
+        entry_price=ref_price,
+        stop_loss=stop_loss,
+        risk_pct=body.risk_pct,
+        max_position_lots=rt.risk_engine.limits.max_position_lots,
+        leverage=body.leverage,
+        account_lot_mode=body.account_lot_mode,
+        adaptive_micro_sizing=body.adaptive_micro_sizing,
+    )
+    pip_val_per_std = spec.pip_value_per_standard_lot(ref_price)
+    pip_val_pos = round(pip_val_per_std * size.lots, 4)
+    return {
+        "symbol": sym,
+        "reference_price": round(ref_price, spec.digits),
+        "equity_usd": body.equity_usd,
+        "risk_pct": body.risk_pct,
+        "stop_loss_pips": body.stop_loss_pips,
+        "take_profit_pips": body.take_profit_pips,
+        "risk_reward_ratio": round(body.take_profit_pips / body.stop_loss_pips, 2),
+        "recommended_lots": size.lots,
+        "recommended_units": size.units,
+        "effective_lot_mode": size.effective_lot_mode.value,
+        "pip_value_usd": pip_val_pos,
+        "estimated_risk_usd": size.risk_usd,
+        "estimated_risk_pct": size.risk_pct,
+        "estimated_reward_usd": round(pip_val_pos * body.take_profit_pips, 4),
+        "required_margin_usd": size.notional_exposure_usd,
+        "guidance": size.guidance,
+    }
+
+
+@router.get("/alerts")
+def list_price_alerts(
+    request: Request,
+    workspace: WorkspaceModel = Depends(get_authorized_workspace),
+) -> dict[str, Any]:
+    rt = _get_runtime(request, workspace)
+    alerts = rt.alert_engine.list_alerts(workspace.id)
+    return {
+        "count": len(alerts),
+        "alerts": [a.model_dump(mode="json") for a in alerts],
+    }
+
+
+@router.post("/alerts", status_code=status.HTTP_201_CREATED)
+def create_price_alert(
+    body: PriceAlertCreateRequest,
+    request: Request,
+    workspace: WorkspaceModel = Depends(get_authorized_workspace),
+    user: UserModel = Depends(require_roles(UserRole.TRADER, UserRole.ADMIN)),
+) -> dict[str, Any]:
+    rt = _get_runtime(request, workspace)
+    alert = rt.alert_engine.create(
+        workspace_id=workspace.id,
+        symbol=body.symbol,
+        condition=AlertCondition(body.condition),
+        threshold=body.threshold,
+        note=body.note,
+    )
+    return {"alert": alert.model_dump(mode="json")}
+
+
+@router.delete("/alerts/{alert_id}")
+def delete_price_alert(
+    alert_id: str,
+    request: Request,
+    workspace: WorkspaceModel = Depends(get_authorized_workspace),
+    user: UserModel = Depends(require_roles(UserRole.TRADER, UserRole.ADMIN)),
+) -> dict[str, Any]:
+    rt = _get_runtime(request, workspace)
+    if not rt.alert_engine.delete(alert_id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Alert not found.")
+    return {"deleted": True, "alert_id": alert_id}
+
+
+@router.post("/alerts/evaluate")
+def evaluate_price_alerts(
+    request: Request,
+    workspace: WorkspaceModel = Depends(get_authorized_workspace),
+) -> dict[str, Any]:
+    """Evaluate active alerts against live broker ticks and report any newly triggered alerts."""
+    rt = _get_runtime(request, workspace)
+    alerts = rt.alert_engine.list_alerts(workspace.id)
+    symbols = {a.symbol for a in alerts if a.active and not a.triggered}
+    triggered = []
+    for sym in symbols:
+        try:
+            tick = rt.broker.get_latest_tick(sym)
+            triggered.extend(rt.alert_engine.evaluate_tick(tick))
+        except Exception as exc:
+            logger.debug("Skipping alert evaluation for unavailable symbol %s: %s", sym, exc)
+    return {
+        "triggered_count": len(triggered),
+        "triggered": [a.model_dump(mode="json") for a in triggered],
     }

@@ -3,7 +3,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ShieldCheck, Sparkles, Radar, CalendarDays, Activity, RefreshCw } from "lucide-react";
+import { ShieldCheck, Sparkles, Radar, CalendarDays, Activity, RefreshCw, Bot, Bell, Check, X } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
 import { TradingViewChart } from "@/components/charts/TradingViewChart";
 import { EmergencyStopPanel } from "@/components/risk/EmergencyStopPanel";
@@ -25,13 +25,18 @@ export default function DashboardPage() {
   const [calendar, setCalendar] = useState<any>(null);
   const [observatory, setObservatory] = useState<any>(null);
   const [analytics, setAnalytics] = useState<any>(null);
+  const [proposals, setProposals] = useState<any[]>([]);
+  const [alerts, setAlerts] = useState<any[]>([]);
+  const [editingPos, setEditingPos] = useState<string | null>(null);
+  const [editSl, setEditSl] = useState("");
+  const [editTp, setEditTp] = useState("");
   const [customCap, setCustomCap] = useState("10");
   const [feedback, setFeedback] = useState<string | null>(null);
 
   const loadAll = useCallback(async () => {
     if (!token || !activeWorkspace) return;
     const ws = activeWorkspace.id;
-    const [st, br, inRes, rad, cal, obs, an] = await Promise.all([
+    const [st, br, inRes, rad, cal, obs, an, propRes, altRes] = await Promise.all([
       cyrvantaApi.tradingStatus(token, ws),
       cyrvantaApi.bars(token, ws, symbol, tf, 80),
       cyrvantaApi.intelligence(token, ws, symbol),
@@ -39,6 +44,8 @@ export default function DashboardPage() {
       cyrvantaApi.calendar(token, ws, { horizon: "weekly" }),
       cyrvantaApi.observatory(token, ws),
       cyrvantaApi.analyticsSummary(token, ws),
+      cyrvantaApi.listProposals(token, ws, true),
+      cyrvantaApi.listAlerts(token, ws),
     ]);
     setStatus(st);
     setBars(br.bars ?? []);
@@ -47,6 +54,8 @@ export default function DashboardPage() {
     setCalendar(cal);
     setObservatory(obs);
     setAnalytics(an.summary);
+    setProposals(propRes.proposals ?? []);
+    setAlerts(altRes.alerts ?? []);
   }, [token, activeWorkspace, symbol, tf]);
 
   useEffect(() => {
@@ -296,19 +305,81 @@ export default function DashboardPage() {
                           {pos.unrealized_pnl_usd >= 0 ? "+" : ""}${pos.unrealized_pnl_usd.toFixed(2)}
                         </td>
                         <td>
-                          <button
-                            type="button"
-                            className="cy-btn cy-btn-danger"
-                            style={{ padding: "5px 10px", fontSize: 12 }}
-                            onClick={async () => {
-                              if (!token || !activeWorkspace) return;
-                              await cyrvantaApi.closePosition(token, activeWorkspace.id, pos.position_id);
-                              setFeedback(`Closed demo position ${pos.symbol}.`);
-                              await loadAll();
-                            }}
-                          >
-                            Close
-                          </button>
+                          {editingPos === pos.position_id ? (
+                            <div style={{ display: "flex", gap: 4, flexWrap: "wrap", alignItems: "center" }}>
+                              <input
+                                className="cy-input"
+                                style={{ width: 82, padding: "4px 6px", fontSize: 11.5 }}
+                                placeholder="SL"
+                                value={editSl}
+                                onChange={(e) => setEditSl(e.target.value)}
+                              />
+                              <input
+                                className="cy-input"
+                                style={{ width: 82, padding: "4px 6px", fontSize: 11.5 }}
+                                placeholder="TP"
+                                value={editTp}
+                                onChange={(e) => setEditTp(e.target.value)}
+                              />
+                              <button
+                                type="button"
+                                className="cy-btn cy-btn-primary"
+                                style={{ padding: "4px 8px", fontSize: 11 }}
+                                onClick={async () => {
+                                  if (!token || !activeWorkspace) return;
+                                  try {
+                                    await cyrvantaApi.modifyPosition(token, activeWorkspace.id, pos.position_id, {
+                                      stop_loss: editSl ? Number(editSl) : undefined,
+                                      take_profit: editTp ? Number(editTp) : undefined,
+                                    });
+                                    setEditingPos(null);
+                                    setFeedback(`Updated SL/TP on ${pos.symbol}.`);
+                                    await loadAll();
+                                  } catch (e: any) {
+                                    setFeedback(e?.message || "Invalid SL/TP modification.");
+                                  }
+                                }}
+                              >
+                                Save
+                              </button>
+                              <button
+                                type="button"
+                                className="cy-btn cy-btn-secondary"
+                                style={{ padding: "4px 7px", fontSize: 11 }}
+                                onClick={() => setEditingPos(null)}
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          ) : (
+                            <div style={{ display: "flex", gap: 6 }}>
+                              <button
+                                type="button"
+                                className="cy-btn cy-btn-secondary"
+                                style={{ padding: "5px 9px", fontSize: 11.5 }}
+                                onClick={() => {
+                                  setEditingPos(pos.position_id);
+                                  setEditSl(pos.stop_loss ? String(pos.stop_loss) : "");
+                                  setEditTp(pos.take_profit ? String(pos.take_profit) : "");
+                                }}
+                              >
+                                Edit SL/TP
+                              </button>
+                              <button
+                                type="button"
+                                className="cy-btn cy-btn-danger"
+                                style={{ padding: "5px 10px", fontSize: 11.5 }}
+                                onClick={async () => {
+                                  if (!token || !activeWorkspace) return;
+                                  await cyrvantaApi.closePosition(token, activeWorkspace.id, pos.position_id);
+                                  setFeedback(`Closed demo position ${pos.symbol}.`);
+                                  await loadAll();
+                                }}
+                              >
+                                Close
+                              </button>
+                            </div>
+                          )}
                         </td>
                       </tr>
                     ))}
@@ -319,8 +390,88 @@ export default function DashboardPage() {
           </div>
         </div>
 
-        {/* Right Column: Radar Summary, AI Insights, Upcoming Events, System Status & Emergency Stop */}
+        {/* Right Column: Assisted Bot Queue, Radar Summary, AI Insights, Alerts, Upcoming Events, System Status & Emergency Stop */}
         <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+          {/* Assisted Bot Proposal Queue & Quick Cycle Runner */}
+          <div className="cy-card">
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontWeight: 700, fontSize: 14 }}>
+                <Bot size={16} color="#00D5EB" /> Automation & Proposals ({proposals.length})
+              </span>
+              <button
+                type="button"
+                className="cy-btn cy-btn-secondary"
+                style={{ padding: "4px 9px", fontSize: 11.5 }}
+                onClick={async () => {
+                  if (!token || !activeWorkspace) return;
+                  const res = await cyrvantaApi.runBotCycle(token, activeWorkspace.id);
+                  setFeedback(
+                    `Bot cycle (${res.cycle.autonomy_mode}): ${res.cycle.opportunities_evaluated} signals checked, ${res.cycle.proposals_staged} staged, ${res.cycle.position_adjustments} SL/TP adjustments.`,
+                  );
+                  await loadAll();
+                }}
+              >
+                Run Bot Cycle
+              </button>
+            </div>
+            {proposals.length === 0 ? (
+              <div style={{ fontSize: 12, color: "var(--cy-text-secondary)", lineHeight: 1.5 }}>
+                No pending Assisted trade proposals. Configure trailing stops, MT5 logins & session rules in{" "}
+                <Link href="/settings" style={{ color: "#00D5EB" }}>Settings Hub →</Link>
+              </div>
+            ) : (
+              <div style={{ display: "grid", gap: 7 }}>
+                {proposals.slice(0, 3).map((p: any) => (
+                  <div key={p.proposal_id} className="cy-card-elevated" style={{ padding: "8px 10px", fontSize: 12 }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 5 }}>
+                      <strong>{p.symbol} · {p.side.toUpperCase()}</strong>
+                      <span className="cy-badge cy-badge-cyan">Q {p.signal_quality_score}</span>
+                    </div>
+                    <div style={{ color: "var(--cy-text-secondary)", fontSize: 11, marginBottom: 6 }}>
+                      {p.strategy_id} · SL {p.stop_loss} · TP {p.take_profit}
+                    </div>
+                    <div style={{ display: "flex", gap: 6 }}>
+                      <button
+                        type="button"
+                        className="cy-btn cy-btn-buy"
+                        style={{ flex: 1, padding: "4px 8px", fontSize: 11 }}
+                        onClick={async () => {
+                          if (!token || !activeWorkspace) return;
+                          await cyrvantaApi.approveProposal(token, activeWorkspace.id, p.proposal_id);
+                          setFeedback(`Approved proposal ${p.symbol} via Risk Engine.`);
+                          await loadAll();
+                        }}
+                      >
+                        <Check size={12} /> Approve
+                      </button>
+                      <button
+                        type="button"
+                        className="cy-btn cy-btn-secondary"
+                        style={{ flex: 1, padding: "4px 8px", fontSize: 11 }}
+                        onClick={async () => {
+                          if (!token || !activeWorkspace) return;
+                          await cyrvantaApi.rejectProposal(token, activeWorkspace.id, p.proposal_id);
+                          setFeedback(`Rejected proposal ${p.symbol}.`);
+                          await loadAll();
+                        }}
+                      >
+                        <X size={12} /> Reject
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+            {alerts.length > 0 && (
+              <div style={{ marginTop: 8, paddingTop: 8, borderTop: "1px solid var(--cy-border-subtle)", fontSize: 11.5, color: "#CBD5E1", display: "flex", justifyContent: "space-between" }}>
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+                  <Bell size={12} color="#F59E0B" /> {alerts.filter((a) => !a.triggered).length} Active Price Alerts
+                </span>
+                <Link href="/trade" style={{ color: "#00D5EB" }}>Manage →</Link>
+              </div>
+            )}
+          </div>
+
           <div className="cy-card">
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
               <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontWeight: 700, fontSize: 14 }}>

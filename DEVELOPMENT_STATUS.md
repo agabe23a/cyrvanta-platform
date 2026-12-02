@@ -1,7 +1,7 @@
 # CYRVANTA Development Status
 
 **Last Updated**: 2026-12-02
-**Version**: `0.2.0` (V2.0 Advanced Intelligence, 43-Pair Forex Coverage, Full IAM & Complete Web UI)
+**Version**: `0.2.1` (V2.1 Institutional Refinement, 6 Core Strategies, Automation Bot, MT5 Settings Hub & Full Policies)
 **Trading Environment**: `DEMO` only (`CYRVANTA_ALLOW_LIVE_TRADING=false`)
 
 ---
@@ -11,14 +11,9 @@
 | Milestone | Scope | Status | Verification |
 | :--- | :--- | :--- | :--- |
 | **v0.1.0 (Phases 0–6A)** | Architecture, EUR/USD M15/H4 Trend Following, 13-rule Risk Engine, MT5 Bridge, Backtester, FastAPI v1 | **Completed** | 32/32 baseline tests passing |
-| **v0.2.0 Stage 1** | Full Project Audit, Feature Registry, Provider Evaluation, Motion Docs, Legal Drafts | **Completed** | `docs/audit/`, `docs/integrations/`, `docs/account-management/` |
-| **v0.2.0 Stage 2** | Complete 43-Pair FX Universe, Broker Symbol Mapper, Adaptive `$10+` Sizing | **Completed** | Verified in unit, risk & API tests |
-| **v0.2.0 Stage 3** | Mean Reversion, Breakout, Strategy Competition Arena & Market Simulation Lab | **Completed** | Verified with cost-adjusted OOS & stress tests |
-| **v0.2.0 Stage 4** | CYRVANTA Radar, Economic Calendar (TE/FMP/Demo adapters), News Intelligence, Global Markets | **Completed** | Verified with mock HTTP transports, DST TZ & disconnect tests |
-| **v0.2.0 Stage 5** | Read-Only AI Market Analyst, 17-Rule Advanced Risk Engine, System Observatory, Intelligence Journal | **Completed** | Verified tenant isolation & honest 5-state health |
-| **v0.2.0 Stage 6** | Full IAM (MFA, Sessions, Email Verify, Reset, Lockout, Delete), 7 Roles, Policies, 4-Tier Subscriptions | **Completed** | Verified end-to-end via API security tests |
-| **v0.2.0 Stage 7–8** | 68 FastAPI OpenAPI Endpoints + Full Next.js 15 Public Homepage, Motion System, TradingView Charting & Dashboard UI | **Completed** | Verified via `tsc --noEmit` & `next build` |
-| **Phase 7 (Future)** | Multi-year real broker historical ingestion, Windows MT5 terminal 30–90 day demo certification, paid commercial data/billing licensing, Tauri desktop app | **Planned** | Awaits external data/broker provisioning & legal sign-off |
+| **v0.2.0 Stage 1–8** | Full Audit, 43-Pair FX Universe, `$10+` Adaptive Sizing, CYRVANTA Radar, Macro/Calendar/News, AI Analyst, 17-Rule Risk, Observatory, IAM/MFA/Sessions, 4 Tiers & Next.js 15 UI | **Completed** | 39/39 tests passing; 68 OpenAPI routes |
+| **v0.2.1 Refinement Pass** | 20 Permanent Standards, 6 Core Strategies + 6-Way Arena, Live Position Manager (BE/Trailing/Partial TP/SL-TP Edit), Automation Bot & Proposals, Price Alerts, Compact Radar + Live Scanned Matrix, Broker/MT5 Settings Hub, Full 7 Legal Policies, CSV/JSON Exports, Orbital Loaders & Institutional Homepage | **Completed** | **44/44 tests passing**; 86 OpenAPI routes; 0 Ruff; 0 Mypy (100 files); 22/22 Next.js routes built |
+| **Phase 7 (Remaining Before Commercial Production)** | Real broker historical tick/bar ingestion, persistent Postgres/Redis/Celery background worker daemon, live WebSocket tick streaming, Windows MT5 30–90 day forward demo certification, commercial data/billing licensing, external legal & security pentest sign-off, Tauri desktop app | **Incomplete / Gated** | Awaits external data/broker provisioning, infra hardening & legal sign-off |
 
 ---
 
@@ -26,11 +21,11 @@
 
 | Check | Result |
 | :--- | :--- |
-| Backend Pytest Suite (`pytest`) | **39 passed, 0 failed** (all 32 v0.1.0 tests + 7 comprehensive V2 test suites) |
+| Backend Pytest Suite (`pytest`) | **44 passed, 0 failed** (39 v0.1–v0.2 tests + 5 comprehensive V2.1 suites) |
 | Static Analysis & Security (`ruff check`) | **Passed — 0 errors** |
-| Static Type Checking (`mypy`) | **Passed — 0 issues across 94 source files** |
-| OpenAPI Schema Validation | **68 endpoints mounted cleanly** |
-| Frontend TypeScript & Production Build (`tsc --noEmit && next build`) | **Verified** (see build output in release report) |
+| Static Type Checking (`mypy`) | **Passed — 0 issues across 100 source files** |
+| OpenAPI Schema Validation | **86 endpoints mounted cleanly** |
+| Frontend TypeScript & Production Build (`tsc --noEmit && next build`) | **Passed — 0 errors, 22/22 routes built** |
 
 ---
 

@@ -45,9 +45,12 @@ export default function SimulationLabPage() {
           <div>
             <label style={{ fontSize: 11.5, color: "var(--cy-text-secondary)" }}>Strategy</label>
             <select className="cy-select" value={strategyId} onChange={(e) => setStrategyId(e.target.value)}>
-              <option value="eurusd_trend_following">EUR/USD Trend Following</option>
-              <option value="mean_reversion">Mean Reversion</option>
-              <option value="breakout_strategy">Breakout Strategy</option>
+              <option value="eurusd_trend_following">1. EUR/USD Trend Following (M15/H4)</option>
+              <option value="mean_reversion">2. Bollinger + RSI Mean Reversion</option>
+              <option value="breakout_strategy">3. Donchian Volatility Breakout</option>
+              <option value="macd_momentum">4. MACD + EMA50 Momentum</option>
+              <option value="ema_scalping">5. EMA 5/13/34 Ribbon Scalping</option>
+              <option value="smc_structure_pullback">6. Smart-Money Structure (BOS + Fib)</option>
             </select>
           </div>
           <div>

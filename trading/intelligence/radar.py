@@ -59,6 +59,25 @@ class RadarOpportunity(BaseModel):
     radar_radius_pct: float
 
 
+class ScannedInstrumentTelemetry(BaseModel):
+    """Real-time quantitative telemetry row for every scanned pair (never invented)."""
+
+    symbol: str
+    category: str
+    price: float
+    spread_pips: float
+    data_freshness_seconds: float
+    h4_bias: str
+    h4_adx: float
+    m15_rsi: float
+    m15_atr_pips: float
+    market_regime: str
+    setup_state: str  # "validated_signal" | "near_setup" | "monitoring"
+    setup_note: str
+    radar_angle_deg: float
+    radar_radius_pct: float
+
+
 class RadarScanSummary(BaseModel):
     scanner_status: str  # "scanning" | "paused" | "disconnected" | "stale_data" | "idle"
     scanned_at: datetime = Field(default_factory=utc_now)
@@ -76,6 +95,7 @@ class RadarScanSummary(BaseModel):
     weakest_currency: str | None = None
     opportunities_count: int
     opportunities: list[RadarOpportunity] = Field(default_factory=list)
+    scanned_instruments: list[ScannedInstrumentTelemetry] = Field(default_factory=list)
 
 
 class CyrvantaRadar:
@@ -110,6 +130,9 @@ class CyrvantaRadar:
             "multi_pair_trend_following",
             "mean_reversion",
             "breakout_strategy",
+            "macd_momentum",
+            "ema_scalping",
+            "smc_structure_pullback",
         ]
         self.market_condition_filter: str | None = None
         self._last_scan: RadarScanSummary | None = None
@@ -234,6 +257,8 @@ class CyrvantaRadar:
         open_syms = {p.symbol for p in (open_positions or [])}
         dedup_keys: set[tuple[str, str, str, str]] = set()
         opportunities: list[RadarOpportunity] = []
+        scanned_telemetry: list[ScannedInstrumentTelemetry] = []
+        total_scanned = max(1, len(bars_cache))
 
         for idx_sym, (sym, m15_bars) in enumerate(bars_cache.items()):
             spec = get_instrument_spec(sym)
@@ -258,6 +283,8 @@ class CyrvantaRadar:
 
             if self.market_condition_filter and ctx.regime.value != self.market_condition_filter:
                 continue
+
+            sym_opps_before = len(opportunities)
 
             for tf in self.timeframes:
                 tf_bars = (
@@ -327,6 +354,51 @@ class CyrvantaRadar:
                         )
                     )
 
+            sym_has_signal = len(opportunities) > sym_opps_before
+            m15_atr_pips = round(ctx.m15_atr / spec.pip_size, 2) if spec.pip_size > 0 else 0.0
+            if sym_has_signal:
+                setup_state = "validated_signal"
+                setup_note = "Validated multi-factor signal passed regime, spread & freshness gates."
+            elif ctx.h4_adx >= 22.0 and (ctx.m15_rsi <= 36.0 or ctx.m15_rsi >= 64.0):
+                setup_state = "near_setup"
+                setup_note = (
+                    f"Trend ADX {ctx.h4_adx:.1f} with RSI {ctx.m15_rsi:.1f} — awaiting trigger confirmation."
+                )
+            elif ctx.regime.value in {"ranging", "low_volatility"} and (
+                ctx.m15_rsi <= 34.0 or ctx.m15_rsi >= 66.0
+            ):
+                setup_state = "near_setup"
+                setup_note = f"Range RSI {ctx.m15_rsi:.1f} near band — monitoring for mean reversion."
+            else:
+                setup_state = "monitoring"
+                setup_note = (
+                    f"{ctx.regime.value.replace('_', ' ').title()} · H4 {ctx.h4_bias.upper()} · "
+                    f"ADX {ctx.h4_adx:.1f} · RSI {ctx.m15_rsi:.1f}"
+                )
+
+            tel_angle = round((idx_sym * (360.0 / total_scanned)) % 360.0, 1)
+            tel_radius = (
+                32.0 if setup_state == "validated_signal" else (56.0 if setup_state == "near_setup" else 78.0)
+            )
+            scanned_telemetry.append(
+                ScannedInstrumentTelemetry(
+                    symbol=sym,
+                    category=spec.forex_category.value,
+                    price=round(tick.mid, spec.digits),
+                    spread_pips=round(tick.spread_pips, 2),
+                    data_freshness_seconds=freshness_sec,
+                    h4_bias=ctx.h4_bias,
+                    h4_adx=round(ctx.h4_adx, 1),
+                    m15_rsi=round(ctx.m15_rsi, 1),
+                    m15_atr_pips=m15_atr_pips,
+                    market_regime=ctx.regime.value,
+                    setup_state=setup_state,
+                    setup_note=setup_note,
+                    radar_angle_deg=tel_angle,
+                    radar_radius_pct=tel_radius,
+                )
+            )
+
         opportunities.sort(key=lambda o: o.signal_quality_score, reverse=True)
         overall_status = (
             "stale_data"
@@ -355,6 +427,7 @@ class CyrvantaRadar:
             weakest_currency=strength["weakest"],
             opportunities_count=len(opportunities),
             opportunities=opportunities,
+            scanned_instruments=scanned_telemetry,
         )
         self._last_scan = summary
         return summary

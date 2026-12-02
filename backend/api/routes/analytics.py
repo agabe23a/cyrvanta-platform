@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import csv
+import io
+import json
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from sqlalchemy.orm import Session
 
 from backend.authentication.dependencies import (
@@ -16,6 +19,7 @@ from backend.database.models import BacktestRunModel, UserModel, WorkspaceModel
 from shared.constants.markets import UserRole
 from shared.models.trading import BacktestCostModel
 from shared.schemas.trading import BacktestRunRequest
+from shared.utilities.time_utils import utc_now
 from trading.backtesting.engine import BacktestEngine
 from trading.brokers.simulated_demo import SimulatedDemoBrokerAdapter
 from trading.market_data.historical import generate_synthetic_eurusd_m15
@@ -126,3 +130,64 @@ def list_trade_audit_decisions(
         "count": len(records),
         "records": [r.model_dump(mode="json") for r in records],
     }
+
+
+@router.get("/analytics/export.csv")
+def export_trade_journal_csv(
+    request: Request,
+    workspace: WorkspaceModel = Depends(get_authorized_workspace),
+) -> Response:
+    """Download workspace closed-trade journal in standard RFC-4180 CSV format."""
+    rt = _get_runtime(request, workspace)
+    trades = rt.broker.closed_trades if isinstance(rt.broker, SimulatedDemoBrokerAdapter) else []
+    audits = rt.execution_engine.audit_ledger.list_records(workspace_id=workspace.id)
+    enriched = rt.journal.build_enriched_entries(trades, audits)
+
+    fieldnames = [
+        "trade_id",
+        "symbol",
+        "side",
+        "lots",
+        "entry_price",
+        "exit_price",
+        "net_pnl_usd",
+        "commission_usd",
+        "slippage_pips",
+        "strategy_id",
+        "market_regime",
+        "close_reason",
+        "opened_at",
+        "closed_at",
+    ]
+    buf = io.StringIO()
+    writer = csv.DictWriter(buf, fieldnames=fieldnames, extrasaction="ignore")
+    writer.writeheader()
+    for row in enriched["entries"]:
+        writer.writerow(row)
+
+    return Response(
+        content=buf.getvalue(),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="cyrvanta_trade_journal.csv"'},
+    )
+
+
+@router.get("/audit/export.json")
+def export_audit_trail_json(
+    request: Request,
+    workspace: WorkspaceModel = Depends(get_authorized_workspace),
+) -> Response:
+    """Download immutable 7-point trade decision audit trail as JSON."""
+    rt = _get_runtime(request, workspace)
+    records = rt.execution_engine.audit_ledger.list_records(workspace_id=workspace.id)
+    payload = {
+        "workspace_id": workspace.id,
+        "exported_at": utc_now().isoformat(),
+        "record_count": len(records),
+        "records": [r.model_dump(mode="json") for r in records],
+    }
+    return Response(
+        content=json.dumps(payload, indent=2),
+        media_type="application/json; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="cyrvanta_audit_trail.json"'},
+    )

@@ -130,4 +130,10 @@ class BrokerConnectionResponse(BaseModel):
     environment: TradingEnvironment
     is_active: bool
     credentials_configured: bool = True
+    login_masked: str | None = None
+    bridge_url: str | None = None
+    account_lot_mode: str = "mini"
+    magic_number: int = 202601
+    max_slippage_pips: float = 1.5
+    auto_trade_enabled: bool = False
     created_at: datetime

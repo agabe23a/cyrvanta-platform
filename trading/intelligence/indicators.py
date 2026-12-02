@@ -74,3 +74,18 @@ def compute_adx(df: pd.DataFrame, period: int = 14) -> pd.Series:
     dx = 100.0 * ((plus_di - minus_di).abs() / (plus_di + minus_di).replace(0.0, np.nan))
     adx = dx.ewm(alpha=1.0 / period, adjust=False, min_periods=period).mean()
     return adx.fillna(0.0)
+
+
+def compute_macd(
+    series: pd.Series,
+    fast: int = 12,
+    slow: int = 26,
+    signal: int = 9,
+) -> tuple[pd.Series, pd.Series, pd.Series]:
+    """Strictly causal MACD line, signal line, and histogram."""
+    ema_fast = compute_ema(series, fast)
+    ema_slow = compute_ema(series, slow)
+    macd_line = ema_fast - ema_slow
+    signal_line = compute_ema(macd_line, signal)
+    histogram = macd_line - signal_line
+    return macd_line, signal_line, histogram

@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import time
 from dataclasses import asdict
 from datetime import timedelta
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -39,9 +41,9 @@ from backend.database.models import (
     WorkspaceModel,
 )
 from backend.subscriptions.plans import DemoNoOpBillingAdapter, get_plan, list_plans
-from backend.users.policies import AccountPolicyConfig, get_policy_summary
+from backend.users.policies import ALL_LEGAL_DOCUMENTS, AccountPolicyConfig, get_policy_summary
 from backend.users.service import create_user_with_default_workspace
-from shared.constants.markets import ADMIN_ROLES, TradingEnvironment, UserRole
+from shared.constants.markets import ADMIN_ROLES, TradingEnvironment, UserRole, get_instrument_spec
 from shared.schemas.auth import (
     AccountStatusUpdateRequest,
     BrokerConnectionCreateRequest,
@@ -59,10 +61,56 @@ from shared.schemas.auth import (
     WorkspaceCreateRequest,
     WorkspaceResponse,
 )
+from shared.schemas.trading import PositionCalculatorRequest
 from shared.utilities.crypto import CredentialCipher
+from shared.utilities.logging import get_logger
 from shared.utilities.time_utils import ensure_utc, utc_now
+from trading.brokers.mt5.bridge_client import MT5BridgeClient
+from trading.risk_engine.sizer import PositionSizer
 
+logger = get_logger(__name__)
+REPO_ROOT = Path(__file__).resolve().parents[3]
 router = APIRouter(prefix="/api/v1", tags=["IAM, Workspaces & Subscriptions"])
+
+
+def _mask_login(raw_login: Any) -> str | None:
+    if raw_login is None:
+        return None
+    text = str(raw_login).strip()
+    if not text:
+        return None
+    if len(text) <= 4:
+        return "*" * len(text)
+    return f"{'*' * (len(text) - 4)}{text[-4:]}"
+
+
+def _build_broker_response(conn: BrokerConnectionModel, settings: Settings) -> BrokerConnectionResponse:
+    """Build safe broker metadata response; NEVER exposes passwords or API keys."""
+    meta: dict[str, Any] = {}
+    try:
+        cipher = CredentialCipher(settings.encryption_key)
+        decrypted = cipher.decrypt_dict(conn.encrypted_credentials)
+        meta = decrypted if isinstance(decrypted, dict) else {}
+    except Exception:
+        meta = {}
+
+    return BrokerConnectionResponse(
+        id=conn.id,
+        workspace_id=conn.workspace_id,
+        broker_type=conn.broker_type,
+        account_label=conn.account_label,
+        server_name=conn.server_name,
+        environment=TradingEnvironment(conn.environment),
+        is_active=conn.is_active,
+        credentials_configured=bool(conn.encrypted_credentials),
+        login_masked=_mask_login(meta.get("mt5_login") or meta.get("login")),
+        bridge_url=str(meta.get("bridge_url")) if meta.get("bridge_url") else None,
+        account_lot_mode=str(meta.get("account_lot_mode", "mini")),
+        magic_number=int(meta.get("magic_number", 202601)),
+        max_slippage_pips=float(meta.get("max_slippage_pips", 1.5)),
+        auto_trade_enabled=bool(meta.get("auto_trade_enabled", False)),
+        created_at=conn.created_at,
+    )
 
 
 @router.get("/policies")
@@ -72,6 +120,81 @@ def public_account_policies(settings: Settings = Depends(get_app_settings)) -> d
     return get_policy_summary(
         AccountPolicyConfig(min_age=settings.min_account_age, restricted_countries=restricted)
     )
+
+
+@router.get("/policies/{policy_key}")
+def public_policy_document(policy_key: str) -> dict[str, Any]:
+    """Serve full readable Markdown content for a whitelisted CYRVANTA legal/policy document."""
+    doc_meta = ALL_LEGAL_DOCUMENTS.get(policy_key)
+    if doc_meta is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Unknown policy document '{policy_key}'.",
+        )
+    doc_file = (REPO_ROOT / doc_meta["doc_path"]).resolve()
+    docs_root = (REPO_ROOT / "docs" / "account-management" / "legal-policies").resolve()
+    if docs_root not in doc_file.parents or not doc_file.is_file():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Policy document file is unavailable.",
+        )
+    content = doc_file.read_text(encoding="utf-8")
+    return {
+        "policy_key": policy_key,
+        "title": doc_meta["title"],
+        "version": doc_meta["version"],
+        "status": doc_meta["status"],
+        "doc_path": doc_meta["doc_path"],
+        "word_count": len(content.split()),
+        "content_markdown": content,
+    }
+
+
+@router.post("/calculator/position-size")
+def public_position_size_calculator(body: PositionCalculatorRequest) -> dict[str, Any]:
+    """Public deterministic $10+ adaptive Forex position-sizing & risk calculator."""
+    sym = body.symbol.upper().replace("/", "")
+    try:
+        spec = get_instrument_spec(sym)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    ref_price = 150.0 if spec.quote_currency == "JPY" else 1.0850
+    stop_loss = ref_price - (body.stop_loss_pips * spec.pip_size)
+    sizer = PositionSizer()
+    result = sizer.calculate(
+        symbol=sym,
+        equity_usd=body.equity_usd,
+        entry_price=ref_price,
+        stop_loss=stop_loss,
+        risk_pct=body.risk_pct,
+        max_position_lots=10.0,
+        leverage=body.leverage,
+        account_lot_mode=body.account_lot_mode,
+        adaptive_micro_sizing=body.adaptive_micro_sizing,
+    )
+    pip_val_per_std = spec.pip_value_per_standard_lot(ref_price)
+    pip_val_position = round(pip_val_per_std * result.lots, 4)
+    potential_reward_usd = round(pip_val_position * body.take_profit_pips, 4)
+    rr = round(body.take_profit_pips / body.stop_loss_pips, 2)
+    return {
+        "symbol": sym,
+        "reference_price": ref_price,
+        "equity_usd": body.equity_usd,
+        "risk_pct": body.risk_pct,
+        "stop_loss_pips": body.stop_loss_pips,
+        "take_profit_pips": body.take_profit_pips,
+        "risk_reward_ratio": rr,
+        "recommended_lots": result.lots,
+        "recommended_units": result.units,
+        "effective_lot_mode": result.effective_lot_mode.value,
+        "pip_value_usd": pip_val_position,
+        "estimated_risk_usd": result.risk_usd,
+        "estimated_risk_pct": result.risk_pct,
+        "estimated_reward_usd": potential_reward_usd,
+        "required_margin_usd": result.notional_exposure_usd,
+        "guidance": result.guidance,
+    }
 
 
 @router.get("/subscriptions/plans")
@@ -407,8 +530,7 @@ def mfa_setup(
         "provisioning_uri": build_otpauth_uri(secret, user.email),
         "manual_secret": secret,
         "instructions": (
-            "Scan URI with an authenticator app and call /api/v1/auth/mfa/enable "
-            "with a 6-digit code."
+            "Scan URI with an authenticator app and call /api/v1/auth/mfa/enable with a 6-digit code."
         ),
     }
 
@@ -727,7 +849,7 @@ def add_broker_connection(
         ip_address=request.client.host if request.client else None,
         details={"broker_type": conn.broker_type, "environment": conn.environment},
     )
-    return BrokerConnectionResponse.model_validate(conn)
+    return _build_broker_response(conn, settings)
 
 
 @router.get(
@@ -736,9 +858,176 @@ def add_broker_connection(
 )
 def list_broker_connections(
     workspace: WorkspaceModel = Depends(get_authorized_workspace),
+    settings: Settings = Depends(get_app_settings),
     db: Session = Depends(get_db_session),
 ) -> list[BrokerConnectionResponse]:
     rows = db.scalars(
         select(BrokerConnectionModel).where(BrokerConnectionModel.workspace_id == workspace.id)
     ).all()
-    return [BrokerConnectionResponse.model_validate(r) for r in rows]
+    return [_build_broker_response(r, settings) for r in rows]
+
+
+@router.post("/workspaces/{workspace_id}/brokers/{connection_id}/test")
+def test_broker_connection(
+    connection_id: str,
+    request: Request,
+    workspace: WorkspaceModel = Depends(get_authorized_workspace),
+    user: UserModel = Depends(require_roles(UserRole.TRADER, UserRole.ADMIN)),
+    settings: Settings = Depends(get_app_settings),
+    db: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Honestly test connectivity & demo-mode compliance for a stored broker connection."""
+    conn = db.get(BrokerConnectionModel, connection_id)
+    if conn is None or conn.workspace_id != workspace.id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Broker connection not found.")
+
+    started = time.perf_counter()
+    reachable = False
+    demo_verified = conn.environment == TradingEnvironment.DEMO.value
+    symbols_detected = 0
+    message = ""
+
+    if conn.broker_type == "simulated_demo":
+        rt = request.app.state.runtime_manager.get_or_create(workspace, workspace.risk_config)
+        reachable = rt.broker.health_check()
+        symbols_detected = len(rt.symbol_mapper.list_instruments(only_available=True))
+        message = (
+            f"Simulated Demo Broker verified ({symbols_detected} Forex pairs available, demo-only enforced)."
+            if reachable
+            else "Simulated Demo Broker reported unhealthy."
+        )
+    elif conn.broker_type == "mt5_bridge":
+        cipher = CredentialCipher(settings.encryption_key)
+        creds = cipher.decrypt_dict(conn.encrypted_credentials)
+        bridge_url = str(creds.get("bridge_url") or settings.mt5_bridge_url or "").strip()
+        bridge_api_key = str(creds.get("bridge_api_key") or settings.mt5_bridge_api_key or "").strip()
+        if not bridge_url:
+            message = "No Windows MT5 Bridge URL configured on this connection."
+        else:
+            client = MT5BridgeClient(
+                base_url=bridge_url,
+                api_key=bridge_api_key,
+                timeout_seconds=3.0,
+                demo_only_enforced=True,
+            )
+            reachable = client.health_check()
+            message = (
+                f"MT5 Windows Bridge at {bridge_url} responded healthy (Demo-only enforcement active)."
+                if reachable
+                else (
+                    f"MT5 Windows Bridge at {bridge_url} is unreachable. Start the Windows MT5 "
+                    "Bridge sidecar on your Windows host/VM and verify API key & network route."
+                )
+            )
+    else:
+        message = f"Unsupported broker adapter '{conn.broker_type}'."
+
+    latency_ms = round((time.perf_counter() - started) * 1000.0, 2)
+    record_security_audit(
+        db,
+        action="broker.connection.test",
+        resource=f"broker_connection:{conn.id}",
+        outcome="success" if reachable else "failed",
+        user_id=user.id,
+        workspace_id=workspace.id,
+        details={"broker_type": conn.broker_type, "reachable": reachable, "latency_ms": latency_ms},
+    )
+    return {
+        "connection_id": conn.id,
+        "broker_type": conn.broker_type,
+        "environment": conn.environment,
+        "demo_verified": demo_verified,
+        "reachable": reachable,
+        "latency_ms": latency_ms,
+        "symbols_detected": symbols_detected,
+        "message": message,
+    }
+
+
+@router.put(
+    "/workspaces/{workspace_id}/brokers/{connection_id}/activate",
+    response_model=BrokerConnectionResponse,
+)
+def activate_broker_connection(
+    connection_id: str,
+    request: Request,
+    workspace: WorkspaceModel = Depends(get_authorized_workspace),
+    user: UserModel = Depends(require_roles(UserRole.TRADER, UserRole.ADMIN)),
+    settings: Settings = Depends(get_app_settings),
+    db: Session = Depends(get_db_session),
+) -> BrokerConnectionResponse:
+    """Set the selected Demo broker connection as active for workspace automation metadata."""
+    rows = db.scalars(
+        select(BrokerConnectionModel).where(BrokerConnectionModel.workspace_id == workspace.id)
+    ).all()
+    target = next((r for r in rows if r.id == connection_id), None)
+    if target is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Broker connection not found.")
+    if target.environment != TradingEnvironment.DEMO.value and not settings.allow_live_trading:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Live broker activation is disabled. Demo accounts only.",
+        )
+
+    for r in rows:
+        r.is_active = r.id == target.id
+    db.commit()
+    db.refresh(target)
+
+    rt = request.app.state.runtime_manager.get_or_create(workspace, workspace.risk_config)
+    rt.active_broker_connection_id = target.id
+    try:
+        cipher = CredentialCipher(settings.encryption_key)
+        creds = cipher.decrypt_dict(target.encrypted_credentials)
+        patch: dict[str, Any] = {}
+        if "magic_number" in creds:
+            patch["magic_number"] = int(creds["magic_number"])
+        if "max_slippage_pips" in creds:
+            patch["max_slippage_pips"] = float(creds["max_slippage_pips"])
+        if patch:
+            rt.bot_orchestrator.update_config(patch)
+    except Exception as exc:
+        logger.debug("Skipping optional broker bot config sync: %s", exc)
+
+    record_security_audit(
+        db,
+        action="broker.connection.activate",
+        resource=f"broker_connection:{target.id}",
+        outcome="success",
+        user_id=user.id,
+        workspace_id=workspace.id,
+        details={"broker_type": target.broker_type, "account_label": target.account_label},
+    )
+    return _build_broker_response(target, settings)
+
+
+@router.delete("/workspaces/{workspace_id}/brokers/{connection_id}")
+def delete_broker_connection(
+    connection_id: str,
+    request: Request,
+    workspace: WorkspaceModel = Depends(get_authorized_workspace),
+    user: UserModel = Depends(require_roles(UserRole.TRADER, UserRole.ADMIN)),
+    db: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Delete a stored broker connection and purge its encrypted credentials."""
+    conn = db.get(BrokerConnectionModel, connection_id)
+    if conn is None or conn.workspace_id != workspace.id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Broker connection not found.")
+    broker_type = conn.broker_type
+    db.delete(conn)
+    db.commit()
+
+    rt = request.app.state.runtime_manager.get_or_create(workspace, workspace.risk_config)
+    if rt.active_broker_connection_id == connection_id:
+        rt.active_broker_connection_id = None
+
+    record_security_audit(
+        db,
+        action="broker.connection.delete",
+        resource=f"broker_connection:{connection_id}",
+        outcome="success",
+        user_id=user.id,
+        workspace_id=workspace.id,
+        details={"broker_type": broker_type},
+    )
+    return {"deleted": True, "connection_id": connection_id}

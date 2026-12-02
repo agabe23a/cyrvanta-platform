@@ -14,13 +14,14 @@ CYRVANTA is a modular, multi-asset algorithmic trading intelligence SaaS platfor
 
 - **Market Data** (`trading/market_data/`): Normalized tick and OHLCV feeds, spread monitoring, integrity validation, and stale-data detection.
 - **Market Intelligence** (`trading/intelligence/`): Market structure, multi-timeframe trend/volatility regime detection, and advisory AI insights (strictly non-authoritative).
-- **Strategy Engine** (`trading/strategies/`): Versioned, testable strategy plugins starting with **EUR/USD M15 Entry / H4 Directional Context Trend Following**.
-- **Portfolio Management** (`trading/portfolio/`): Equity, margin, exposure, high-water-mark drawdown, and open-position tracking.
-- **Independent Risk Engine** (`trading/risk_engine/`): Deterministic gatekeeper enforcing position sizing, daily loss limits, max drawdown, exposure caps, stale-data/spread rejection, autonomy-mode rules, duplicate-order protection, and emergency shutdown. **Strategies and AI can never bypass the Risk Engine.**
-- **Execution Engine & Broker Adapters** (`trading/execution/`, `trading/brokers/`): Risk-approved order submission, bounded retries, slippage tracking, position reconciliation, 7-point traceable trade audit records, and an isolated **Windows MT5 Bridge Adapter** alongside a local deterministic **Simulated Demo Broker**.
-- **Backtesting & Analytics** (`trading/backtesting/`, `trading/analytics/`): Look-ahead-free simulation with realistic spreads, commissions, and slippage; out-of-sample evaluation; reproducible reports; win rate, profit factor, expectancy, Sharpe/Sortino, and drawdown metrics.
-- **SaaS Backend** (`backend/`): FastAPI REST API, JWT authentication, RBAC, multi-tenant workspaces, Fernet-encrypted broker credentials, rate limiting, audit logs, and SQLAlchemy + Alembic persistence.
-- **Web & Desktop Clients** (`apps/web/`, `apps/desktop/`): Technical scaffolding ready; full UI screen implementation awaits Product Owner sign-off on [screen-specifications.md](docs/design/screen-specifications.md).
+- **Strategy Engine** (`trading/strategies/`): 6 core versioned causal strategies (**Trend Following**, **Bollinger+RSI Mean Reversion**, **Donchian Volatility Breakout**, **MACD+EMA50 Momentum**, **EMA 5/13/34 Ribbon Scalping**, and **Smart-Money Structure BOS+Fib**) competing in the Strategy Competition Arena.
+- **Portfolio & Live Position Management** (`trading/portfolio/`, `trading/execution/position_manager.py`, `trading/execution/bot_runner.py`): Equity, margin, exposure, Break-Even auto-move, ratcheting Trailing Stop, Partial Take-Profit scale-out, Assisted Proposal Queue, and Autonomous Bot Orchestrator.
+- **Independent Risk Engine** (`trading/risk_engine/`): Deterministic 17-rule gatekeeper enforcing adaptive `$10+` position sizing, daily loss limits, max drawdown, exposure/currency/correlation caps, economic blackouts, stale-data/spread rejection, autonomy-mode rules, duplicate-order protection, and emergency shutdown. **Strategies and AI can never bypass the Risk Engine.**
+- **Execution Engine & Broker Adapters** (`trading/execution/`, `trading/brokers/`): Risk-approved order submission, bounded retries, slippage tracking, position reconciliation, 7-point traceable trade audit records, CSV/JSON exports, and an isolated **Windows MT5 Bridge Adapter** alongside a local deterministic **Simulated Demo Broker**.
+- **Backtesting & Analytics** (`trading/backtesting/`, `trading/analytics/`): Look-ahead-free simulation with realistic spreads, commissions, and slippage; out-of-sample evaluation; 6-way Strategy Competition Arena; Market Simulation Laboratory; and enriched Intelligence Journal.
+- **SaaS Backend** (`backend/`): FastAPI REST API (**86 OpenAPI endpoints**), JWT + revocable sessions, RFC-6238 TOTP MFA, 7-role RBAC, multi-tenant workspaces, Fernet-encrypted write-only broker credentials, rate limiting, full legal policy serving, and SQLAlchemy + Alembic persistence.
+- **Web Client** (`apps/web/`): Complete Next.js 15 responsive platform (22 routes) featuring an institutional public homepage with live `$10+` calculator, compact CYRVANTA Radar + live scanned matrix, TradingView charting, unified 6-tab Settings Hub (Broker & MT5 Logins, Bot Rules, IAM, Observatory, Plans, Policies), and orbital diagnostic loading animations.
+- **Permanent Engineering Standards**: Governed by the [20 Permanent CYRVANTA Engineering Standards](docs/architecture/engineering-standards-20-rules.md).
 
 ---
 
@@ -80,7 +81,7 @@ pytest
 python scripts/run_backtest.py
 ```
 
-### 5. Run CYRVANTA V2.0 (Backend + Frontend Together)
+### 5. Run CYRVANTA V2.1 (Backend + Frontend Together)
 
 #### Option A — Single Command Launcher (Recommended)
 
@@ -88,11 +89,11 @@ python scripts/run_backtest.py
 ./scripts/dev_start.sh
 ```
 
-Then open **http://127.0.0.1:3000** (Public Homepage -> *Explore Platform* / *Get Started* / *Launch Instant Interactive Demo Workspace*).
+Then open **http://127.0.0.1:3000** (Institutional Homepage -> *Launch Interactive Demo Workspace* or *Settings Hub* for MT5 Demo logins).
 
 #### Option B — Separate Terminals (Full Control)
 
-Terminal 1 — FastAPI Backend (`:8000`, 68 OpenAPI endpoints):
+Terminal 1 — FastAPI Backend (`:8000`, 86 OpenAPI endpoints):
 
 ```bash
 source .venv/bin/activate

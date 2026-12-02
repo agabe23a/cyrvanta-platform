@@ -347,6 +347,33 @@ textarea {
   }
 }
 
+@keyframes cyOrbitSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes cyOrbitReverse {
+  from {
+    transform: rotate(360deg);
+  }
+  to {
+    transform: rotate(0deg);
+  }
+}
+
+@keyframes cyShimmer {
+  0% {
+    background-position: -220% 0;
+  }
+  100% {
+    background-position: 220% 0;
+  }
+}
+
 .cy-animate-in {
   animation: cyFadeUp var(--cy-duration-base) var(--cy-ease-precision) both;
 }
@@ -371,6 +398,44 @@ textarea {
 .cy-ai-flow {
   stroke-dasharray: 6 8;
   animation: cyDashFlow 1.2s linear infinite;
+}
+
+.cy-orbit-spin {
+  animation: cyOrbitSpin 2.4s linear infinite;
+}
+
+.cy-orbit-reverse {
+  animation: cyOrbitReverse 4.2s linear infinite;
+}
+
+.cy-shimmer {
+  background: linear-gradient(
+    90deg,
+    rgba(13, 30, 54, 0.72) 20%,
+    rgba(28, 60, 102, 0.85) 50%,
+    rgba(13, 30, 54, 0.72) 80%
+  );
+  background-size: 220% 100%;
+  animation: cyShimmer 1.6s ease-in-out infinite;
+}
+
+/* Custom sleek dark scrollbar */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: #071426;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(30, 58, 95, 0.85);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(0, 213, 235, 0.45);
 }
 
 /* Tablet Breakpoint */
@@ -423,7 +488,10 @@ textarea {
   .cy-radar-sweep,
   .cy-ring-expand,
   .cy-blip-pulse,
-  .cy-ai-flow {
+  .cy-ai-flow,
+  .cy-orbit-spin,
+  .cy-orbit-reverse,
+  .cy-shimmer {
     animation: none !important;
     transition: none !important;
   }

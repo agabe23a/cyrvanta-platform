@@ -1,6 +1,8 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
+import { CalendarDays, Newspaper } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
 import { cyrvantaApi } from "@/services/apiClient";
 import { useAuth } from "@/hooks/useAuth";
@@ -44,6 +46,19 @@ export default function MarketsPage() {
       title="Global Market Intelligence & 43-Pair Forex Universe"
       subtitle="Trading sessions, currency strength, heatmap, rolling correlations & broker liquidity watch"
     >
+      {/* Quick Macro Sub-Navigation */}
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 14 }}>
+        <span className="cy-btn cy-btn-primary" style={{ padding: "7px 12px", fontSize: 12.5 }}>
+          Global Markets & 43 FX
+        </span>
+        <Link href="/calendar" className="cy-btn cy-btn-secondary" style={{ padding: "7px 12px", fontSize: 12.5 }}>
+          <CalendarDays size={14} /> Economic Calendar & Blackouts
+        </Link>
+        <Link href="/news" className="cy-btn cy-btn-secondary" style={{ padding: "7px 12px", fontSize: 12.5 }}>
+          <Newspaper size={14} /> News Intelligence
+        </Link>
+      </div>
+
       {/* A. Global Sessions */}
       <div className="cy-card" style={{ marginBottom: 16 }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, marginBottom: 12 }}>

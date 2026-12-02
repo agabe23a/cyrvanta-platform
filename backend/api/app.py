@@ -40,10 +40,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(
         title=f"{cfg.app_name} Platform API",
-        version="0.2.0",
+        version="0.2.1",
         description=(
-            "CYRVANTA v2.0 — Adaptive multi-market algorithmic trading intelligence platform "
-            "(DEMO mode, 43-pair FX universe, CYRVANTA Radar, Economic Intelligence & Risk Engine)."
+            "CYRVANTA v2.1 — Adaptive multi-market algorithmic trading intelligence platform "
+            "(DEMO mode, 6 core strategies, 43-pair FX universe, Automation Bot Orchestrator, "
+            "Live Position Management, CYRVANTA Radar, Economic Intelligence & Risk Engine)."
         ),
     )
 

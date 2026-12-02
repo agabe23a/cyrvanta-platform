@@ -1,5 +1,6 @@
 """Market data package exports."""
 
+from trading.market_data.alerts import AlertCondition, PriceAlert, PriceAlertEngine
 from trading.market_data.historical import (
     HistoricalDataStore,
     bars_to_dataframe,
@@ -16,12 +17,15 @@ from trading.market_data.symbol_mapper import (
 from trading.market_data.validator import DataValidationSummary, DataValidator, SpreadMonitor
 
 __all__ = [
+    "AlertCondition",
     "BrokerSymbolMapper",
     "BrokerSymbolMapping",
     "DataValidationSummary",
     "DataValidator",
     "HistoricalDataStore",
     "MarketDataProvider",
+    "PriceAlert",
+    "PriceAlertEngine",
     "SpreadMonitor",
     "bars_to_dataframe",
     "canonicalize_broker_symbol",

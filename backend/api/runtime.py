@@ -20,10 +20,13 @@ from trading.economic_calendar.providers import (
 )
 from trading.economic_calendar.service import EconomicCalendarService
 from trading.execution.audit import TradeAuditLedger
+from trading.execution.bot_runner import AutomationBotOrchestrator
 from trading.execution.engine import ExecutionEngine
+from trading.execution.position_manager import LivePositionManager
 from trading.intelligence.ai_analyst import AIMarketAnalyst
 from trading.intelligence.radar import CyrvantaRadar
 from trading.intelligence.regime import MarketIntelligenceEngine
+from trading.market_data.alerts import PriceAlertEngine
 from trading.market_data.symbol_mapper import BrokerSymbolMapper
 from trading.news_intelligence.service import NewsIntelligenceService
 from trading.portfolio.manager import PortfolioManager
@@ -40,6 +43,9 @@ class WorkspaceRuntime:
     portfolio: PortfolioManager
     risk_engine: RiskEngine
     execution_engine: ExecutionEngine
+    position_manager: LivePositionManager
+    bot_orchestrator: AutomationBotOrchestrator
+    alert_engine: PriceAlertEngine
     strategy_registry: StrategyRegistry
     strategy_coordinator: StrategyCoordinator
     intelligence: MarketIntelligenceEngine
@@ -49,6 +55,7 @@ class WorkspaceRuntime:
     ai_analyst: AIMarketAnalyst
     analytics: AnalyticsEngine
     journal: TradingIntelligenceJournal
+    active_broker_connection_id: str | None = None
 
 
 class TradingRuntimeManager:
@@ -156,6 +163,15 @@ class TradingRuntimeManager:
         ai_analyst = AIMarketAnalyst()
         analytics = AnalyticsEngine()
         journal = TradingIntelligenceJournal()
+        position_manager = LivePositionManager()
+        bot_orchestrator = AutomationBotOrchestrator(
+            workspace_id=workspace.id,
+            radar=radar,
+            execution_engine=execution_engine,
+            calendar_service=calendar_service,
+            position_manager=position_manager,
+        )
+        alert_engine = PriceAlertEngine()
 
         runtime = WorkspaceRuntime(
             workspace_id=workspace.id,
@@ -164,6 +180,9 @@ class TradingRuntimeManager:
             portfolio=portfolio,
             risk_engine=risk_engine,
             execution_engine=execution_engine,
+            position_manager=position_manager,
+            bot_orchestrator=bot_orchestrator,
+            alert_engine=alert_engine,
             strategy_registry=registry,
             strategy_coordinator=coordinator,
             intelligence=intelligence,

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
@@ -17,40 +17,97 @@ import {
   ShieldAlert,
   BarChart3,
   Activity,
+  Settings,
   UserCog,
+  Scale,
   LogOut,
   Search,
   Menu,
   X,
 } from "lucide-react";
 import { CyrvantaLogo } from "@/components/common/CyrvantaLogo";
+import { CyrvantaLoader } from "@/components/motion/CyrvantaLoader";
 import { StartupSequence } from "@/components/motion/StartupSequence";
 import { useAuth } from "@/hooks/useAuth";
 
-const NAV_ITEMS = [
-  { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
-  { href: "/radar", label: "CYRVANTA Radar", icon: Radar },
-  { href: "/trade", label: "Trade", icon: ArrowLeftRight },
-  { href: "/portfolio", label: "Portfolio", icon: Briefcase },
-  { href: "/markets", label: "Global Markets", icon: Globe2 },
-  { href: "/calendar", label: "Economic Calendar", icon: CalendarDays },
-  { href: "/news", label: "News Intelligence", icon: Newspaper },
-  { href: "/strategies", label: "Strategies & Arena", icon: Cpu },
-  { href: "/simulation", label: "Simulation Lab", icon: FlaskConical },
-  { href: "/analyst", label: "AI Market Analyst", icon: Sparkles },
-  { href: "/risk", label: "Risk Centre", icon: ShieldAlert },
-  { href: "/analytics", label: "Analytics & Journal", icon: BarChart3 },
-  { href: "/observatory", label: "System Observatory", icon: Activity },
-  { href: "/account", label: "Account & IAM", icon: UserCog },
+interface NavItem {
+  href: string;
+  label: string;
+  icon: React.ComponentType<{ size?: number; color?: string }>;
+  matchPrefixes?: string[];
+}
+
+// Clean grouped primary navigation (fits desktop viewport without scrolling!)
+const SIDEBAR_GROUPS: { group: string; items: NavItem[] }[] = [
+  {
+    group: "Trading",
+    items: [
+      { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
+      { href: "/radar", label: "CYRVANTA Radar", icon: Radar },
+      { href: "/trade", label: "Trade & Calc", icon: ArrowLeftRight },
+      { href: "/portfolio", label: "Portfolio", icon: Briefcase },
+    ],
+  },
+  {
+    group: "Intelligence",
+    items: [
+      {
+        href: "/markets",
+        label: "Markets & Macro",
+        icon: Globe2,
+        matchPrefixes: ["/markets", "/calendar", "/news"],
+      },
+      {
+        href: "/strategies",
+        label: "Strategies & Lab",
+        icon: Cpu,
+        matchPrefixes: ["/strategies", "/simulation"],
+      },
+      { href: "/analyst", label: "AI Analyst", icon: Sparkles },
+    ],
+  },
+  {
+    group: "Control",
+    items: [
+      { href: "/risk", label: "Risk Centre", icon: ShieldAlert },
+      { href: "/analytics", label: "Analytics & Audit", icon: BarChart3 },
+      {
+        href: "/settings",
+        label: "Settings & Brokers",
+        icon: Settings,
+        matchPrefixes: ["/settings", "/account", "/observatory"],
+      },
+    ],
+  },
 ];
 
-// Exact 5 primary mobile destinations per Module 8 specification
+// Full Quick-Jump & Drawer directory (preserves direct links to every standalone page)
+const ALL_JUMP_ITEMS: NavItem[] = [
+  { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
+  { href: "/radar", label: "CYRVANTA Radar", icon: Radar },
+  { href: "/trade", label: "Trade & Position Calculator", icon: ArrowLeftRight },
+  { href: "/portfolio", label: "Portfolio", icon: Briefcase },
+  { href: "/markets", label: "Global Markets & 43 FX Pairs", icon: Globe2 },
+  { href: "/calendar", label: "Economic Calendar", icon: CalendarDays },
+  { href: "/news", label: "News Intelligence", icon: Newspaper },
+  { href: "/strategies", label: "6 Strategies & Competition Arena", icon: Cpu },
+  { href: "/simulation", label: "Market Simulation Lab", icon: FlaskConical },
+  { href: "/analyst", label: "AI Market Analyst", icon: Sparkles },
+  { href: "/risk", label: "Risk Centre & Kill Switch", icon: ShieldAlert },
+  { href: "/analytics", label: "Analytics, Journal & Exports", icon: BarChart3 },
+  { href: "/settings", label: "Settings Hub (Broker / MT5 / Bot / IAM)", icon: Settings },
+  { href: "/observatory", label: "System Observatory", icon: Activity },
+  { href: "/account", label: "Account & IAM", icon: UserCog },
+  { href: "/legal", label: "Legal & Compliance Policies", icon: Scale },
+];
+
+// Exact 5 primary mobile destinations
 const MOBILE_PRIMARY = [
   { href: "/dashboard", label: "Home", icon: LayoutDashboard },
   { href: "/radar", label: "Radar", icon: Radar },
   { href: "/trade", label: "Trade", icon: ArrowLeftRight },
   { href: "/portfolio", label: "Portfolio", icon: Briefcase },
-  { href: "/account", label: "Account", icon: UserCog },
+  { href: "/settings", label: "Settings", icon: Settings },
 ];
 
 export function AppShell({
@@ -82,10 +139,24 @@ export function AppShell({
   const [demoBusy, setDemoBusy] = useState(false);
   const [demoErr, setDemoErr] = useState<string | null>(null);
 
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setSearchOpen((prev) => !prev);
+      } else if (e.key === "Escape") {
+        setSearchOpen(false);
+        setDrawerOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
   const filteredNav = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return NAV_ITEMS;
-    return NAV_ITEMS.filter((i) => i.label.toLowerCase().includes(q));
+    if (!q) return ALL_JUMP_ITEMS;
+    return ALL_JUMP_ITEMS.filter((i) => i.label.toLowerCase().includes(q));
   }, [query]);
 
   if (!startupDone) {
@@ -95,11 +166,8 @@ export function AppShell({
   if (loading) {
     return (
       <div style={{ minHeight: "100vh", display: "grid", placeItems: "center", padding: 24 }}>
-        <div className="cy-card" style={{ textAlign: "center", minWidth: 280 }}>
-          <CyrvantaLogo size={36} showWordmark />
-          <p style={{ color: "var(--cy-text-secondary)", marginTop: 12, fontSize: 13 }}>
-            Loading workspace session...
-          </p>
+        <div className="cy-card" style={{ minWidth: 300 }}>
+          <CyrvantaLoader label="Restoring authenticated demo workspace..." />
         </div>
       </div>
     );
@@ -124,8 +192,8 @@ export function AppShell({
             Sign in to Access CYRVANTA Workspace
           </h1>
           <p style={{ color: "var(--cy-text-secondary)", fontSize: 13, marginBottom: 20, lineHeight: 1.5 }}>
-            All trading tools, CYRVANTA Radar, Economic Intelligence, Risk Centre, and Simulation
-            Lab operate inside an isolated, authenticated <strong>DEMO</strong> workspace.
+            All trading engines, CYRVANTA Radar, 6 core strategies, MT5 Demo settings, and Risk
+            Centre operate inside an isolated, authenticated <strong>DEMO</strong> workspace.
           </p>
           {demoErr && (
             <div
@@ -180,70 +248,100 @@ export function AppShell({
 
   return (
     <div className="cy-shell">
-      {/* Desktop Collapsible Sidebar */}
-      <aside className="cy-sidebar" aria-label="Primary Sidebar Navigation">
-        <Link href="/dashboard" style={{ padding: "4px 8px 18px", display: "block" }}>
-          <CyrvantaLogo size={30} showWordmark />
+      {/* Compact Grouped Desktop Sidebar (No Scroll Clutter) */}
+      <aside className="cy-sidebar" aria-label="Primary Sidebar Navigation" style={{ padding: "14px 11px" }}>
+        <Link href="/dashboard" style={{ padding: "2px 6px 12px", display: "block" }}>
+          <CyrvantaLogo size={28} showWordmark />
         </Link>
-        <div style={{ padding: "0 8px 12px" }}>
-          <span className="cy-badge cy-badge-cyan" style={{ width: "100%", justifyContent: "center" }}>
+        <div style={{ padding: "0 4px 10px" }}>
+          <span
+            className="cy-badge cy-badge-cyan"
+            style={{ width: "100%", justifyContent: "center", fontSize: 10 }}
+          >
             DEMO ENVIRONMENT ONLY
           </span>
         </div>
-        <nav style={{ display: "flex", flexDirection: "column", gap: 3, flex: 1 }}>
-          {NAV_ITEMS.map((item) => {
-            const Icon = item.icon;
-            const active = pathname === item.href;
-            return (
-              <Link
-                key={item.href}
-                href={item.href}
+
+        <nav style={{ display: "flex", flexDirection: "column", gap: 10, flex: 1 }}>
+          {SIDEBAR_GROUPS.map((section) => (
+            <div key={section.group}>
+              <div
                 style={{
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 10,
-                  padding: "9px 11px",
-                  borderRadius: 10,
-                  fontSize: 13.5,
-                  fontWeight: active ? 700 : 500,
-                  background: active
-                    ? "linear-gradient(90deg, rgba(0,213,235,0.2) 0%, rgba(30,107,241,0.14) 100%)"
-                    : "transparent",
-                  border: active ? "1px solid rgba(0,213,235,0.4)" : "1px solid transparent",
-                  color: active ? "#F8FAFC" : "var(--cy-text-secondary)",
+                  fontSize: 10,
+                  fontWeight: 700,
+                  letterSpacing: "0.1em",
+                  textTransform: "uppercase",
+                  color: "#64748B",
+                  padding: "0 9px 4px",
                 }}
               >
-                <Icon size={16} color={active ? "#00D5EB" : "#94A3B8"} />
-                <span>{item.label}</span>
-              </Link>
-            );
-          })}
+                {section.group}
+              </div>
+              <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+                {section.items.map((item) => {
+                  const Icon = item.icon;
+                  const active =
+                    pathname === item.href ||
+                    Boolean(item.matchPrefixes?.some((p) => pathname?.startsWith(p)));
+                  return (
+                    <Link
+                      key={item.href}
+                      href={item.href}
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 9,
+                        padding: "7px 10px",
+                        borderRadius: 9,
+                        fontSize: 13,
+                        fontWeight: active ? 700 : 500,
+                        background: active
+                          ? "linear-gradient(90deg, rgba(0,213,235,0.2) 0%, rgba(30,107,241,0.14) 100%)"
+                          : "transparent",
+                        border: active
+                          ? "1px solid rgba(0,213,235,0.38)"
+                          : "1px solid transparent",
+                        color: active ? "#F8FAFC" : "var(--cy-text-secondary)",
+                      }}
+                    >
+                      <Icon size={15} color={active ? "#00D5EB" : "#94A3B8"} />
+                      <span>{item.label}</span>
+                    </Link>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
         </nav>
 
         <div
           style={{
             borderTop: "1px solid var(--cy-border-subtle)",
-            paddingTop: 12,
-            marginTop: 12,
+            paddingTop: 10,
+            marginTop: 10,
             display: "flex",
             flexDirection: "column",
-            gap: 8,
+            gap: 7,
           }}
         >
-          <div style={{ fontSize: 12, color: "var(--cy-text-secondary)", padding: "0 8px" }}>
-            <div style={{ color: "#F8FAFC", fontWeight: 600 }}>{user.full_name}</div>
-            <div style={{ fontSize: 11 }}>{user.email}</div>
+          <div style={{ fontSize: 11.5, color: "var(--cy-text-secondary)", padding: "0 6px" }}>
+            <div style={{ color: "#F8FAFC", fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+              {user.full_name}
+            </div>
+            <div style={{ fontSize: 10.5, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+              {user.email}
+            </div>
           </div>
           <button
             type="button"
             className="cy-btn cy-btn-secondary"
-            style={{ width: "100%", padding: "8px 12px", fontSize: 12.5 }}
+            style={{ width: "100%", padding: "7px 10px", fontSize: 12 }}
             onClick={async () => {
               await logout();
               router.push("/");
             }}
           >
-            <LogOut size={14} /> Sign Out
+            <LogOut size={13} /> Sign Out
           </button>
         </div>
       </aside>
@@ -256,27 +354,27 @@ export function AppShell({
               type="button"
               className="cy-btn cy-btn-secondary"
               style={{ padding: "7px 9px" }}
-              aria-label="Open secondary navigation menu"
+              aria-label="Open full module directory"
               onClick={() => setDrawerOpen(true)}
             >
               <Menu size={16} />
             </button>
             <div>
-              <h1 style={{ margin: 0, fontSize: 18, fontFamily: "var(--cy-font-display)" }}>{title}</h1>
+              <h1 style={{ margin: 0, fontSize: 17.5, fontFamily: "var(--cy-font-display)" }}>{title}</h1>
               {subtitle && (
-                <div style={{ fontSize: 12, color: "var(--cy-text-secondary)" }}>{subtitle}</div>
+                <div style={{ fontSize: 11.5, color: "var(--cy-text-secondary)" }}>{subtitle}</div>
               )}
             </div>
           </div>
 
-          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 9 }}>
             <button
               type="button"
               className="cy-btn cy-btn-secondary"
-              style={{ padding: "7px 12px", fontSize: 12.5 }}
+              style={{ padding: "7px 11px", fontSize: 12 }}
               onClick={() => setSearchOpen(true)}
             >
-              <Search size={14} />
+              <Search size={13} />
               <span>Quick Jump</span>
               <span style={{ fontSize: 10, opacity: 0.65 }}>⌘K</span>
             </button>
@@ -284,7 +382,7 @@ export function AppShell({
               <select
                 aria-label="Select workspace"
                 className="cy-select"
-                style={{ width: "auto", padding: "7px 10px", fontSize: 12.5 }}
+                style={{ width: "auto", padding: "7px 10px", fontSize: 12 }}
                 value={activeWorkspace.id}
                 onChange={(e) => selectWorkspace(e.target.value)}
               >
@@ -328,7 +426,7 @@ export function AppShell({
         })}
       </nav>
 
-      {/* Secondary Navigation Drawer (Calendar, News, Risk, Arena, Simulation, AI, Observatory) */}
+      {/* Full Module Directory Drawer */}
       {drawerOpen && (
         <div
           style={{
@@ -342,8 +440,8 @@ export function AppShell({
         >
           <div
             style={{
-              width: 280,
-              maxWidth: "85vw",
+              width: 290,
+              maxWidth: "86vw",
               background: "#08172b",
               borderRight: "1px solid var(--cy-border-subtle)",
               padding: 16,
@@ -363,7 +461,7 @@ export function AppShell({
               </button>
             </div>
             <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-              {NAV_ITEMS.map((item) => {
+              {ALL_JUMP_ITEMS.map((item) => {
                 const Icon = item.icon;
                 const active = pathname === item.href;
                 return (
@@ -375,14 +473,14 @@ export function AppShell({
                       display: "flex",
                       alignItems: "center",
                       gap: 10,
-                      padding: "10px 12px",
-                      borderRadius: 10,
-                      fontSize: 13.5,
+                      padding: "9px 11px",
+                      borderRadius: 9,
+                      fontSize: 13,
                       background: active ? "rgba(0,213,235,0.16)" : "transparent",
                       color: active ? "#F8FAFC" : "#94A3B8",
                     }}
                   >
-                    <Icon size={16} color={active ? "#00D5EB" : "#94A3B8"} />
+                    <Icon size={15} color={active ? "#00D5EB" : "#94A3B8"} />
                     <span>{item.label}</span>
                   </Link>
                 );
@@ -392,7 +490,7 @@ export function AppShell({
         </div>
       )}
 
-      {/* Quick Jump Command Modal */}
+      {/* Quick Jump Command Modal (⌘K / Ctrl+K) */}
       {searchOpen && (
         <div
           style={{
@@ -406,18 +504,18 @@ export function AppShell({
           }}
           onClick={() => setSearchOpen(false)}
         >
-          <div className="cy-card" style={{ width: "100%", maxWidth: 460 }} onClick={(e) => e.stopPropagation()}>
+          <div className="cy-card" style={{ width: "100%", maxWidth: 480 }} onClick={(e) => e.stopPropagation()}>
             <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 12 }}>
               <Search size={16} color="#00D5EB" />
               <input
                 autoFocus
                 className="cy-input"
-                placeholder="Jump to module (Radar, Calendar, Risk, Analyst, Simulation)..."
+                placeholder="Jump to module (MT5, Settings, Radar, Calendar, Risk, Arena)..."
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
               />
             </div>
-            <div style={{ display: "flex", flexDirection: "column", gap: 4, maxHeight: 320, overflowY: "auto" }}>
+            <div style={{ display: "flex", flexDirection: "column", gap: 4, maxHeight: 340, overflowY: "auto" }}>
               {filteredNav.map((item) => {
                 const Icon = item.icon;
                 return (
@@ -434,7 +532,7 @@ export function AppShell({
                       gap: 10,
                       padding: "9px 10px",
                       borderRadius: 8,
-                      fontSize: 13.5,
+                      fontSize: 13,
                       background: "rgba(19,41,71,0.5)",
                     }}
                   >

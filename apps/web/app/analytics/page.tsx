@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
+import { Download, FileJson } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
 import { cyrvantaApi } from "@/services/apiClient";
 import { useAuth } from "@/hooks/useAuth";
@@ -96,13 +97,31 @@ export default function AnalyticsPage() {
           <h3 style={{ margin: 0, fontSize: 15 }}>
             Trading Intelligence Journal ({journal?.count ?? 0} Closed Trades)
           </h3>
-          <input
-            className="cy-input"
-            style={{ width: 260 }}
-            placeholder="Filter by symbol, strategy, regime..."
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-          />
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+            <input
+              className="cy-input"
+              style={{ width: 220, padding: "7px 10px", fontSize: 12.5 }}
+              placeholder="Filter by symbol, strategy, regime..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+            <button
+              type="button"
+              className="cy-btn cy-btn-secondary"
+              style={{ padding: "7px 11px", fontSize: 12 }}
+              onClick={() => token && activeWorkspace && cyrvantaApi.downloadExport(token, activeWorkspace.id, "journal_csv")}
+            >
+              <Download size={13} /> Export CSV
+            </button>
+            <button
+              type="button"
+              className="cy-btn cy-btn-secondary"
+              style={{ padding: "7px 11px", fontSize: 12 }}
+              onClick={() => token && activeWorkspace && cyrvantaApi.downloadExport(token, activeWorkspace.id, "audit_json")}
+            >
+              <FileJson size={13} /> Audit JSON
+            </button>
+          </div>
         </div>
         {(journal?.journal?.length ?? 0) === 0 ? (
           <p style={{ margin: 0, fontSize: 13, color: "var(--cy-text-secondary)" }}>

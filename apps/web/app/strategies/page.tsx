@@ -1,6 +1,8 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
+import { FlaskConical, Trophy } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
 import { cyrvantaApi } from "@/services/apiClient";
 import { useAuth } from "@/hooks/useAuth";
@@ -39,17 +41,31 @@ export default function StrategiesPage() {
 
   return (
     <AppShell
-      title="Strategies & Competition Arena"
-      subtitle="Versioned causal strategies compared on identical datasets, realistic costs & out-of-sample splits"
+      title="6 Core Strategies & Competition Arena"
+      subtitle="All 6 institutional strategy families evaluated on identical out-of-sample data & realistic trading costs"
     >
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, marginBottom: 14 }}>
+        <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+          <span className="cy-badge cy-badge-cyan">{strategies.length} Registered Engines</span>
+          <span className="cy-badge cy-badge-green">6-Way Arena Ready</span>
+        </div>
+        <Link href="/simulation" className="cy-btn cy-btn-secondary" style={{ padding: "7px 12px", fontSize: 12.5 }}>
+          <FlaskConical size={14} /> Open Market Simulation Lab →
+        </Link>
+      </div>
+
       <div className="cy-grid-2" style={{ marginBottom: 16 }}>
         {strategies.map((s) => (
           <div key={s.strategy_id} className="cy-card">
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 8 }}>
               <div>
-                <h3 style={{ margin: 0, fontSize: 15 }}>{s.strategy_id}</h3>
-                <div style={{ fontSize: 12, color: "var(--cy-text-secondary)" }}>
-                  v{s.version} · {s.entry_timeframe} / {s.context_timeframe} · {s.supported_symbols.length} symbol(s)
+                <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                  <h3 style={{ margin: 0, fontSize: 15 }}>{s.display_name || s.strategy_id}</h3>
+                  {s.category && <span className="cy-badge cy-badge-neutral">{s.category}</span>}
+                </div>
+                <div style={{ fontSize: 12, color: "var(--cy-text-secondary)", marginTop: 3 }}>
+                  <code>{s.strategy_id}</code> · v{s.version} · {s.entry_timeframe}/{s.context_timeframe} ·{" "}
+                  {s.supported_symbols.length} pair(s)
                 </div>
               </div>
               <button
@@ -65,7 +81,7 @@ export default function StrategiesPage() {
                 {s.enabled ? "Active" : "Paused"}
               </button>
             </div>
-            <p style={{ margin: "10px 0 0", fontSize: 13, color: "var(--cy-text-secondary)" }}>{s.description}</p>
+            <p style={{ margin: "10px 0 0", fontSize: 13, color: "var(--cy-text-secondary)", lineHeight: 1.5 }}>{s.description}</p>
           </div>
         ))}
       </div>
@@ -74,9 +90,11 @@ export default function StrategiesPage() {
       <div className="cy-card">
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, marginBottom: 14 }}>
           <div>
-            <h3 style={{ margin: 0, fontSize: 16 }}>Strategy Competition Arena</h3>
+            <h3 style={{ margin: 0, fontSize: 16, display: "flex", alignItems: "center", gap: 7 }}>
+              <Trophy size={16} color="#00D5EB" /> 6-Way Strategy Competition Arena
+            </h3>
             <p style={{ margin: "4px 0 0", fontSize: 12.5, color: "var(--cy-text-secondary)" }}>
-              Ranks Trend Following, Mean Reversion & Breakout by risk-adjusted OOS score (never raw historical profit alone).
+              Competes Trend Following, Mean Reversion, Volatility Breakout, MACD Momentum, EMA Scalping & Smart-Money Structure on identical data & cost drag.
             </p>
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>

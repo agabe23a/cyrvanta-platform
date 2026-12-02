@@ -72,6 +72,30 @@ export const cyrvantaApi = {
       "/health/ready",
     ),
   policies: () => apiFetch<any>("/api/v1/policies"),
+  policyDocument: (policyKey: string) =>
+    apiFetch<{
+      policy_key: string;
+      title: string;
+      version: string;
+      status: string;
+      doc_path: string;
+      word_count: number;
+      content_markdown: string;
+    }>(`/api/v1/policies/${encodeURIComponent(policyKey)}`),
+  publicCalculatePosition: (body: {
+    symbol?: string;
+    equity_usd: number;
+    risk_pct?: number;
+    stop_loss_pips?: number;
+    take_profit_pips?: number;
+    account_lot_mode?: string;
+    adaptive_micro_sizing?: boolean;
+    leverage?: number;
+  }) =>
+    apiFetch<any>("/api/v1/calculator/position-size", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
   subscriptionPlans: () => apiFetch<{ billing_active: boolean; plans: any[] }>("/api/v1/subscriptions/plans"),
 
   // IAM & Auth
@@ -119,6 +143,21 @@ export const cyrvantaApi = {
       token,
       body: JSON.stringify(body),
     }),
+  testBroker: (token: string, wsId: string, connId: string) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/brokers/${connId}/test`, {
+      method: "POST",
+      token,
+    }),
+  activateBroker: (token: string, wsId: string, connId: string) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/brokers/${connId}/activate`, {
+      method: "PUT",
+      token,
+    }),
+  deleteBroker: (token: string, wsId: string, connId: string) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/brokers/${connId}`, {
+      method: "DELETE",
+      token,
+    }),
 
   // Trading & Risk
   tradingStatus: (token: string, wsId: string) =>
@@ -154,6 +193,68 @@ export const cyrvantaApi = {
       method: "POST",
       token,
     }),
+  modifyPosition: (
+    token: string,
+    wsId: string,
+    positionId: string,
+    body: { stop_loss?: number; take_profit?: number; trailing_stop?: boolean },
+  ) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/trading/positions/${positionId}`, {
+      method: "PUT",
+      token,
+      body: JSON.stringify(body),
+    }),
+  botStatus: (token: string, wsId: string) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/trading/bot/status`, { token }),
+  updateBotConfig: (token: string, wsId: string, body: any) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/trading/bot/config`, {
+      method: "PUT",
+      token,
+      body: JSON.stringify(body),
+    }),
+  runBotCycle: (token: string, wsId: string) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/trading/bot/cycle`, { method: "POST", token }),
+  listProposals: (token: string, wsId: string, onlyPending = false) =>
+    apiFetch<any>(
+      `/api/v1/workspaces/${wsId}/trading/proposals${onlyPending ? "?only_pending=true" : ""}`,
+      { token },
+    ),
+  approveProposal: (token: string, wsId: string, proposalId: string) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/trading/proposals/${proposalId}/approve`, {
+      method: "POST",
+      token,
+    }),
+  rejectProposal: (token: string, wsId: string, proposalId: string, reason = "Rejected by trader") =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/trading/proposals/${proposalId}/reject`, {
+      method: "POST",
+      token,
+      body: JSON.stringify({ reason }),
+    }),
+  workspaceCalculatePosition: (token: string, wsId: string, body: any) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/trading/calculator`, {
+      method: "POST",
+      token,
+      body: JSON.stringify(body),
+    }),
+  listAlerts: (token: string, wsId: string) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/trading/alerts`, { token }),
+  createAlert: (
+    token: string,
+    wsId: string,
+    body: { symbol: string; condition: string; threshold: number; note?: string },
+  ) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/trading/alerts`, {
+      method: "POST",
+      token,
+      body: JSON.stringify(body),
+    }),
+  deleteAlert: (token: string, wsId: string, alertId: string) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/trading/alerts/${alertId}`, {
+      method: "DELETE",
+      token,
+    }),
+  evaluateAlerts: (token: string, wsId: string) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/trading/alerts/evaluate`, { method: "POST", token }),
   reconcile: (token: string, wsId: string) =>
     apiFetch<any>(`/api/v1/workspaces/${wsId}/trading/reconcile`, { method: "POST", token }),
 
@@ -293,4 +394,24 @@ export const cyrvantaApi = {
     ),
   auditDecisions: (token: string, wsId: string) =>
     apiFetch<any>(`/api/v1/workspaces/${wsId}/audit/decisions`, { token }),
+  downloadExport: async (token: string, wsId: string, kind: "journal_csv" | "audit_json") => {
+    const endpoint =
+      kind === "journal_csv"
+        ? `/api/v1/workspaces/${wsId}/analytics/export.csv`
+        : `/api/v1/workspaces/${wsId}/audit/export.json`;
+    const res = await fetch(`${API_BASE_URL}${endpoint}`, {
+      headers: { Authorization: `Bearer ${token}` },
+      cache: "no-store",
+    });
+    if (!res.ok) throw new Error(`Export failed (${res.status})`);
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = kind === "journal_csv" ? "cyrvanta_trade_journal.csv" : "cyrvanta_audit_trail.json";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  },
 };

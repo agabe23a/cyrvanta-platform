@@ -18,9 +18,6 @@ from shared.schemas.trading import (
 from trading.backtesting.competition import StrategyCompetitionArena
 from trading.backtesting.simulation_lab import MarketSimulationLab
 from trading.market_data.historical import generate_synthetic_eurusd_m15
-from trading.strategies.breakout import BreakoutStrategy
-from trading.strategies.eurusd_trend_following import EURUSDTrendFollowingStrategy
-from trading.strategies.mean_reversion import MeanReversionStrategy
 
 router = APIRouter(prefix="/api/v1/workspaces/{workspace_id}/strategies", tags=["Strategies & Arena"])
 
@@ -76,7 +73,7 @@ def run_strategy_competition_arena(
     workspace: WorkspaceModel = Depends(get_authorized_workspace),
     user: UserModel = Depends(require_roles(UserRole.TRADER, UserRole.ADMIN)),
 ) -> dict[str, Any]:
-    """Compare Trend Following, Mean Reversion & Breakout on identical data & costs."""
+    """Compare all 6 core CYRVANTA strategies head-to-head on identical data & cost assumptions."""
     rt = _get_runtime(request, workspace)
     bars = generate_synthetic_eurusd_m15(num_bars=body.num_bars, seed=body.seed)
     arena = StrategyCompetitionArena(
@@ -88,11 +85,7 @@ def run_strategy_competition_arena(
         ),
         risk_limits=rt.risk_engine.limits,
     )
-    competitors = [
-        EURUSDTrendFollowingStrategy(),
-        MeanReversionStrategy(),
-        BreakoutStrategy(),
-    ]
+    competitors = rt.strategy_registry.core_six_competitors()
     report = arena.compete(competitors, bars, symbol=body.symbol, split_ratio=body.split_ratio)
     return report.model_dump(mode="json")
 
