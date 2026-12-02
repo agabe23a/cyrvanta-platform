@@ -1,0 +1,45 @@
+"""Deterministic risk limit configuration and kill-switch state."""
+
+from __future__ import annotations
+
+from datetime import datetime
+
+from pydantic import BaseModel, Field, model_validator
+
+from shared.constants.markets import AutonomyMode
+
+
+class RiskLimits(BaseModel):
+    """Account-level risk boundaries enforced deterministically by RiskEngine."""
+
+    max_per_trade_pct: float = Field(default=1.0, gt=0.0, le=5.0)
+    max_daily_loss_pct: float = Field(default=3.0, gt=0.0, le=15.0)
+    max_drawdown_pct: float = Field(default=10.0, gt=0.0, le=30.0)
+    max_exposure_pct: float = Field(default=30.0, gt=0.0, le=100.0)
+    max_single_instrument_exposure_pct: float = Field(default=15.0, gt=0.0, le=50.0)
+    max_open_positions: int = Field(default=3, ge=1, le=20)
+    max_position_lots: float = Field(default=1.0, gt=0.0, le=10.0)
+    min_risk_reward: float = Field(default=1.5, ge=1.0, le=10.0)
+    max_spread_pips: float = Field(default=3.0, gt=0.0, le=20.0)
+    max_data_age_seconds: int = Field(default=60, ge=5, le=600)
+    duplicate_cooldown_seconds: int = Field(default=300, ge=0, le=86400)
+    leverage: float = Field(default=30.0, gt=1.0, le=500.0)
+    allow_live_trading: bool = False
+
+    @model_validator(mode="after")
+    def validate_hierarchy(self) -> RiskLimits:
+        if self.max_single_instrument_exposure_pct > self.max_exposure_pct:
+            raise ValueError("max_single_instrument_exposure_pct cannot exceed max_exposure_pct")
+        return self
+
+
+class KillSwitchState(BaseModel):
+    """Safety halt and autonomy state for a trading workspace."""
+
+    emergency_stop_active: bool = False
+    emergency_stop_reason: str | None = None
+    emergency_stop_triggered_at: datetime | None = None
+    emergency_stop_triggered_by: str | None = None
+    new_trades_disabled: bool = False
+    autonomy_mode: AutonomyMode = AutonomyMode.ASSISTED
+    authorized_autonomous_strategies: set[str] = Field(default_factory=set)

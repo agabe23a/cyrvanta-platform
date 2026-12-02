@@ -1,0 +1,353 @@
+"""Deterministic Simulated Demo Broker Adapter for Linux development, CI, and demo execution."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from uuid import uuid4
+
+from shared.constants.markets import (
+    OrderSide,
+    OrderStatus,
+    Timeframe,
+    TradingEnvironment,
+    get_instrument_spec,
+)
+from shared.models.trading import (
+    AccountSnapshot,
+    ClosedTrade,
+    ExecutionReport,
+    OHLCVBar,
+    OrderRequest,
+    Position,
+    Tick,
+)
+from shared.utilities.exceptions import (
+    BrokerConnectionError,
+    ExecutionError,
+    LiveTradingBlockedError,
+)
+from shared.utilities.time_utils import utc_now
+from trading.brokers.base import BrokerAdapter
+from trading.market_data.historical import (
+    HistoricalDataStore,
+    generate_synthetic_eurusd_m15,
+    resample_bars_causal,
+)
+
+
+class SimulatedDemoBrokerAdapter(BrokerAdapter):
+    """Demo-only in-process broker simulator with realistic spreads, slippage, and fault injection."""
+
+    def __init__(
+        self,
+        *,
+        initial_balance_usd: float = 10_000.0,
+        commission_per_lot_round_turn_usd: float = 7.0,
+        simulated_slippage_pips: float = 0.2,
+        default_spread_pips: float = 1.1,
+        leverage: float = 30.0,
+        data_store: HistoricalDataStore | None = None,
+    ) -> None:
+        self._balance_usd = float(initial_balance_usd)
+        self._start_of_day_equity_usd = float(initial_balance_usd)
+        self._high_water_mark_usd = float(initial_balance_usd)
+        self._daily_realized_pnl_usd = 0.0
+        self._commission_per_lot = float(commission_per_lot_round_turn_usd)
+        self._slippage_pips = float(simulated_slippage_pips)
+        self._default_spread_pips = float(default_spread_pips)
+        self._leverage = float(leverage)
+
+        self._connected = True
+        self._transient_failures_remaining = 0
+        self._orders_by_client_id: dict[str, ExecutionReport] = {}
+        self._positions: dict[str, Position] = {}
+        self._closed_trades: list[ClosedTrade] = []
+        self._ticks: dict[str, Tick] = {}
+
+        if data_store is None:
+            self._data_store = HistoricalDataStore()
+            m15 = generate_synthetic_eurusd_m15(num_bars=1200, seed=42)
+            h4 = resample_bars_causal(m15, Timeframe.H4)
+            self._data_store.put_bars(m15)
+            self._data_store.put_bars(h4)
+            last_close = m15[-1].close
+            self.set_market_price("EURUSD", last_close, spread_pips=default_spread_pips)
+        else:
+            self._data_store = data_store
+
+    @property
+    def broker_name(self) -> str:
+        return "simulated_demo"
+
+    @property
+    def environment(self) -> TradingEnvironment:
+        return TradingEnvironment.DEMO
+
+    @property
+    def closed_trades(self) -> list[ClosedTrade]:
+        return list(self._closed_trades)
+
+    def set_connected(self, connected: bool) -> None:
+        """Toggle connection health (used for disconnect/failure testing)."""
+        self._connected = connected
+
+    def inject_transient_failures(self, count: int) -> None:
+        """Fail the next `count` broker calls with retryable BrokerConnectionError."""
+        self._transient_failures_remaining = max(0, count)
+
+    def inject_orphan_position(self, position: Position) -> None:
+        """Insert a broker-only position to test reconciliation discrepancy detection."""
+        self._positions[position.position_id] = position
+
+    def set_market_price(
+        self,
+        symbol: str,
+        mid_price: float,
+        *,
+        spread_pips: float | None = None,
+        timestamp: datetime | None = None,
+    ) -> Tick:
+        sym = symbol.upper().replace("/", "")
+        spec = get_instrument_spec(sym)
+        sp = self._default_spread_pips if spread_pips is None else spread_pips
+        half = (sp * spec.pip_size) / 2.0
+        tick = Tick(
+            symbol=sym,
+            timestamp=timestamp or utc_now(),
+            bid=round(mid_price - half, spec.digits),
+            ask=round(mid_price + half, spec.digits),
+            pip_size=spec.pip_size,
+        )
+        self._ticks[sym] = tick
+        self._mark_positions_to_market(sym, tick)
+        return tick
+
+    def _check_connection(self) -> None:
+        if not self._connected:
+            raise BrokerConnectionError("Simulated demo broker is disconnected.", retryable=True)
+        if self._transient_failures_remaining > 0:
+            self._transient_failures_remaining -= 1
+            raise BrokerConnectionError(
+                "Simulated transient broker timeout.",
+                retryable=True,
+                details={"remaining_injected_failures": self._transient_failures_remaining},
+            )
+
+    def health_check(self) -> bool:
+        return self._connected
+
+    def get_latest_tick(self, symbol: str) -> Tick:
+        self._check_connection()
+        sym = symbol.upper().replace("/", "")
+        if sym in self._ticks:
+            return self._ticks[sym]
+        return self._data_store.get_latest_tick(sym)
+
+    def get_historical_bars(
+        self,
+        symbol: str,
+        timeframe: Timeframe,
+        limit: int = 200,
+        end_time: datetime | None = None,
+    ) -> list[OHLCVBar]:
+        self._check_connection()
+        return self._data_store.get_bars(symbol, timeframe, limit=limit, end_time=end_time)
+
+    def _mark_positions_to_market(self, symbol: str, tick: Tick) -> None:
+        spec = get_instrument_spec(symbol)
+        for pos in self._positions.values():
+            if pos.symbol != symbol:
+                continue
+            mark = tick.bid if pos.side == OrderSide.BUY else tick.ask
+            pos.current_price = mark
+            pips = (
+                (mark - pos.entry_price) / spec.pip_size
+                if pos.side == OrderSide.BUY
+                else (pos.entry_price - mark) / spec.pip_size
+            )
+            pip_val = spec.pip_value_per_standard_lot(mark)
+            pos.unrealized_pnl_usd = round(pips * pip_val * pos.volume_lots, 2)
+
+    def get_account_snapshot(self, workspace_id: str = "default") -> AccountSnapshot:
+        unrealized = sum(p.unrealized_pnl_usd for p in self._positions.values())
+        equity = round(self._balance_usd + unrealized, 2)
+        if equity > self._high_water_mark_usd:
+            self._high_water_mark_usd = equity
+
+        exposure_by_symbol: dict[str, float] = {}
+        total_exposure = 0.0
+        for p in self._positions.values():
+            spec = get_instrument_spec(p.symbol)
+            notional = p.volume_lots * spec.contract_size * p.current_price
+            # Express exposure on leveraged margin-adjusted notional (standard risk basis)
+            margin_notional = notional / self._leverage
+            exposure_by_symbol[p.symbol] = round(exposure_by_symbol.get(p.symbol, 0.0) + margin_notional, 2)
+            total_exposure += margin_notional
+
+        margin_used = round(total_exposure, 2)
+        return AccountSnapshot(
+            workspace_id=workspace_id,
+            environment=TradingEnvironment.DEMO,
+            balance_usd=round(self._balance_usd, 2),
+            equity_usd=equity,
+            margin_used_usd=margin_used,
+            free_margin_usd=round(max(0.0, equity - margin_used), 2),
+            start_of_day_equity_usd=round(self._start_of_day_equity_usd, 2),
+            high_water_mark_equity_usd=round(self._high_water_mark_usd, 2),
+            daily_realized_pnl_usd=round(self._daily_realized_pnl_usd, 2),
+            daily_unrealized_pnl_usd=round(unrealized, 2),
+            open_positions_count=len(self._positions),
+            total_exposure_usd=round(total_exposure, 2),
+            exposure_by_symbol_usd=exposure_by_symbol,
+            timestamp=utc_now(),
+        )
+
+    def find_order_by_client_id(self, client_order_id: str) -> ExecutionReport | None:
+        return self._orders_by_client_id.get(client_order_id)
+
+    def submit_order(self, order: OrderRequest, approved_lots: float) -> ExecutionReport:
+        if order.environment != TradingEnvironment.DEMO:
+            raise LiveTradingBlockedError()
+        self._check_connection()
+
+        # Broker-side idempotency guard
+        if order.client_order_id in self._orders_by_client_id:
+            return self._orders_by_client_id[order.client_order_id]
+
+        spec = get_instrument_spec(order.symbol)
+        tick = self.get_latest_tick(order.symbol)
+
+        # Apply realistic bid/ask + adverse slippage
+        slip_price = self._slippage_pips * spec.pip_size
+        if order.side == OrderSide.BUY:
+            fill_price = round(tick.ask + slip_price, spec.digits)
+            slippage_pips = round((fill_price - order.requested_price) / spec.pip_size, 3)
+        else:
+            fill_price = round(tick.bid - slip_price, spec.digits)
+            slippage_pips = round((order.requested_price - fill_price) / spec.pip_size, 3)
+
+        half_commission = round((self._commission_per_lot * approved_lots) / 2.0, 2)
+        self._balance_usd = round(self._balance_usd - half_commission, 2)
+        self._daily_realized_pnl_usd = round(self._daily_realized_pnl_usd - half_commission, 2)
+
+        broker_order_id = f"DEMO-ORD-{uuid4().hex[:10].upper()}"
+        position_id = f"DEMO-POS-{uuid4().hex[:10].upper()}"
+        now = utc_now()
+
+        pos = Position(
+            position_id=position_id,
+            client_order_id=order.client_order_id,
+            symbol=order.symbol,
+            side=order.side,
+            volume_lots=approved_lots,
+            entry_price=fill_price,
+            current_price=tick.bid if order.side == OrderSide.BUY else tick.ask,
+            stop_loss=order.stop_loss,
+            take_profit=order.take_profit,
+            trailing_stop=order.trailing_stop,
+            opened_at=now,
+            strategy_id=order.strategy_id,
+            strategy_version=order.strategy_version,
+            commission_usd=half_commission,
+        )
+        self._positions[position_id] = pos
+        self._mark_positions_to_market(order.symbol, tick)
+
+        report = ExecutionReport(
+            client_order_id=order.client_order_id,
+            broker_order_id=broker_order_id,
+            position_id=position_id,
+            symbol=order.symbol,
+            side=order.side,
+            status=OrderStatus.FILLED,
+            requested_lots=approved_lots,
+            filled_lots=approved_lots,
+            requested_price=order.requested_price,
+            fill_price=fill_price,
+            stop_loss=order.stop_loss,
+            take_profit=order.take_profit,
+            slippage_pips=slippage_pips,
+            commission_usd=half_commission,
+            executed_at=now,
+        )
+        self._orders_by_client_id[order.client_order_id] = report
+        return report
+
+    def get_open_positions(self, symbol: str | None = None) -> list[Position]:
+        self._check_connection()
+        positions = list(self._positions.values())
+        if symbol is not None:
+            sym = symbol.upper().replace("/", "")
+            positions = [p for p in positions if p.symbol == sym]
+        return positions
+
+    def close_position(self, position_id: str, reason: str = "manual") -> ExecutionReport:
+        self._check_connection()
+        if position_id not in self._positions:
+            raise ExecutionError(f"Position {position_id} not found at broker.", code="NOT_FOUND")
+        pos = self._positions.pop(position_id)
+        spec = get_instrument_spec(pos.symbol)
+        tick = self.get_latest_tick(pos.symbol)
+
+        exit_price = tick.bid if pos.side == OrderSide.BUY else tick.ask
+        pips = (
+            (exit_price - pos.entry_price) / spec.pip_size
+            if pos.side == OrderSide.BUY
+            else (pos.entry_price - exit_price) / spec.pip_size
+        )
+        pip_val = spec.pip_value_per_standard_lot(exit_price)
+        gross_pnl = round(pips * pip_val * pos.volume_lots, 2)
+        exit_commission = round((self._commission_per_lot * pos.volume_lots) / 2.0, 2)
+        net_pnl = round(gross_pnl - pos.commission_usd - exit_commission, 2)
+
+        self._balance_usd = round(self._balance_usd + gross_pnl - exit_commission, 2)
+        self._daily_realized_pnl_usd = round(self._daily_realized_pnl_usd + gross_pnl - exit_commission, 2)
+        if self._balance_usd > self._high_water_mark_usd:
+            self._high_water_mark_usd = self._balance_usd
+
+        risk_pips = abs(pos.entry_price - pos.stop_loss) / spec.pip_size if pos.stop_loss else 0.0
+        risk_usd = risk_pips * pip_val * pos.volume_lots if risk_pips > 0 else 0.0
+        r_mult = round(net_pnl / risk_usd, 3) if risk_usd > 0 else 0.0
+
+        now = utc_now()
+        self._closed_trades.append(
+            ClosedTrade(
+                client_order_id=pos.client_order_id,
+                symbol=pos.symbol,
+                side=pos.side,
+                strategy_id=pos.strategy_id,
+                strategy_version=pos.strategy_version,
+                volume_lots=pos.volume_lots,
+                entry_price=pos.entry_price,
+                exit_price=exit_price,
+                stop_loss=pos.stop_loss,
+                take_profit=pos.take_profit,
+                opened_at=pos.opened_at,
+                closed_at=now,
+                close_reason=reason,
+                gross_pnl_usd=gross_pnl,
+                spread_cost_usd=round(tick.spread_pips * pip_val * pos.volume_lots, 2),
+                commission_usd=round(pos.commission_usd + exit_commission, 2),
+                net_pnl_usd=net_pnl,
+                r_multiple=r_mult,
+            )
+        )
+
+        return ExecutionReport(
+            client_order_id=pos.client_order_id,
+            broker_order_id=f"DEMO-CLS-{uuid4().hex[:8].upper()}",
+            position_id=position_id,
+            symbol=pos.symbol,
+            side=OrderSide.SELL if pos.side == OrderSide.BUY else OrderSide.BUY,
+            status=OrderStatus.CLOSED,
+            requested_lots=pos.volume_lots,
+            filled_lots=pos.volume_lots,
+            requested_price=exit_price,
+            fill_price=exit_price,
+            commission_usd=exit_commission,
+            executed_at=now,
+        )
+
+    def cancel_pending_orders(self) -> int:
+        self._check_connection()
+        return 0
