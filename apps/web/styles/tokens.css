@@ -1,0 +1,35 @@
+/* CYRVANTA Design System Tokens — Derived from docs/design/design-system.md
+ * Full screen styling intentionally deferred pending Product Owner approval
+ * of docs/design/screen-specifications.md.
+ */
+
+:root {
+  --cy-bg-primary: #071426;
+  --cy-bg-surface: #0d1e36;
+  --cy-bg-surface-elevated: #132947;
+  --cy-border-subtle: #1e3a5f;
+
+  --cy-brand-blue: #1e6bf1;
+  --cy-accent-cyan: #00d5eb;
+  --cy-profit: #16a34a;
+  --cy-profit-bright: #22c55e;
+  --cy-loss: #ef4444;
+  --cy-warning: #f59e0b;
+
+  --cy-text-primary: #f8fafc;
+  --cy-text-secondary: #94a3b8;
+  --cy-text-muted: #64748b;
+
+  --cy-font-sans: "Inter", system-ui, -apple-system, sans-serif;
+  --cy-font-display: "Manrope", "Inter", system-ui, sans-serif;
+  --cy-font-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --cy-radius-sm: 8px;
+  --cy-radius-md: 10px;
+  --cy-radius-lg: 14px;
+  --cy-radius-full: 9999px;
+}
+
+.cy-tabular {
+  font-variant-numeric: tabular-nums;
+}
