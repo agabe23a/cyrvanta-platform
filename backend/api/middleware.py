@@ -1,4 +1,4 @@
-"""HTTP security headers and sliding-window API rate limiting middleware."""
+"""HTTP security headers, Observatory latency telemetry, and sliding-window API rate limiting."""
 
 from __future__ import annotations
 
@@ -12,11 +12,17 @@ from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoin
 
 
 class SecurityHeadersMiddleware(BaseHTTPMiddleware):
-    """Attaches strict defensive HTTP headers to every API response."""
+    """Attaches strict defensive HTTP headers and records verified API latency in Observatory."""
 
     async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
         correlation_id = request.headers.get("X-Correlation-ID", str(uuid4()))
+        t0 = time.perf_counter()
         response = await call_next(request)
+        latency_ms = (time.perf_counter() - t0) * 1000.0
+        obs = getattr(request.app.state, "observatory", None)
+        if obs is not None:
+            obs.record_api_request(latency_ms, response.status_code)
+
         response.headers["X-Correlation-ID"] = correlation_id
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"

@@ -75,6 +75,18 @@ class Settings(BaseSettings):
     mt5_bridge_timeout_seconds: float = Field(default=10.0, gt=0.5, le=60.0)
     mt5_demo_only_enforced: bool = Field(default=True)
 
+    # External Macro / Calendar Data Providers (Backend-only secrets; never exposed to frontend)
+    calendar_provider: str = Field(default="demo_reference")  # demo_reference | trading_economics | fmp
+    trading_economics_api_key: str = Field(default="")
+    fmp_api_key: str = Field(default="")
+
+    # IAM & Account Protection Controls
+    min_account_age: int = Field(default=18, ge=18, le=25)
+    restricted_countries: str = Field(default="KP,IR,SY,CU")
+    max_failed_login_attempts: int = Field(default=5, ge=3, le=20)
+    login_lockout_minutes: int = Field(default=15, ge=1, le=1440)
+    google_oauth_client_id: str = Field(default="")
+
     @property
     def cors_origin_list(self) -> list[str]:
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]

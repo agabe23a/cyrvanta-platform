@@ -54,6 +54,8 @@ def risk_status(
             "open_positions": account.open_positions_count,
             "max_open_positions": rt.risk_engine.limits.max_open_positions,
         },
+        "currency_concentration_pct": rt.portfolio.currency_concentration_pct(account),
+        "strategy_exposure_usd": rt.portfolio.exposure_by_strategy_usd(),
         "limits": rt.risk_engine.limits.model_dump(),
     }
 

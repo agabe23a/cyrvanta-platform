@@ -1,4 +1,4 @@
-"""FastAPI application factory with error handling, middleware, and route mounting."""
+"""FastAPI application factory with error handling, middleware, observatory, and V2 route mounting."""
 
 from __future__ import annotations
 
@@ -10,11 +10,21 @@ from backend.api.middleware import (
     SecurityHeadersMiddleware,
     SlidingWindowRateLimiterMiddleware,
 )
-from backend.api.routes import analytics, auth, health, risk, strategies, trading
+from backend.api.routes import (
+    analytics,
+    auth,
+    health,
+    macro,
+    radar,
+    risk,
+    strategies,
+    trading,
+)
 from backend.api.runtime import TradingRuntimeManager
 from backend.config import Settings, get_settings
 from backend.database.session import create_db_engine, create_session_factory, init_database
 from backend.notifications.service import NotificationService
+from backend.observatory.monitor import SystemObservatory
 from shared.utilities.exceptions import (
     AuthenticationError,
     AuthorizationError,
@@ -30,8 +40,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(
         title=f"{cfg.app_name} Platform API",
-        version=cfg.app_version,
-        description="CYRVANTA — Adaptive multi-market algorithmic trading intelligence platform (DEMO mode).",
+        version="0.2.0",
+        description=(
+            "CYRVANTA v2.0 — Adaptive multi-market algorithmic trading intelligence platform "
+            "(DEMO mode, 43-pair FX universe, CYRVANTA Radar, Economic Intelligence & Risk Engine)."
+        ),
     )
 
     engine = create_db_engine(cfg.database_url)
@@ -43,8 +56,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.session_factory = session_factory
     app.state.runtime_manager = TradingRuntimeManager(cfg)
     app.state.notifications = NotificationService()
+    app.state.observatory = SystemObservatory()
 
-    # Middleware stack
     app.add_middleware(
         CORSMiddleware,
         allow_origins=cfg.cors_origin_list,
@@ -59,7 +72,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         window_seconds=cfg.rate_limit_window_seconds,
     )
 
-    # Centralized structured exception handlers
     @app.exception_handler(AuthenticationError)
     async def handle_auth_error(_: Request, exc: AuthenticationError) -> JSONResponse:
         return JSONResponse(
@@ -88,12 +100,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             content={"error": {"code": exc.code, "message": exc.message, "details": exc.details}},
         )
 
-    # Mount routers
     app.include_router(health.router)
     app.include_router(auth.router)
     app.include_router(trading.router)
     app.include_router(risk.router)
     app.include_router(strategies.router)
     app.include_router(analytics.router)
+    app.include_router(radar.router)
+    app.include_router(macro.router)
 
     return app

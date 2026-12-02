@@ -41,13 +41,29 @@ def analytics_summary(
 @router.get("/analytics/journal")
 def analytics_journal(
     request: Request,
+    symbol: str | None = None,
+    strategy_id: str | None = None,
+    regime: str | None = None,
+    outcome: str | None = None,
+    query: str | None = None,
     workspace: WorkspaceModel = Depends(get_authorized_workspace),
 ) -> dict[str, Any]:
     rt = _get_runtime(request, workspace)
     trades = rt.broker.closed_trades if isinstance(rt.broker, SimulatedDemoBrokerAdapter) else []
+    audits = rt.execution_engine.audit_ledger.list_records(workspace_id=workspace.id)
+    enriched = rt.journal.build_enriched_entries(
+        trades,
+        audits,
+        symbol=symbol,
+        strategy_id=strategy_id,
+        regime=regime,
+        outcome=outcome,
+        query=query,
+    )
     return {
-        "count": len(trades),
-        "journal": rt.analytics.build_journal(trades),
+        "count": enriched["count"],
+        "journal": enriched["entries"],
+        "attribution": enriched["attribution"],
     }
 
 

@@ -1,7 +1,9 @@
-"""Password hashing (bcrypt) and signed JWT authentication utilities."""
+"""Password hashing (bcrypt), action-token hashing, and signed JWT utilities."""
 
 from __future__ import annotations
 
+import hashlib
+import secrets
 from datetime import timedelta
 from typing import Any
 
@@ -25,6 +27,17 @@ def verify_password(plain_password: str, password_hash: str) -> bool:
         return False
 
 
+def generate_action_token() -> tuple[str, str]:
+    """Return (raw_token, sha256_hash) for single-use verification / password reset tokens."""
+    raw = secrets.token_urlsafe(32)
+    digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    return raw, digest
+
+
+def hash_action_token(raw_token: str) -> str:
+    return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+
+
 def create_jwt_token(
     *,
     subject: str,
@@ -32,6 +45,7 @@ def create_jwt_token(
     token_type: str,
     settings: Settings,
     expires_delta: timedelta,
+    session_id: str | None = None,
 ) -> str:
     now = utc_now()
     payload: dict[str, Any] = {
@@ -42,6 +56,8 @@ def create_jwt_token(
         "exp": int((now + expires_delta).timestamp()),
         "iss": settings.app_name,
     }
+    if session_id is not None:
+        payload["jti"] = session_id
     return jwt.encode(payload, settings.jwt_secret_key, algorithm=settings.jwt_algorithm)
 
 

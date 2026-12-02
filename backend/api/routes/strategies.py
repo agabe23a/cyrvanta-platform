@@ -1,4 +1,4 @@
-"""Strategy registry management routes."""
+"""Strategy registry, Competition Arena & Simulation Laboratory routes."""
 
 from __future__ import annotations
 
@@ -9,9 +9,20 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from backend.authentication.dependencies import get_authorized_workspace, require_roles
 from backend.database.models import UserModel, WorkspaceModel
 from shared.constants.markets import UserRole
-from shared.schemas.trading import StrategyToggleRequest
+from shared.models.trading import BacktestCostModel
+from shared.schemas.trading import (
+    ArenaRunRequest,
+    SimulationLabRequest,
+    StrategyToggleRequest,
+)
+from trading.backtesting.competition import StrategyCompetitionArena
+from trading.backtesting.simulation_lab import MarketSimulationLab
+from trading.market_data.historical import generate_synthetic_eurusd_m15
+from trading.strategies.breakout import BreakoutStrategy
+from trading.strategies.eurusd_trend_following import EURUSDTrendFollowingStrategy
+from trading.strategies.mean_reversion import MeanReversionStrategy
 
-router = APIRouter(prefix="/api/v1/workspaces/{workspace_id}/strategies", tags=["Strategies"])
+router = APIRouter(prefix="/api/v1/workspaces/{workspace_id}/strategies", tags=["Strategies & Arena"])
 
 
 def _get_runtime(request: Request, workspace: WorkspaceModel):
@@ -28,16 +39,10 @@ def list_strategies(
         "strategies": rt.strategy_registry.list_all(),
         "roadmap_library": [
             {
-                "strategy_id": "mean_reversion",
+                "strategy_id": "regime_ensemble_v3",
                 "status": "planned",
                 "target_phase": "Phase 7",
-                "description": "Planned mean-reversion strategy (not yet implemented).",
-            },
-            {
-                "strategy_id": "breakout_strategy",
-                "status": "planned",
-                "target_phase": "Phase 7",
-                "description": "Planned volatility breakout strategy (not yet implemented).",
+                "description": "Multi-asset adaptive regime ensemble (planned for Phase 7).",
             },
         ],
     }
@@ -62,3 +67,57 @@ def toggle_strategy(
         "enabled": reg.enabled,
         "status": reg.status,
     }
+
+
+@router.post("/arena/run")
+def run_strategy_competition_arena(
+    body: ArenaRunRequest,
+    request: Request,
+    workspace: WorkspaceModel = Depends(get_authorized_workspace),
+    user: UserModel = Depends(require_roles(UserRole.TRADER, UserRole.ADMIN)),
+) -> dict[str, Any]:
+    """Compare Trend Following, Mean Reversion & Breakout on identical data & costs."""
+    rt = _get_runtime(request, workspace)
+    bars = generate_synthetic_eurusd_m15(num_bars=body.num_bars, seed=body.seed)
+    arena = StrategyCompetitionArena(
+        initial_capital_usd=body.initial_capital_usd,
+        cost_model=BacktestCostModel(
+            spread_pips=body.spread_pips,
+            commission_per_lot_round_turn_usd=body.commission_per_lot_usd,
+            slippage_pips=body.slippage_pips,
+        ),
+        risk_limits=rt.risk_engine.limits,
+    )
+    competitors = [
+        EURUSDTrendFollowingStrategy(),
+        MeanReversionStrategy(),
+        BreakoutStrategy(),
+    ]
+    report = arena.compete(competitors, bars, symbol=body.symbol, split_ratio=body.split_ratio)
+    return report.model_dump(mode="json")
+
+
+@router.post("/simulation/run")
+def run_simulation_lab(
+    body: SimulationLabRequest,
+    request: Request,
+    workspace: WorkspaceModel = Depends(get_authorized_workspace),
+    user: UserModel = Depends(require_roles(UserRole.TRADER, UserRole.ADMIN)),
+) -> dict[str, Any]:
+    """Run causal Market Simulation Laboratory (sizing/cost/volatility stress + replay timeline)."""
+    rt = _get_runtime(request, workspace)
+    try:
+        strategy = rt.strategy_registry.get(body.strategy_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    bars = generate_synthetic_eurusd_m15(num_bars=body.num_bars, seed=body.seed)
+    lab = MarketSimulationLab()
+    report = lab.run_experiment(
+        strategy,
+        bars,
+        symbol=body.symbol,
+        initial_capital_usd=body.initial_capital_usd,
+        base_risk_pct=body.base_risk_pct,
+    )
+    return report.model_dump(mode="json")

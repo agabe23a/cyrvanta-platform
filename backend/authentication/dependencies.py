@@ -1,4 +1,4 @@
-"""FastAPI authentication, RBAC, and multi-tenant workspace authorization dependencies."""
+"""FastAPI authentication, session validation, 7-role RBAC & multi-tenant workspace authorization."""
 
 from __future__ import annotations
 
@@ -12,9 +12,15 @@ from sqlalchemy.orm import Session
 
 from backend.authentication.security import decode_jwt_token
 from backend.config import Settings
-from backend.database.models import SecurityAuditLogModel, UserModel, WorkspaceModel
-from shared.constants.markets import UserRole
+from backend.database.models import (
+    SecurityAuditLogModel,
+    UserModel,
+    UserSessionModel,
+    WorkspaceModel,
+)
+from shared.constants.markets import ADMIN_ROLES, TRADING_ROLES, UserRole
 from shared.utilities.exceptions import AuthenticationError
+from shared.utilities.time_utils import ensure_utc, utc_now
 
 bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -56,11 +62,11 @@ def record_security_audit(
     db.commit()
 
 
-def get_current_user(
+def get_current_auth_context(
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
     settings: Settings = Depends(get_app_settings),
     db: Session = Depends(get_db_session),
-) -> UserModel:
+) -> tuple[UserModel, str | None]:
     if credentials is None or not credentials.credentials:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -72,16 +78,37 @@ def get_current_user(
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=exc.message) from exc
 
     user = db.get(UserModel, payload["sub"])
-    if user is None or not user.is_active:
+    if user is None or not user.is_active or user.account_status != "active":
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="User account is inactive or no longer exists.",
+            detail="User account is inactive, suspended, or deleted.",
         )
-    return user
+
+    session_id = payload.get("jti")
+    if session_id:
+        sess = db.get(UserSessionModel, session_id)
+        if sess is None or sess.revoked or ensure_utc(sess.expires_at) <= utc_now():
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Session has been revoked or expired. Please sign in again.",
+            )
+
+    return user, session_id
+
+
+def get_current_user(
+    ctx: tuple[UserModel, str | None] = Depends(get_current_auth_context),
+) -> UserModel:
+    return ctx[0]
 
 
 def require_roles(*allowed_roles: UserRole) -> Callable[[UserModel], UserModel]:
     allowed_values = {r.value for r in allowed_roles}
+    # Expand legacy TRADER / ADMIN annotations cleanly to include new 7-tier equivalents
+    if UserRole.TRADER.value in allowed_values:
+        allowed_values.update(TRADING_ROLES)
+    if UserRole.ADMIN.value in allowed_values:
+        allowed_values.update(ADMIN_ROLES)
 
     def _checker(user: UserModel = Depends(get_current_user)) -> UserModel:
         if user.role not in allowed_values:
@@ -103,7 +130,7 @@ def get_authorized_workspace(
     workspace = db.get(WorkspaceModel, workspace_id)
     if workspace is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workspace not found.")
-    if workspace.owner_id != user.id and user.role != UserRole.ADMIN.value:
+    if workspace.owner_id != user.id and user.role not in ADMIN_ROLES:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Access denied: workspace belongs to another tenant.",

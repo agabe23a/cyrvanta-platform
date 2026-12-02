@@ -1,4 +1,4 @@
-"""SQLAlchemy 2.0 ORM models for CYRVANTA multi-tenant SaaS persistence."""
+"""SQLAlchemy 2.0 ORM models for CYRVANTA multi-tenant SaaS, IAM, policies, and trading persistence."""
 
 from __future__ import annotations
 
@@ -23,13 +23,79 @@ class UserModel(Base):
     email: Mapped[str] = mapped_column(String(255), unique=True, index=True, nullable=False)
     full_name: Mapped[str] = mapped_column(String(120), nullable=False)
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
-    role: Mapped[str] = mapped_column(String(32), default="trader", nullable=False)
+    role: Mapped[str] = mapped_column(String(32), default="demo_trader", nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    email_verified: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    account_status: Mapped[str] = mapped_column(String(32), default="active", nullable=False)
+    country_code: Mapped[str] = mapped_column(String(8), default="US", nullable=False)
+    declared_age: Mapped[int] = mapped_column(Integer, default=21, nullable=False)
+    kyc_status: Mapped[str] = mapped_column(String(32), default="not_required_demo", nullable=False)
+    mfa_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    mfa_secret_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
+    failed_login_attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
 
     workspaces: Mapped[list[WorkspaceModel]] = relationship(
         back_populates="owner", cascade="all, delete-orphan"
     )
+    sessions: Mapped[list[UserSessionModel]] = relationship(
+        back_populates="user", cascade="all, delete-orphan"
+    )
+    consents: Mapped[list[UserConsentModel]] = relationship(
+        back_populates="user", cascade="all, delete-orphan"
+    )
+
+
+class UserSessionModel(Base):
+    """Server-tracked JWT sessions supporting logout, expiry, and device revocation."""
+
+    __tablename__ = "user_sessions"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    device_label: Mapped[str] = mapped_column(String(160), default="Web Client", nullable=False)
+    ip_address: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    revoked: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+    user: Mapped[UserModel] = relationship(back_populates="sessions")
+
+
+class AuthActionTokenModel(Base):
+    """Hashed single-use timed tokens for email verification and password reset."""
+
+    __tablename__ = "auth_action_tokens"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    purpose: Mapped[str] = mapped_column(String(32), index=True, nullable=False)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True, nullable=False)
+    used: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+
+class UserConsentModel(Base):
+    """Immutable legal agreement consent version tracking."""
+
+    __tablename__ = "user_consents"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    policy_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    policy_version: Mapped[str] = mapped_column(String(32), nullable=False)
+    ip_address: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    accepted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+    user: Mapped[UserModel] = relationship(back_populates="consents")
 
 
 class WorkspaceModel(Base):
@@ -42,7 +108,9 @@ class WorkspaceModel(Base):
     )
     autonomy_mode: Mapped[str] = mapped_column(String(32), default="assisted", nullable=False)
     trading_environment: Mapped[str] = mapped_column(String(16), default="demo", nullable=False)
-    subscription_tier: Mapped[str] = mapped_column(String(32), default="starter", nullable=False)
+    subscription_tier: Mapped[str] = mapped_column(String(32), default="explorer", nullable=False)
+    subscription_status: Mapped[str] = mapped_column(String(32), default="trialing", nullable=False)
+    trial_ends_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
 
     owner: Mapped[UserModel] = relationship(back_populates="workspaces")
@@ -52,6 +120,20 @@ class WorkspaceModel(Base):
     risk_config: Mapped[RiskConfigModel | None] = relationship(
         back_populates="workspace", uselist=False, cascade="all, delete-orphan"
     )
+
+
+class SubscriptionHistoryModel(Base):
+    __tablename__ = "subscription_history"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    workspace_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("workspaces.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    tier_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False)
+    action: Mapped[str] = mapped_column(String(32), nullable=False)
+    details_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
 
 
 class BrokerConnectionModel(Base):
