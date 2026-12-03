@@ -1,8 +1,9 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import { Download, FileJson } from "lucide-react";
+import { Download, FileJson, ShieldCheck, Fingerprint } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
+import { CyrvantaLoader } from "@/components/motion/CyrvantaLoader";
 import { cyrvantaApi } from "@/services/apiClient";
 import { useAuth } from "@/hooks/useAuth";
 
@@ -10,17 +11,26 @@ export default function AnalyticsPage() {
   const { token, activeWorkspace } = useAuth();
   const [summary, setSummary] = useState<any>(null);
   const [journal, setJournal] = useState<any>(null);
+  const [passport, setPassport] = useState<any>(null);
+  const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
   const [expanded, setExpanded] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     if (!token || !activeWorkspace) return;
-    const [sum, jrn] = await Promise.all([
-      cyrvantaApi.analyticsSummary(token, activeWorkspace.id),
-      cyrvantaApi.analyticsJournal(token, activeWorkspace.id, search),
-    ]);
-    setSummary(sum.summary);
-    setJournal(jrn);
+    setLoading(true);
+    try {
+      const [sum, jrn, pp] = await Promise.all([
+        cyrvantaApi.analyticsSummary(token, activeWorkspace.id),
+        cyrvantaApi.analyticsJournal(token, activeWorkspace.id, search),
+        cyrvantaApi.strategyPassport(token, activeWorkspace.id),
+      ]);
+      setSummary(sum.summary);
+      setJournal(jrn);
+      setPassport(pp.passport);
+    } finally {
+      setLoading(false);
+    }
   }, [token, activeWorkspace, search]);
 
   useEffect(() => {
@@ -35,6 +45,37 @@ export default function AnalyticsPage() {
       title="Analytics & Trading Intelligence Journal"
       subtitle="Transparent gross vs net performance, cost drag attribution & replayable trade timelines"
     >
+      {loading && !summary ? (
+        <div className="cy-card"><CyrvantaLoader label="Computing gross vs net analytics, cost attribution & SHA-256 Strategy Passport..." /></div>
+      ) : (
+        <>
+      {/* Innovative Feature #1: Cryptographically Verified Strategy Passport */}
+      {passport && (
+        <div className="cy-card" style={{ marginBottom: 16, borderColor: "rgba(34,197,94,0.4)" }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, marginBottom: 10 }}>
+            <div>
+              <h3 style={{ margin: 0, fontSize: 15.5, display: "flex", alignItems: "center", gap: 7 }}>
+                <Fingerprint size={16} color="#00D5EB" /> Cryptographically Verified Strategy Passport ({passport.passport_id})
+              </h3>
+              <div style={{ fontSize: 12, color: "var(--cy-text-secondary)", marginTop: 3 }}>
+                {passport.tamper_check_message} · Public Verification API: <code>/api/v1/passport/verify/{passport.passport_id}</code>
+              </div>
+            </div>
+            <span className={`cy-badge ${passport.chain_verified ? "cy-badge-green" : "cy-badge-red"}`}>
+              <ShieldCheck size={12} /> {passport.chain_verified ? "SHA-256 CHAIN VERIFIED" : "TAMPER ALERT"}
+            </span>
+          </div>
+          <div className="cy-card-elevated cy-tabular" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 10, fontSize: 12 }}>
+            <div><span style={{ color: "var(--cy-text-secondary)" }}>Chain Links:</span> <strong>{passport.chain_length}</strong></div>
+            <div><span style={{ color: "var(--cy-text-secondary)" }}>Environment:</span> <strong>{passport.trading_environment.toUpperCase()}</strong></div>
+            <div><span style={{ color: "var(--cy-text-secondary)" }}>Sharpe:</span> <strong>{passport.sharpe_ratio}</strong></div>
+            <div style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+              <span style={{ color: "var(--cy-text-secondary)" }}>Root Hash:</span> <code>{passport.chain_root_hash.slice(0, 24)}…</code>
+            </div>
+          </div>
+        </div>
+      )}
+
       <div className="cy-grid-4 cy-tabular" style={{ marginBottom: 16 }}>
         <div className="cy-card">
           <div style={{ fontSize: 11.5, color: "var(--cy-text-secondary)" }}>NET P/L (AFTER COSTS)</div>
@@ -164,6 +205,8 @@ export default function AnalyticsPage() {
           </div>
         )}
       </div>
+        </>
+      )}
     </AppShell>
   );
 }

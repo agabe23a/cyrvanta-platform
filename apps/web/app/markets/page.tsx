@@ -2,39 +2,52 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { CalendarDays, Newspaper } from "lucide-react";
+import { CalendarDays, Newspaper, Landmark } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
+import { CyrvantaLoader } from "@/components/motion/CyrvantaLoader";
 import { cyrvantaApi } from "@/services/apiClient";
 import { useAuth } from "@/hooks/useAuth";
+import { useUrlParam } from "@/hooks/useUrlParam";
 
 export default function MarketsPage() {
   const { token, activeWorkspace } = useAuth();
-  const [tz, setTz] = useState("UTC");
-  const [group, setGroup] = useState("majors");
+  const [tz, setTz] = useUrlParam<string>("tz", "UTC");
+  const [group, setGroup] = useUrlParam<string>("group", "majors");
+  const [catFilter, setCatFilter] = useState<string>("all");
+  const [pairSearch, setPairSearch] = useState<string>("");
+  const [loading, setLoading] = useState<boolean>(true);
   const [sessions, setSessions] = useState<any>(null);
   const [strength, setStrength] = useState<any>(null);
   const [heatmap, setHeatmap] = useState<any>(null);
   const [corr, setCorr] = useState<any>(null);
   const [liq, setLiq] = useState<any>(null);
   const [inst, setInst] = useState<any>(null);
+  const [fred, setFred] = useState<any>(null);
 
   const load = useCallback(async () => {
     if (!token || !activeWorkspace) return;
-    const ws = activeWorkspace.id;
-    const [s, str, hm, co, lq, ins] = await Promise.all([
-      cyrvantaApi.sessions(token, ws, tz),
-      cyrvantaApi.currencyStrength(token, ws, 24),
-      cyrvantaApi.heatmap(token, ws, group),
-      cyrvantaApi.correlations(token, ws, group),
-      cyrvantaApi.liquidity(token, ws, group),
-      cyrvantaApi.instruments(token, ws),
-    ]);
-    setSessions(s);
-    setStrength(str);
-    setHeatmap(hm);
-    setCorr(co);
-    setLiq(lq);
-    setInst(ins);
+    setLoading(true);
+    try {
+      const ws = activeWorkspace.id;
+      const [s, str, hm, co, lq, ins, fr] = await Promise.all([
+        cyrvantaApi.sessions(token, ws, tz),
+        cyrvantaApi.currencyStrength(token, ws, 24),
+        cyrvantaApi.heatmap(token, ws, group),
+        cyrvantaApi.correlations(token, ws, group),
+        cyrvantaApi.liquidity(token, ws, group),
+        cyrvantaApi.instruments(token, ws),
+        cyrvantaApi.fredMacro(token, ws).catch(() => null),
+      ]);
+      setSessions(s);
+      setStrength(str);
+      setHeatmap(hm);
+      setCorr(co);
+      setLiq(lq);
+      setInst(ins);
+      setFred(fr);
+    } finally {
+      setLoading(false);
+    }
   }, [token, activeWorkspace, tz, group]);
 
   useEffect(() => {
@@ -58,6 +71,41 @@ export default function MarketsPage() {
           <Newspaper size={14} /> News Intelligence
         </Link>
       </div>
+
+      {loading && !sessions ? (
+        <div className="cy-card"><CyrvantaLoader label="Computing global FX sessions, currency strength, heatmap, correlations & FRED macro..." /></div>
+      ) : (
+        <>
+      {/* Federal Reserve Economic Data (FRED) Official US Macro Strip */}
+      {fred && (
+        <div className="cy-card" style={{ marginBottom: 16 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8, marginBottom: 10 }}>
+            <h3 style={{ margin: 0, fontSize: 15, display: "flex", alignItems: "center", gap: 7 }}>
+              <Landmark size={15} color="#00D5EB" /> Federal Reserve Economic Data (FRED) Macro Indicators
+            </h3>
+            <span className={`cy-badge ${fred.is_live ? "cy-badge-green" : "cy-badge-amber"}`}>
+              {fred.is_live ? "LIVE FRED API" : "KEY OPTIONAL (.env)"}
+            </span>
+          </div>
+          {fred.indicators?.length > 0 ? (
+            <div className="cy-grid-4 cy-tabular">
+              {fred.indicators.map((ind: any) => (
+                <div key={ind.series_id} className="cy-card-elevated">
+                  <div style={{ fontSize: 10.5, color: "var(--cy-text-secondary)" }}>{ind.series_id} · {ind.title}</div>
+                  <div style={{ fontSize: 20, fontWeight: 800, color: "#00D5EB", marginTop: 3 }}>
+                    {ind.value} {ind.unit}
+                  </div>
+                  <div style={{ fontSize: 11, color: "var(--cy-text-secondary)" }}>Prev: {ind.previous ?? "—"} · {ind.date}</div>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div style={{ fontSize: 12.5, color: "var(--cy-text-secondary)" }}>
+              {fred.notice || "Add free CYRVANTA_FRED_API_KEY in .env to stream live FEDFUNDS, CPI, UNRATE & 10Y Treasury yields."}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* A. Global Sessions */}
       <div className="cy-card" style={{ marginBottom: 16 }}>
@@ -212,15 +260,35 @@ export default function MarketsPage() {
         </div>
       </div>
 
-      {/* Complete 43-Pair Forex Instrument Registry */}
+      {/* Complete 43-Pair Forex Instrument Registry (Filtered natural page flow — ZERO nested scroll trap!) */}
       <div className="cy-card">
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8, marginBottom: 10 }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, marginBottom: 12 }}>
           <h3 style={{ margin: 0, fontSize: 15 }}>
-            Complete Forex Instrument Universe ({inst?.coverage?.canonical_forex_total ?? 43} Canonical Pairs ·{" "}
-            {inst?.coverage?.broker_available_forex ?? 0} Broker-Available)
+            Complete Forex Instrument Universe ({inst?.coverage?.canonical_forex_total ?? 43} Canonical ·{" "}
+            {inst?.coverage?.broker_available_forex ?? 0} Available)
           </h3>
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+            {["all", "major", "minor", "exotic"].map((cat) => (
+              <button
+                key={cat}
+                type="button"
+                className={`cy-btn ${catFilter === cat ? "cy-btn-primary" : "cy-btn-secondary"}`}
+                style={{ padding: "5px 10px", fontSize: 11.5, textTransform: "capitalize" }}
+                onClick={() => setCatFilter(cat)}
+              >
+                {cat}
+              </button>
+            ))}
+            <input
+              className="cy-input"
+              style={{ width: 150, padding: "5px 9px", fontSize: 12 }}
+              placeholder="Search pair..."
+              value={pairSearch}
+              onChange={(e) => setPairSearch(e.target.value)}
+            />
+          </div>
         </div>
-        <div className="cy-table-wrap" style={{ maxHeight: 360, overflowY: "auto" }}>
+        <div className="cy-table-wrap">
           <table className="cy-table cy-tabular">
             <thead>
               <tr>
@@ -233,7 +301,14 @@ export default function MarketsPage() {
               </tr>
             </thead>
             <tbody>
-              {(inst?.instruments ?? []).map((item: any) => (
+              {(inst?.instruments ?? [])
+                .filter(
+                  (item: any) =>
+                    (catFilter === "all" || item.forex_category === catFilter) &&
+                    (!pairSearch.trim() ||
+                      item.canonical_symbol.toLowerCase().includes(pairSearch.trim().toLowerCase())),
+                )
+                .map((item: any) => (
                 <tr key={item.canonical_symbol}>
                   <td style={{ fontWeight: 700 }}>{item.canonical_symbol}</td>
                   <td style={{ color: "var(--cy-text-secondary)" }}>{item.broker_symbol ?? "—"}</td>
@@ -264,6 +339,8 @@ export default function MarketsPage() {
           </table>
         </div>
       </div>
+        </>
+      )}
     </AppShell>
   );
 }

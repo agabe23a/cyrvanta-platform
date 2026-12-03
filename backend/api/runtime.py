@@ -1,21 +1,37 @@
-"""Per-workspace isolated trading runtime container (broker, risk, execution, radar, macro, AI analyst)."""
+"""Per-workspace isolated trading runtime container (broker, risk, radar, real data & AI)."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 
+from sqlalchemy.orm import Session
+
 from backend.config import Settings
 from backend.database.models import RiskConfigModel, WorkspaceModel
+from backend.database.runtime_store import (
+    hydrate_passport_ledger,
+    load_bot_config,
+    load_guardrail_rows,
+    load_price_alerts,
+    load_proposals,
+)
 from shared.constants.markets import ALL_CANONICAL_FOREX_PAIRS, AutonomyMode
 from trading.analytics.journal import TradingIntelligenceJournal
 from trading.analytics.metrics import AnalyticsEngine
+from trading.analytics.passport import VerifiedPassportLedger
+from trading.backtesting.monte_carlo import MonteCarloSurvivalSimulator
+from trading.backtesting.walk_forward import WalkForwardValidator
 from trading.brokers.base import BrokerAdapter
 from trading.brokers.mt5.bridge_client import MT5BridgeClient
 from trading.brokers.simulated_demo import SimulatedDemoBrokerAdapter
 from trading.economic_calendar.providers import (
     DemoReferenceCalendarProvider,
     EconomicCalendarProvider,
+    FailoverEconomicCalendarProvider,
+    FinanceCalendarAdapter,
+    FinnhubEconomicCalendarAdapter,
     FMPCalendarAdapter,
+    FREDMacroAdapter,
     TradingEconomicsAdapter,
 )
 from trading.economic_calendar.service import EconomicCalendarService
@@ -24,14 +40,30 @@ from trading.execution.bot_runner import AutomationBotOrchestrator
 from trading.execution.engine import ExecutionEngine
 from trading.execution.position_manager import LivePositionManager
 from trading.intelligence.ai_analyst import AIMarketAnalyst
+from trading.intelligence.devils_advocate import DevilsAdvocateEngine
 from trading.intelligence.radar import CyrvantaRadar
 from trading.intelligence.regime import MarketIntelligenceEngine
 from trading.market_data.alerts import PriceAlertEngine
+from trading.market_data.fx_rates import (
+    ExchangeRateAPIProvider,
+    FrankfurterProvider,
+    FXConverterRouter,
+)
+from trading.market_data.providers import (
+    AlphaVantageProvider,
+    BaseExternalMarketProvider,
+    FinnhubMarketProvider,
+    ITickMarketProvider,
+    MarketDataFailoverRouter,
+    TwelveDataProvider,
+)
 from trading.market_data.symbol_mapper import BrokerSymbolMapper
 from trading.news_intelligence.service import NewsIntelligenceService
 from trading.portfolio.manager import PortfolioManager
+from trading.risk_engine.custom_guardrails import CustomGuardrailEvaluator
 from trading.risk_engine.engine import RiskEngine
 from trading.risk_engine.limits import KillSwitchState, RiskLimits
+from trading.strategies.meta_allocator import RegimeAdaptiveMetaAllocator
 from trading.strategies.registry import StrategyCoordinator, StrategyRegistry
 
 
@@ -55,15 +87,42 @@ class WorkspaceRuntime:
     ai_analyst: AIMarketAnalyst
     analytics: AnalyticsEngine
     journal: TradingIntelligenceJournal
+    # V2.2 Multi-Provider Data & Innovative Quant Engines
+    market_data_router: MarketDataFailoverRouter
+    fx_converter: FXConverterRouter
+    fred_adapter: FREDMacroAdapter
+    passport_ledger: VerifiedPassportLedger
+    meta_allocator: RegimeAdaptiveMetaAllocator
+    devils_advocate: DevilsAdvocateEngine
+    guardrails: CustomGuardrailEvaluator
+    monte_carlo: MonteCarloSurvivalSimulator
+    walk_forward: WalkForwardValidator
     active_broker_connection_id: str | None = None
+    hydrated_from_db: bool = False
 
 
 class TradingRuntimeManager:
-    """Manages tenant-isolated trading runtimes keyed by workspace_id."""
+    """Manages tenant-isolated trading runtimes keyed by workspace_id with shared API quota routers."""
 
     def __init__(self, settings: Settings) -> None:
         self._settings = settings
         self._runtimes: dict[str, WorkspaceRuntime] = {}
+        # Share external market-data & FX-rate quota routers across workspaces to protect free quotas
+        self.shared_market_router = self._create_market_data_router()
+        self.shared_fx_converter = FXConverterRouter(
+            frankfurter=FrankfurterProvider(),
+            exchangerate_api=ExchangeRateAPIProvider(api_key=settings.exchange_rate_api_key),
+        )
+        self.shared_fred = FREDMacroAdapter(api_key=settings.fred_api_key)
+
+    def _create_market_data_router(self) -> MarketDataFailoverRouter:
+        providers: list[BaseExternalMarketProvider] = [
+            TwelveDataProvider(api_key=self._settings.twelve_data_api_key),
+            FinnhubMarketProvider(api_key=self._settings.finnhub_api_key),
+            ITickMarketProvider(api_key=self._settings.itick_api_key),
+            AlphaVantageProvider(api_key=self._settings.alpha_vantage_api_key),
+        ]
+        return MarketDataFailoverRouter(providers)
 
     def _create_broker(self) -> BrokerAdapter:
         if self._settings.broker_adapter == "mt5_bridge":
@@ -76,22 +135,60 @@ class TradingRuntimeManager:
         return SimulatedDemoBrokerAdapter()
 
     def _create_calendar_provider(self) -> EconomicCalendarProvider:
-        if (
-            self._settings.calendar_provider == "trading_economics"
-            and self._settings.trading_economics_api_key
-        ):
-            return TradingEconomicsAdapter(api_key=self._settings.trading_economics_api_key)
-        if self._settings.calendar_provider == "fmp" and self._settings.fmp_api_key:
-            return FMPCalendarAdapter(api_key=self._settings.fmp_api_key)
+        live: list[EconomicCalendarProvider] = []
+        if self._settings.trading_economics_api_key:
+            live.append(TradingEconomicsAdapter(api_key=self._settings.trading_economics_api_key))
+        if self._settings.fmp_api_key:
+            live.append(FMPCalendarAdapter(api_key=self._settings.fmp_api_key))
+        if self._settings.finance_calendar_api_key:
+            live.append(
+                FinanceCalendarAdapter(
+                    api_key=self._settings.finance_calendar_api_key,
+                    base_url=self._settings.finance_calendar_base_url,
+                )
+            )
+        if self._settings.finnhub_api_key:
+            live.append(FinnhubEconomicCalendarAdapter(api_key=self._settings.finnhub_api_key))
+
+        if live and self._settings.calendar_provider != "demo_reference":
+            return FailoverEconomicCalendarProvider(live, DemoReferenceCalendarProvider())
         return DemoReferenceCalendarProvider()
+
+    def hydrate_runtime(self, db: Session, runtime: WorkspaceRuntime) -> None:
+        """Reload persisted bot config, proposals, price alerts, guardrails & hash chain after restart."""
+        if runtime.hydrated_from_db:
+            return
+        ws_id = runtime.workspace_id
+        saved_cfg = load_bot_config(db, ws_id)
+        if saved_cfg is not None:
+            runtime.bot_orchestrator.config = saved_cfg
+            runtime.position_manager.config = saved_cfg.position_management
+        for prop in load_proposals(db, ws_id):
+            runtime.bot_orchestrator._proposals[prop.proposal_id] = prop
+        for alert in load_price_alerts(db, ws_id):
+            runtime.alert_engine._alerts[alert.alert_id] = alert
+        runtime.guardrails.load_rules(load_guardrail_rows(db, ws_id))
+        hydrate_passport_ledger(db, ws_id, runtime.passport_ledger)
+        runtime.hydrated_from_db = True
+
+    def find_passport(self, passport_id: str):
+        for rt in self._runtimes.values():
+            found = rt.passport_ledger.get_passport(passport_id)
+            if found is not None:
+                return found
+        return None
 
     def get_or_create(
         self,
         workspace: WorkspaceModel,
         risk_config: RiskConfigModel | None = None,
+        db: Session | None = None,
     ) -> WorkspaceRuntime:
         if workspace.id in self._runtimes:
-            return self._runtimes[workspace.id]
+            rt = self._runtimes[workspace.id]
+            if db is not None and not rt.hydrated_from_db:
+                self.hydrate_runtime(db, rt)
+            return rt
 
         limits = (
             RiskLimits(
@@ -159,7 +256,7 @@ class TradingRuntimeManager:
             pre_event_blackout_minutes=limits.economic_pre_event_minutes,
             post_event_blackout_minutes=limits.economic_post_event_minutes,
         )
-        news_service = NewsIntelligenceService()
+        news_service = NewsIntelligenceService(finnhub_api_key=self._settings.finnhub_api_key)
         ai_analyst = AIMarketAnalyst()
         analytics = AnalyticsEngine()
         journal = TradingIntelligenceJournal()
@@ -192,6 +289,17 @@ class TradingRuntimeManager:
             ai_analyst=ai_analyst,
             analytics=analytics,
             journal=journal,
+            market_data_router=self.shared_market_router,
+            fx_converter=self.shared_fx_converter,
+            fred_adapter=self.shared_fred,
+            passport_ledger=VerifiedPassportLedger(),
+            meta_allocator=RegimeAdaptiveMetaAllocator(),
+            devils_advocate=DevilsAdvocateEngine(),
+            guardrails=CustomGuardrailEvaluator(),
+            monte_carlo=MonteCarloSurvivalSimulator(),
+            walk_forward=WalkForwardValidator(risk_limits=limits),
         )
+        if db is not None:
+            self.hydrate_runtime(db, runtime)
         self._runtimes[workspace.id] = runtime
         return runtime

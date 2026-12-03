@@ -2,6 +2,36 @@
 
 All notable changes to the CYRVANTA platform are documented in this file.
 
+## [0.2.2] — 2026-12-03 — Multi-Provider Real Data Failover, 4 Innovative Quant Engines, WebSockets, 24/7 Worker & UX Audit
+
+### Added — Multi-Provider Real Market Data, Keyless FX Converters, News & Macro Failover
+- Built `MarketDataFailoverRouter` (`trading/market_data/providers.py`) with `ProviderQuotaGuard` (rolling minute/day token limits, TTL cache, HTTP 429 cooldown circuit breaker) routing across **Twelve Data → Finnhub → iTick → Alpha Vantage → Broker Fallback**.
+- Built `FXConverterRouter` (`trading/market_data/fx_rates.py`) chaining **Frankfurter (Keyless ECB) → ExchangeRate-API (Keyless Open / Keyed v6) → Transparent Offline Fallback**.
+- Expanded Economic Calendar & Macro (`trading/economic_calendar/providers.py`) with `FinanceCalendarAdapter`, `FinnhubEconomicCalendarAdapter`, `FREDMacroAdapter` (`FEDFUNDS`, `CPIAUCSL`, `UNRATE`, `DGS10`, `DEXUSEU`), and `FailoverEconomicCalendarProvider`.
+- Upgraded `NewsIntelligenceService` (`trading/news_intelligence/service.py`) with live **Finnhub Market News** fetching + graceful demo fallback.
+
+### Added — 4 Must-Have Innovative Features
+- **Cryptographically Verified Strategy Passport** (`trading/analytics/passport.py`, `GET /passport`, public `GET /passport/verify/{id}`): Append-only SHA-256 hash-chained audit ledger with tamper detection & public verification.
+- **Regime-Adaptive Meta-Allocator** (`trading/strategies/meta_allocator.py`, `GET /strategies/meta-allocation`): Real-time 100%-normalized capital weights across all 6 core strategies based on live market regime and volatility.
+- **Prop-Firm & Personal Drawdown Survival Monte Carlo Simulator** (`trading/backtesting/monte_carlo.py`, `POST /strategies/monte-carlo`): 100–2,500 bootstrap permutations against daily loss, trailing/static max drawdown, profit target & slippage stress with P5/P50/P95 equity fan.
+- **Pre-Trade "Devil's Advocate" Copilot & Plain-English Custom Guardrails** (`trading/intelligence/devils_advocate.py`, `trading/risk_engine/custom_guardrails.py`): Factual counter-argument scrutiny on `/trade` + DB-persisted English rules compiled into deterministic pre-trade server blocks on `/risk`.
+
+### Added — Competitive Reality & Infrastructure Persistence Upgrades
+- **Real OHLCV CSV Importer & Multi-Fold Walk-Forward Validator** (`trading/backtesting/walk_forward.py`, `POST /backtests/walk-forward`) with overnight swap drag and Walk-Forward Efficiency (WFE).
+- **Authenticated Real-Time WebSocket Streaming** (`backend/api/routes/ws.py`, `/api/v1/ws/{ws_id}`, `useWorkspaceStream.ts`) + topbar `WS LIVE` indicator.
+- **24/7 Headless Background Execution & Tick Daemon** (`backend/workers/background_engine.py`) wired into FastAPI `lifespan`, managing open-position Break-Even/Trailing Stops, alerts, and armed bot cycles.
+- **Multi-Broker Demo Adapters Beyond MT5** (`trading/brokers/multi_broker.py`, `trading/brokers/certification.py`, `scripts/broker_certification.py`): Linux-native `OandaV20DemoAdapter`, `CTraderOpenApiAdapter`, and `InteractiveBrokersClientPortalAdapter`.
+- **Database Persistence, Refresh Token Rotation, Alert Dispatchers & Observability**: Added 6 persistent SQLAlchemy tables (`bot_states`, `trade_proposals`, `price_alerts`, `custom_guardrails`, `notification_channels`, `audit_hash_chain`), `POST /api/v1/auth/refresh`, encrypted **Telegram / Discord / SMTP** dispatchers (`backend/notifications/dispatchers.py`), HMAC-SHA256 `StripeWebhookBillingAdapter` (`POST /api/v1/billing/webhook/stripe`), and Prometheus `GET /metrics`.
+
+### Improved — Full Frontend UX, Layout & Loading Audit
+- Fixed CSS sticky sidebar scrolling by migrating `html, body` from `overflow-x: hidden` to `overflow-x: clip` and added desktop collapsible icon-rail mode (`244px` ↔ `70px`).
+- Eliminated nested vertical scroll traps on `/markets` (replaced with Major/Minor/Exotic filters + search) and `/trade`.
+- Wired URL state synchronization (`useUrlParam.ts`) across `/settings`, `/dashboard`, `/trade`, `/markets`, `/calendar`, `/simulation`, and `/legal`.
+- Added descriptive `<CyrvantaLoader label="..." />` states to every async workspace page and added automated Node frontend verification suite (`tests/frontend/verify_web_ui.mjs`).
+- Added comprehensive audit report in `docs/audit/v22-full-platform-audit.md`.
+
+---
+
 ## [0.2.1] — 2026-12-02 — V2.1 Institutional Refinement, 6 Core Strategies, Automation Engine & Unified Settings Hub
 
 ### Added — 20 Permanent Engineering Standards & Full Non-Placeholder Legal Policies

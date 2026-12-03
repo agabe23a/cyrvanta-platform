@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 from abc import ABC, abstractmethod
 from dataclasses import asdict, dataclass
 from typing import Any
@@ -139,4 +141,48 @@ class DemoNoOpBillingAdapter(BillingProviderAdapter):
             "action": action,
             "charged_usd": 0.0,
             "note": "No paid billing provider connected; entitlement change recorded in demo mode.",
+        }
+
+
+class StripeWebhookBillingAdapter(BillingProviderAdapter):
+    """Production-ready HMAC-SHA256 webhook verifier & billing adapter (stays inert until key configured)."""
+
+    provider_name = "stripe_webhook"
+
+    def __init__(self, webhook_secret: str = "") -> None:
+        self._webhook_secret = webhook_secret.strip()
+
+    @staticmethod
+    def verify_signature(payload_bytes: bytes, signature_header: str, secret: str) -> bool:
+        """Verify Stripe-style `t=<ts>,v1=<hmac_sha256>` signature in constant time."""
+        if not secret or not signature_header:
+            return False
+        parts = dict(item.split("=", 1) for item in signature_header.split(",") if "=" in item)
+        timestamp = parts.get("t")
+        sig = parts.get("v1")
+        if not timestamp or not sig:
+            return False
+        signed_payload = f"{timestamp}.".encode() + payload_bytes
+        expected = hmac.new(secret.encode("utf-8"), signed_payload, hashlib.sha256).hexdigest()
+        return hmac.compare_digest(expected, sig)
+
+    def change_subscription(
+        self,
+        *,
+        workspace_id: str,
+        target_tier_id: str,
+        action: str,
+    ) -> dict[str, Any]:
+        return {
+            "provider": self.provider_name,
+            "configured": bool(self._webhook_secret),
+            "workspace_id": workspace_id,
+            "tier_id": target_tier_id,
+            "action": action,
+            "charged_usd": 0.0,
+            "note": (
+                "Stripe webhook signature verification armed; awaiting commercial checkout activation."
+                if self._webhook_secret
+                else "CYRVANTA_STRIPE_WEBHOOK_SECRET not set; running in Demo No-Op mode."
+            ),
         }

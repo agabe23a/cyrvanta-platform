@@ -1,0 +1,123 @@
+/**
+ * Automated Frontend Architecture, UX Layout, Security & Loading-State Verification Suite.
+ * Runs cleanly with Node 22 native test runner (`node --test tests/frontend/verify_web_ui.mjs`).
+ */
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+
+const WEB_ROOT = path.resolve("apps/web");
+
+function readWeb(relPath) {
+  return fs.readFileSync(path.join(WEB_ROOT, relPath), "utf8");
+}
+
+function walkFiles(dir) {
+  const out = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name === "node_modules" || entry.name === ".next") continue;
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) out.push(...walkFiles(full));
+    else if (/\.(ts|tsx|css)$/.test(entry.name)) out.push(full);
+  }
+  return out;
+}
+
+test("UX #1: Sticky sidebar works cleanly with page scroll (overflow-x: clip, never hidden)", () => {
+  const css = readWeb("styles/globals.css");
+  assert.match(css, /overflow-x:\s*clip;/, "html/body must use overflow-x: clip so position: sticky works");
+  assert.match(css, /\.cy-sidebar\s*\{[\s\S]*position:\s*sticky;/, "Sidebar must be sticky");
+  assert.match(css, /\.cy-sidebar-collapsed/, "Desktop collapsible rail mode must exist");
+});
+
+test("UX #2: Mobile collapse behavior, bottom nav, and Escape/route drawer close", () => {
+  const css = readWeb("styles/globals.css");
+  const shell = readWeb("components/layout/AppShell.tsx");
+  assert.match(css, /@media\s*\(max-width:\s*767px\)[\s\S]*\.cy-sidebar\s*\{\s*display:\s*none;/);
+  assert.match(css, /\.cy-mobile-nav/);
+  assert.match(shell, /setDrawerOpen\(false\)/);
+  assert.match(shell, /aria-current=\{active \? "page" : undefined\}/);
+});
+
+test("UX #3: URL state synchronization wired across tabbed & filtered workspaces", () => {
+  for (const p of [
+    "app/settings/page.tsx",
+    "app/dashboard/page.tsx",
+    "app/trade/page.tsx",
+    "app/markets/page.tsx",
+    "app/calendar/page.tsx",
+    "app/simulation/page.tsx",
+  ]) {
+    const src = readWeb(p);
+    assert.match(src, /useUrlParam/, `${p} must sync active view/filter state to URL`);
+  }
+  const policyReader = readWeb("components/common/PolicyReader.tsx");
+  assert.match(policyReader, /history\.replaceState/, "PolicyReader must sync ?doc= URL param");
+});
+
+test("UX #4: Zero nested scroll traps on primary content pages", () => {
+  const checkedPages = [
+    "app/markets/page.tsx",
+    "app/trade/page.tsx",
+    "app/dashboard/page.tsx",
+    "app/radar/page.tsx",
+    "app/strategies/page.tsx",
+    "app/simulation/page.tsx",
+    "app/risk/page.tsx",
+    "app/analytics/page.tsx",
+  ];
+  for (const p of checkedPages) {
+    const src = readWeb(p);
+    assert.doesNotMatch(
+      src,
+      /maxHeight:\s*\d+,\s*overflowY:\s*"auto"/,
+      `${p} contains a nested vertical scroll trap`,
+    );
+  }
+});
+
+test("UX #5: Visual hierarchy, active states & keyboard focus-visible accessibility rings", () => {
+  const css = readWeb("styles/globals.css");
+  assert.match(css, /:focus-visible\s*\{[\s\S]*outline:\s*2px solid #00d5eb/);
+  assert.match(css, /\.cy-nav-link-active::before/, "Active nav indicator rail must exist");
+});
+
+test("UX #6: Every async workspace page displays descriptive CyrvantaLoader spinning state", () => {
+  const asyncPages = [
+    "app/dashboard/page.tsx",
+    "app/radar/page.tsx",
+    "app/trade/page.tsx",
+    "app/portfolio/page.tsx",
+    "app/markets/page.tsx",
+    "app/calendar/page.tsx",
+    "app/news/page.tsx",
+    "app/strategies/page.tsx",
+    "app/simulation/page.tsx",
+    "app/risk/page.tsx",
+    "app/analytics/page.tsx",
+    "app/observatory/page.tsx",
+    "app/settings/page.tsx",
+  ];
+  for (const p of asyncPages) {
+    const src = readWeb(p);
+    assert.match(src, /<CyrvantaLoader/, `${p} must render descriptive <CyrvantaLoader />`);
+  }
+});
+
+test("Security Rule #1: Zero external API secrets leaked into frontend bundle files", () => {
+  const forbidden = [
+    "TWELVE_DATA_API_KEY=",
+    "FINNHUB_API_KEY=",
+    "ITICK_API_KEY=",
+    "ALPHA_VANTAGE_API_KEY=",
+    "FRED_API_KEY=",
+    "STRIPE_WEBHOOK_SECRET=",
+  ];
+  for (const file of walkFiles(WEB_ROOT)) {
+    const txt = fs.readFileSync(file, "utf8");
+    for (const bad of forbidden) {
+      assert.equal(txt.includes(bad), false, `Potential secret assignment '${bad}' found in ${file}`);
+    }
+  }
+});

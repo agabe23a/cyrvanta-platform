@@ -1,9 +1,10 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import { ShieldCheck } from "lucide-react";
+import { ShieldCheck, Trash2, Sparkles } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
 import { EmergencyStopPanel } from "@/components/risk/EmergencyStopPanel";
+import { CyrvantaLoader } from "@/components/motion/CyrvantaLoader";
 import { cyrvantaApi } from "@/services/apiClient";
 import { useAuth } from "@/hooks/useAuth";
 
@@ -11,6 +12,9 @@ export default function RiskCentrePage() {
   const { token, activeWorkspace } = useAuth();
   const [risk, setRisk] = useState<any>(null);
   const [audits, setAudits] = useState<any[]>([]);
+  const [guardrails, setGuardrails] = useState<any[]>([]);
+  const [ruleText, setRuleText] = useState("Never trade JPY pairs on Friday after 14:00 UTC");
+  const [loading, setLoading] = useState(true);
   const [maxTradePct, setMaxTradePct] = useState(1.0);
   const [maxDailyPct, setMaxDailyPct] = useState(3.0);
   const [maxDdPct, setMaxDdPct] = useState(10.0);
@@ -18,16 +22,23 @@ export default function RiskCentrePage() {
 
   const load = useCallback(async () => {
     if (!token || !activeWorkspace) return;
-    const [r, a] = await Promise.all([
-      cyrvantaApi.riskStatus(token, activeWorkspace.id),
-      cyrvantaApi.auditDecisions(token, activeWorkspace.id),
-    ]);
-    setRisk(r);
-    setAudits(a.records ?? []);
-    if (r.limits) {
-      setMaxTradePct(r.limits.max_per_trade_pct);
-      setMaxDailyPct(r.limits.max_daily_loss_pct);
-      setMaxDdPct(r.limits.max_drawdown_pct);
+    setLoading(true);
+    try {
+      const [r, a, g] = await Promise.all([
+        cyrvantaApi.riskStatus(token, activeWorkspace.id),
+        cyrvantaApi.auditDecisions(token, activeWorkspace.id),
+        cyrvantaApi.listGuardrails(token, activeWorkspace.id),
+      ]);
+      setRisk(r);
+      setAudits(a.records ?? []);
+      setGuardrails(g.rules ?? []);
+      if (r.limits) {
+        setMaxTradePct(r.limits.max_per_trade_pct);
+        setMaxDailyPct(r.limits.max_daily_loss_pct);
+        setMaxDdPct(r.limits.max_drawdown_pct);
+      }
+    } finally {
+      setLoading(false);
     }
   }, [token, activeWorkspace]);
 
@@ -64,6 +75,10 @@ export default function RiskCentrePage() {
     <AppShell title="Risk Centre" subtitle="Independent server-side 17-rule capital protection & Emergency Stop">
       {msg && <div className="cy-card-elevated" style={{ marginBottom: 14, borderColor: "#00D5EB", fontSize: 13 }}>{msg}</div>}
 
+      {loading && !risk ? (
+        <div className="cy-card"><CyrvantaLoader label="Evaluating 17 server-side risk rules, drawdown gauges & custom guardrails..." /></div>
+      ) : (
+        <>
       <div className="cy-grid-2" style={{ marginBottom: 16 }}>
         <div className="cy-card">
           <div style={{ display: "flex", alignItems: "center", gap: 14, marginBottom: 18 }}>
@@ -156,6 +171,90 @@ export default function RiskCentrePage() {
         </div>
       </div>
 
+      {/* Innovative Feature #4B: Natural-Language Custom Risk Guardrails Compiler */}
+      <div className="cy-card" style={{ marginBottom: 16, borderColor: "rgba(0,213,235,0.35)" }}>
+        <h3 style={{ margin: "0 0 6px", fontSize: 15, display: "flex", alignItems: "center", gap: 7 }}>
+          <Sparkles size={15} color="#00D5EB" /> Plain-English Custom Risk Guardrails (DB-Persisted & Server-Enforced)
+        </h3>
+        <p style={{ margin: "0 0 12px", fontSize: 12.5, color: "var(--cy-text-secondary)" }}>
+          Compile natural-language rules into deterministic server-side pre-trade blocks (can ONLY tighten safety, never weaken limits).
+        </p>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 10 }}>
+          {[
+            "Never trade JPY pairs on Friday after 14:00 UTC",
+            "Max spread 1.8 pips on EURUSD",
+            "Block trades when RSI above 75",
+            "Avoid TRY pairs",
+          ].map((ex) => (
+            <button
+              key={ex}
+              type="button"
+              className="cy-btn cy-btn-secondary"
+              style={{ padding: "4px 9px", fontSize: 11.5 }}
+              onClick={() => setRuleText(ex)}
+            >
+              {ex}
+            </button>
+          ))}
+        </div>
+        <div style={{ display: "flex", gap: 8, marginBottom: 12 }}>
+          <input
+            className="cy-input"
+            value={ruleText}
+            onChange={(e) => setRuleText(e.target.value)}
+            placeholder="e.g. Never trade JPY pairs on Friday after 14:00 UTC"
+          />
+          <button
+            type="button"
+            className="cy-btn cy-btn-primary"
+            style={{ whiteSpace: "nowrap" }}
+            onClick={async () => {
+              if (!token || !activeWorkspace || !ruleText.trim()) return;
+              try {
+                await cyrvantaApi.createGuardrail(token, activeWorkspace.id, ruleText);
+                setMsg(`Compiled and persisted custom guardrail: "${ruleText}"`);
+                setRuleText("");
+                await load();
+              } catch (e: any) {
+                setMsg(e?.message || "Could not compile rule.");
+              }
+            }}
+          >
+            Compile & Arm Rule
+          </button>
+        </div>
+        {guardrails.length === 0 ? (
+          <p style={{ margin: 0, fontSize: 12.5, color: "var(--cy-text-secondary)" }}>No custom guardrails armed yet.</p>
+        ) : (
+          <div style={{ display: "grid", gap: 7 }}>
+            {guardrails.map((g: any) => (
+              <div key={g.rule_id} className="cy-card-elevated" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, fontSize: 12.5 }}>
+                <div>
+                  <strong>{g.raw_text}</strong>
+                  <div style={{ fontSize: 11, color: "#00D5EB" }}>
+                    Compiled: <code>{g.rule_type}</code>
+                    {g.target_currency_or_symbol ? ` · Target: ${g.target_currency_or_symbol}` : ""}
+                    {g.threshold_value != null ? ` · Threshold: ${g.threshold_value}` : ""}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="cy-btn cy-btn-secondary"
+                  style={{ padding: "5px 8px", color: "#FCA5A5" }}
+                  onClick={async () => {
+                    if (!token || !activeWorkspace) return;
+                    await cyrvantaApi.deleteGuardrail(token, activeWorkspace.id, g.rule_id);
+                    await load();
+                  }}
+                >
+                  <Trash2 size={13} />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
       {/* 7-Point Trade Decision Audit Trail */}
       <div className="cy-card">
         <h3 style={{ margin: "0 0 10px", fontSize: 15 }}>Recent 7-Point Risk & Decision Audit Records ({audits.length})</h3>
@@ -179,6 +278,8 @@ export default function RiskCentrePage() {
           </div>
         )}
       </div>
+        </>
+      )}
     </AppShell>
   );
 }

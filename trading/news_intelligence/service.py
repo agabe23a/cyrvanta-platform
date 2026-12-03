@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+import time
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import Any
 
+import httpx
 from pydantic import BaseModel, Field
 
+from shared.utilities.logging import get_logger
 from shared.utilities.time_utils import utc_now
 from trading.economic_calendar.service import find_exposed_instruments
+
+logger = get_logger(__name__)
 
 
 class NewsVerificationStatus(StrEnum):
@@ -36,11 +41,88 @@ class NewsItem(BaseModel):
 
 
 class NewsIntelligenceService:
-    """Delivers source-verified macro news items with transparent provider provenance."""
+    """Delivers live Finnhub FX news (when configured) with graceful fallback & provenance tags."""
 
-    def __init__(self, *, provider_name: str = "demo_reference") -> None:
-        self.provider_name = provider_name
-        self.is_live_provider = provider_name != "demo_reference"
+    def __init__(
+        self,
+        *,
+        provider_name: str = "demo_reference",
+        finnhub_api_key: str = "",
+        finnhub_base_url: str = "https://finnhub.io/api/v1",
+        transport: httpx.BaseTransport | None = None,
+    ) -> None:
+        self._finnhub_key = finnhub_api_key.strip()
+        self._finnhub_base_url = finnhub_base_url.rstrip("/")
+        self._client = httpx.Client(timeout=8.0, transport=transport)
+        self._cache_exp: float = 0.0
+        self._cached_live: list[NewsItem] = []
+        self._last_error: str | None = None
+        self.provider_name = "finnhub_news" if self._finnhub_key else provider_name
+        self.is_live_provider = bool(self._finnhub_key)
+
+    def _infer_currencies(self, text: str) -> list[str]:
+        up = text.upper()
+        found = [c for c in ("USD", "EUR", "GBP", "JPY", "CHF", "CAD", "AUD", "NZD") if c in up]
+        if "FED" in up or "FOMC" in up or "DOLLAR" in up:
+            if "USD" not in found:
+                found.append("USD")
+        if "ECB" in up or "EUROZONE" in up:
+            if "EUR" not in found:
+                found.append("EUR")
+        if "BOJ" in up or "YEN" in up:
+            if "JPY" not in found:
+                found.append("JPY")
+        if "BOE" in up or "POUND" in up or "STERLING" in up:
+            if "GBP" not in found:
+                found.append("GBP")
+        return found or ["USD", "EUR"]
+
+    def _fetch_finnhub_news(self) -> list[NewsItem]:
+        now_m = time.monotonic()
+        if self._cached_live and now_m < self._cache_exp:
+            return self._cached_live
+        resp = self._client.get(
+            f"{self._finnhub_base_url}/news",
+            params={"category": "forex", "token": self._finnhub_key},
+        )
+        resp.raise_for_status()
+        rows = resp.json() or []
+        items: list[NewsItem] = []
+        official_sources = {"reuters", "bloomberg", "federal reserve", "ecb", "imf", "wsj"}
+        for row in rows[:20]:
+            headline = str(row.get("headline", "")).strip()
+            if not headline:
+                continue
+            summary = str(row.get("summary", "")).strip() or headline
+            source = str(row.get("source", "Finnhub Wire"))
+            ccys = self._infer_currencies(f"{headline} {summary}")
+            ver = (
+                NewsVerificationStatus.EDITORIAL_REPORT
+                if any(s in source.lower() for s in official_sources)
+                else NewsVerificationStatus.UNVERIFIED_HEADLINE
+            )
+            pub_ts = int(row.get("datetime") or time.time())
+            items.append(
+                NewsItem(
+                    news_id=f"fh-news-{row.get('id', pub_ts)}",
+                    headline=headline,
+                    summary=summary[:420],
+                    source=source,
+                    verification_status=ver,
+                    published_utc=datetime.fromtimestamp(pub_ts, tz=UTC),
+                    currencies=ccys,
+                    exposed_instruments=find_exposed_instruments(ccys[0])[:6],
+                    impact_level="high"
+                    if any(k in headline.lower() for k in ("cpi", "fed", "ecb", "rate", "nfp"))
+                    else "medium",
+                    is_demo_reference=False,
+                )
+            )
+        if items:
+            self._cached_live = items
+            self._cache_exp = now_m + 180.0
+            self._last_error = None
+        return items
 
     def list_news(
         self,
@@ -48,69 +130,86 @@ class NewsIntelligenceService:
         currency: str | None = None,
         verification_status: NewsVerificationStatus | None = None,
     ) -> dict[str, Any]:
-        now = utc_now()
-        items = [
-            NewsItem(
-                news_id="news-demo-1",
-                headline="Federal Reserve minutes highlight data-dependent policy trajectory",
-                summary=(
-                    "Officials emphasized monitoring core inflation persistence and labor "
-                    "market cooling before additional rate adjustments."
+        active_provider = "demo_reference"
+        is_live = False
+        failover_note: str | None = None
+        items: list[NewsItem] = []
+
+        if self._finnhub_key:
+            try:
+                items = self._fetch_finnhub_news()
+                if items:
+                    active_provider = "finnhub_news"
+                    is_live = True
+            except Exception as exc:
+                self._last_error = str(exc)
+                failover_note = f"Finnhub news fallback engaged: {exc}"
+                logger.warning(failover_note)
+
+        if not items:
+            now = utc_now()
+            items = [
+                NewsItem(
+                    news_id="news-demo-1",
+                    headline="Federal Reserve minutes highlight data-dependent policy trajectory",
+                    summary=(
+                        "Officials emphasized monitoring core inflation persistence and labor "
+                        "market cooling before additional rate adjustments."
+                    ),
+                    source="Federal Reserve Press Release (Demo Ref)",
+                    verification_status=NewsVerificationStatus.VERIFIED_OFFICIAL,
+                    published_utc=now - timedelta(hours=1, minutes=20),
+                    currencies=["USD"],
+                    exposed_instruments=find_exposed_instruments("USD")[:8],
+                    impact_level="high",
+                    is_demo_reference=True,
                 ),
-                source="Federal Reserve Press Release (Demo Ref)",
-                verification_status=NewsVerificationStatus.VERIFIED_OFFICIAL,
-                published_utc=now - timedelta(hours=1, minutes=20),
-                currencies=["USD"],
-                exposed_instruments=find_exposed_instruments("USD")[:8],
-                impact_level="high",
-                is_demo_reference=True,
-            ),
-            NewsItem(
-                news_id="news-demo-2",
-                headline="ECB policymakers weigh services inflation against Eurozone growth",
-                summary=(
-                    "Governing Council commentary noted balanced risks across Eurozone "
-                    "industrial output and wage disinflation."
+                NewsItem(
+                    news_id="news-demo-2",
+                    headline="ECB policymakers weigh services inflation against Eurozone growth",
+                    summary=(
+                        "Governing Council commentary noted balanced risks across Eurozone "
+                        "industrial output and wage disinflation."
+                    ),
+                    source="European Central Bank Bulletin (Demo Ref)",
+                    verification_status=NewsVerificationStatus.VERIFIED_OFFICIAL,
+                    published_utc=now - timedelta(hours=3, minutes=5),
+                    currencies=["EUR"],
+                    exposed_instruments=find_exposed_instruments("EUR")[:8],
+                    impact_level="high",
+                    is_demo_reference=True,
                 ),
-                source="European Central Bank Bulletin (Demo Ref)",
-                verification_status=NewsVerificationStatus.VERIFIED_OFFICIAL,
-                published_utc=now - timedelta(hours=3, minutes=5),
-                currencies=["EUR"],
-                exposed_instruments=find_exposed_instruments("EUR")[:8],
-                impact_level="high",
-                is_demo_reference=True,
-            ),
-            NewsItem(
-                news_id="news-demo-3",
-                headline="Bank of Japan yen volatility commentary monitored across Tokyo session",
-                summary=(
-                    "Market desks observed heightened intraday sensitivity in JPY crosses "
-                    "ahead of Tokyo CPI figures."
+                NewsItem(
+                    news_id="news-demo-3",
+                    headline="Bank of Japan yen volatility commentary monitored across Tokyo session",
+                    summary=(
+                        "Market desks observed heightened intraday sensitivity in JPY crosses "
+                        "ahead of Tokyo CPI figures."
+                    ),
+                    source="Macro Desk Wire (Demo Ref)",
+                    verification_status=NewsVerificationStatus.EDITORIAL_REPORT,
+                    published_utc=now - timedelta(hours=4, minutes=45),
+                    currencies=["JPY"],
+                    exposed_instruments=find_exposed_instruments("JPY")[:8],
+                    impact_level="medium",
+                    is_demo_reference=True,
                 ),
-                source="Macro Desk Wire (Demo Ref)",
-                verification_status=NewsVerificationStatus.EDITORIAL_REPORT,
-                published_utc=now - timedelta(hours=4, minutes=45),
-                currencies=["JPY"],
-                exposed_instruments=find_exposed_instruments("JPY")[:8],
-                impact_level="medium",
-                is_demo_reference=True,
-            ),
-            NewsItem(
-                news_id="news-demo-4",
-                headline="Unconfirmed market rumor regarding sovereign FX reserve rebalancing",
-                summary=(
-                    "Circulating wire chatter without official central bank confirmation. "
-                    "Flagged as unverified and excluded from deterministic rules."
+                NewsItem(
+                    news_id="news-demo-4",
+                    headline="Unconfirmed market rumor regarding sovereign FX reserve rebalancing",
+                    summary=(
+                        "Circulating wire chatter without official central bank confirmation. "
+                        "Flagged as unverified and excluded from deterministic rules."
+                    ),
+                    source="Unverified Wire Feed (Demo Ref)",
+                    verification_status=NewsVerificationStatus.UNVERIFIED_HEADLINE,
+                    published_utc=now - timedelta(minutes=35),
+                    currencies=["EUR", "USD"],
+                    exposed_instruments=["EURUSD", "EURGBP", "USDCHF"],
+                    impact_level="low",
+                    is_demo_reference=True,
                 ),
-                source="Unverified Wire Feed (Demo Ref)",
-                verification_status=NewsVerificationStatus.UNVERIFIED_HEADLINE,
-                published_utc=now - timedelta(minutes=35),
-                currencies=["EUR", "USD"],
-                exposed_instruments=["EURUSD", "EURGBP", "USDCHF"],
-                impact_level="low",
-                is_demo_reference=True,
-            ),
-        ]
+            ]
 
         if currency:
             ccy = currency.upper()
@@ -119,8 +218,9 @@ class NewsIntelligenceService:
             items = [i for i in items if i.verification_status == verification_status]
 
         return {
-            "provider": self.provider_name,
-            "is_live_provider": self.is_live_provider,
+            "provider": active_provider,
+            "is_live_provider": is_live,
+            "failover_note": failover_note,
             "count": len(items),
             "items": [i.model_dump(mode="json") for i in items],
         }

@@ -1,16 +1,18 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import { Bell, Calculator, Trash2, RefreshCw } from "lucide-react";
+import { Bell, Calculator, Trash2, RefreshCw, ShieldAlert, ArrowLeftRight } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
 import { TradingViewChart } from "@/components/charts/TradingViewChart";
+import { CyrvantaLoader } from "@/components/motion/CyrvantaLoader";
 import { cyrvantaApi } from "@/services/apiClient";
 import { useAuth } from "@/hooks/useAuth";
+import { useUrlParam } from "@/hooks/useUrlParam";
 
 export default function TradePage() {
   const { token, activeWorkspace } = useAuth();
+  const [symbol, setSymbol] = useUrlParam<string>("symbol", "EURUSD");
   const [instruments, setInstruments] = useState<any[]>([]);
-  const [symbol, setSymbol] = useState("EURUSD");
   const [orderType, setOrderType] = useState<"market" | "limit" | "stop">("market");
   const [side, setSide] = useState<"buy" | "sell">("buy");
   const [slPips, setSlPips] = useState(25);
@@ -18,12 +20,18 @@ export default function TradePage() {
   const [trailingStop, setTrailingStop] = useState(true);
   const [bars, setBars] = useState<any[]>([]);
   const [tick, setTick] = useState<any>(null);
+  const [quoteSource, setQuoteSource] = useState<string>("simulated_demo");
+  const [loadingMarket, setLoadingMarket] = useState(true);
   const [preview, setPreview] = useState<any>(null);
   const [result, setResult] = useState<any>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  // Price Alerts & Position Calculator
+  // Devil's Advocate Pre-Trade Challenge
+  const [daReport, setDaReport] = useState<any>(null);
+  const [daBusy, setDaBusy] = useState(false);
+
+  // Price Alerts, Position Calculator & Live FX Converter (Frankfurter / ExchangeRate-API)
   const [alerts, setAlerts] = useState<any[]>([]);
   const [alertCond, setAlertCond] = useState<"price_above" | "price_below" | "spread_above">("price_above");
   const [alertThreshold, setAlertThreshold] = useState("");
@@ -32,25 +40,31 @@ export default function TradePage() {
   const [calcRiskPct, setCalcRiskPct] = useState(1.0);
   const [calcRes, setCalcRes] = useState<any>(null);
 
+  const [fxAmount, setFxAmount] = useState(100);
+  const [fxFrom, setFxFrom] = useState("USD");
+  const [fxTo, setFxTo] = useState("EUR");
+  const [fxRes, setFxRes] = useState<any>(null);
+  const [fxBusy, setFxBusy] = useState(false);
+
   const loadMarket = useCallback(async () => {
     if (!token || !activeWorkspace) return;
-    const [instRes, barRes, alertRes] = await Promise.all([
-      cyrvantaApi.instruments(token, activeWorkspace.id),
-      cyrvantaApi.bars(token, activeWorkspace.id, symbol, "M15", 80),
-      cyrvantaApi.listAlerts(token, activeWorkspace.id),
-    ]);
-    setInstruments((instRes.instruments ?? []).filter((i: any) => i.broker_available));
-    setBars(barRes.bars ?? []);
-    setTick(barRes.tick ?? null);
-    setAlerts(alertRes.alerts ?? []);
-  }, [token, activeWorkspace, symbol]);
-
-  useEffect(() => {
-    if (typeof window !== "undefined") {
-      const sp = new URLSearchParams(window.location.search).get("symbol");
-      if (sp) setSymbol(sp.toUpperCase());
+    setLoadingMarket(true);
+    try {
+      const [instRes, barRes, alertRes, liveQ] = await Promise.all([
+        cyrvantaApi.instruments(token, activeWorkspace.id),
+        cyrvantaApi.bars(token, activeWorkspace.id, symbol, "M15", 80),
+        cyrvantaApi.listAlerts(token, activeWorkspace.id),
+        cyrvantaApi.liveQuoteFailover(token, activeWorkspace.id, symbol).catch(() => null),
+      ]);
+      setInstruments((instRes.instruments ?? []).filter((i: any) => i.broker_available));
+      setBars(barRes.bars ?? []);
+      setTick(liveQ?.tick ?? barRes.tick ?? null);
+      setQuoteSource(liveQ?.provider ?? "simulated_demo");
+      setAlerts(alertRes.alerts ?? []);
+    } finally {
+      setLoadingMarket(false);
     }
-  }, []);
+  }, [token, activeWorkspace, symbol]);
 
   useEffect(() => {
     loadMarket().catch(() => {});
@@ -85,6 +99,23 @@ export default function TradePage() {
       .catch(() => {});
   }, [token, activeWorkspace, symbol, side, orderType, trailingStop, computeSlTpPrices]);
 
+  async function runDevilsAdvocate() {
+    const prices = computeSlTpPrices();
+    if (!token || !activeWorkspace || !prices) return;
+    setDaBusy(true);
+    try {
+      const res = await cyrvantaApi.devilsAdvocate(token, activeWorkspace.id, {
+        symbol,
+        side,
+        stop_loss: prices.stop_loss,
+        take_profit: prices.take_profit,
+      });
+      setDaReport(res);
+    } finally {
+      setDaBusy(false);
+    }
+  }
+
   async function handleExecute() {
     const prices = computeSlTpPrices();
     if (!token || !activeWorkspace || !prices) return;
@@ -109,18 +140,22 @@ export default function TradePage() {
 
   return (
     <AppShell
-      title="Trade Execution Panel (DEMO)"
-      subtitle="Risk-checked order ticket with TradingView analysis & adaptive $10+ position sizing"
+      title="Trade Execution, Devil's Advocate & FX Converter"
+      subtitle="Risk-gated order ticket, pre-trade counter-arguments, $10+ calculator & keyless Frankfurter/ExchangeRate FX converter"
     >
       <div className="cy-grid-dashboard">
         <div className="cy-card">
-          <TradingViewChart symbol={symbol} timeframe="M15" bars={bars} height={440} />
+          {loadingMarket && bars.length === 0 ? (
+            <CyrvantaLoader label={`Fetching live ${symbol} M15 candles & multi-provider failover quote...`} />
+          ) : (
+            <TradingViewChart symbol={symbol} timeframe="M15" bars={bars} height={440} />
+          )}
         </div>
 
-        <div className="cy-card" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-            <h3 style={{ margin: 0, fontSize: 16 }}>Risk-Gated Demo Ticket</h3>
-            <span className="cy-badge cy-badge-cyan">DEMO ONLY</span>
+        <div className="cy-card" style={{ display: "flex", flexDirection: "column", gap: 11 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
+            <h3 style={{ margin: 0, fontSize: 15.5 }}>Risk-Gated Demo Ticket</h3>
+            <span className="cy-badge cy-badge-cyan">Feed: {quoteSource}</span>
           </div>
 
           <div>
@@ -161,18 +196,10 @@ export default function TradePage() {
           </div>
 
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
-            <button
-              type="button"
-              className={`cy-btn ${side === "buy" ? "cy-btn-buy" : "cy-btn-secondary"}`}
-              onClick={() => setSide("buy")}
-            >
+            <button type="button" className={`cy-btn ${side === "buy" ? "cy-btn-buy" : "cy-btn-secondary"}`} onClick={() => setSide("buy")}>
               ↑ BUY
             </button>
-            <button
-              type="button"
-              className={`cy-btn ${side === "sell" ? "cy-btn-sell" : "cy-btn-secondary"}`}
-              onClick={() => setSide("sell")}
-            >
+            <button type="button" className={`cy-btn ${side === "sell" ? "cy-btn-sell" : "cy-btn-secondary"}`} onClick={() => setSide("sell")}>
               ↓ SELL
             </button>
           </div>
@@ -193,22 +220,45 @@ export default function TradePage() {
             <input type="checkbox" checked={trailingStop} onChange={(e) => setTrailingStop(e.target.checked)} />
           </label>
 
-          {/* Mandatory Risk Engine Pre-Trade Preview */}
           {preview && (
-            <div className="cy-card-elevated cy-tabular" style={{ fontSize: 12.5, display: "grid", gap: 5 }}>
+            <div className="cy-card-elevated cy-tabular" style={{ fontSize: 12.5, display: "grid", gap: 4 }}>
               <div style={{ fontWeight: 700, color: "#00D5EB" }}>Risk Engine Pre-Trade Sizing Preview</div>
               <div>
                 Auto Size: <strong>{preview.recommended_lots}</strong> lots ({preview.recommended_units} units ·{" "}
-                <em>{preview.effective_lot_mode}</em> mode)
+                <em>{preview.effective_lot_mode}</em>)
               </div>
               <div>
                 Est. Risk: <strong>${preview.estimated_risk_usd}</strong> ({preview.estimated_risk_pct}% of $
                 {preview.equity_usd}) · R:R <strong>{preview.risk_reward_ratio}:1</strong>
               </div>
-              {preview.guidance && <div style={{ color: "#FCD34D", fontSize: 11.5 }}>{preview.guidance}</div>}
-              {preview.active_blackout_events?.length > 0 && (
-                <div style={{ color: "#FCA5A5", fontSize: 11.5 }}>
-                  Blackout active: {preview.active_blackout_events.join(", ")}
+            </div>
+          )}
+
+          {/* Innovative Feature #4A: Devil's Advocate Pre-Trade Challenge */}
+          <button type="button" className="cy-btn cy-btn-secondary" disabled={daBusy} onClick={runDevilsAdvocate}>
+            <ShieldAlert size={14} color="#F59E0B" />{" "}
+            {daBusy ? "Challenging Trade Assumptions..." : "Run Devil's Advocate Pre-Trade Challenge"}
+          </button>
+
+          {daReport && (
+            <div className="cy-card-elevated" style={{ borderColor: "rgba(245,158,11,0.45)", fontSize: 12, display: "grid", gap: 6 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <strong style={{ color: "#FBBF24" }}>Devil&apos;s Advocate Counter-Arguments</strong>
+                <span className={`cy-badge ${daReport.report.risk_friction_level === "high" ? "cy-badge-red" : daReport.report.risk_friction_level === "moderate" ? "cy-badge-amber" : "cy-badge-green"}`}>
+                  Friction: {daReport.report.risk_friction_level}
+                </span>
+              </div>
+              {(daReport.report.counter_arguments ?? []).map((arg: any, i: number) => (
+                <div key={i} style={{ padding: "5px 0", borderTop: "1px solid rgba(30,58,95,0.45)" }}>
+                  <strong style={{ color: arg.severity === "high" ? "#FCA5A5" : "#E2E8F0" }}>
+                    [{arg.severity.toUpperCase()}] {arg.headline}
+                  </strong>
+                  <div style={{ color: "var(--cy-text-secondary)", marginTop: 2 }}>{arg.evidence}</div>
+                </div>
+              ))}
+              {(daReport.custom_guardrail_blocks?.length ?? 0) > 0 && (
+                <div style={{ color: "#FCA5A5", fontWeight: 700 }}>
+                  Guardrail Block: {daReport.custom_guardrail_blocks.join(" | ")}
                 </div>
               )}
             </div>
@@ -226,24 +276,20 @@ export default function TradePage() {
             disabled={busy}
             onClick={handleExecute}
           >
-            {busy ? "Validating via Risk Engine..." : `Submit Risk-Checked DEMO ${side.toUpperCase()} Order`}
+            {busy ? "Evaluating 17 Risk Rules & Guardrails..." : `Submit Risk-Checked DEMO ${side.toUpperCase()} Order`}
           </button>
 
           {result && (
-            <div
-              className="cy-card-elevated"
-              style={{
-                borderColor: result.risk_approval?.approved ? "#22C55E" : "#EF4444",
-                fontSize: 12,
-              }}
-            >
+            <div className="cy-card-elevated" style={{ borderColor: result.risk_approval?.approved ? "#22C55E" : "#EF4444", fontSize: 12 }}>
               <div style={{ fontWeight: 700, marginBottom: 4 }}>
-                {result.risk_approval?.approved ? "✓ Risk Approved & Executed (DEMO)" : "✕ Rejected by Risk Engine"}
+                {result.risk_approval?.approved ? "✓ Risk Approved, Executed & Hash-Chained (DEMO)" : "✕ Rejected by Risk Engine"}
               </div>
-              <div>Status: {result.execution?.status} · Lots: {result.execution?.filled_lots} · Audit ID: {result.audit_id?.slice(0, 8)}</div>
-              {result.risk_approval?.rejection_reasons?.length > 0 && (
-                <div style={{ color: "#FCA5A5", marginTop: 4 }}>
-                  {result.risk_approval.rejection_reasons.join(" | ")}
+              <div>
+                Status: {result.execution?.status} · Lots: {result.execution?.filled_lots} · Audit: {result.audit_id?.slice(0, 8)}
+              </div>
+              {result.passport_entry_hash && (
+                <div style={{ fontSize: 11, color: "#00D5EB", marginTop: 3 }}>
+                  SHA-256 Passport Link: <code>{result.passport_entry_hash.slice(0, 18)}…</code>
                 </div>
               )}
             </div>
@@ -251,128 +297,145 @@ export default function TradePage() {
         </div>
       </div>
 
-      {/* Bottom Tools: Interactive $10+ Pip/Position Calculator + Price & Spread Alerts */}
-      <div className="cy-grid-2" style={{ marginTop: 16 }}>
+      {/* Bottom Row: Adaptive $10+ Calculator + Keyless FX Converter + Price Alerts (NO Nested Scroll Traps!) */}
+      <div className="cy-grid-3" style={{ marginTop: 16 }}>
         <div className="cy-card">
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 10 }}>
-            <h3 style={{ margin: 0, fontSize: 15, display: "flex", alignItems: "center", gap: 7 }}>
-              <Calculator size={15} color="#00D5EB" /> Adaptive $10+ Pip & Position Calculator ({symbol})
+            <h3 style={{ margin: 0, fontSize: 14.5, display: "flex", alignItems: "center", gap: 6 }}>
+              <Calculator size={15} color="#00D5EB" /> $10+ Pip & Size Calc
             </h3>
             <button
               type="button"
               className="cy-btn cy-btn-primary"
-              style={{ padding: "5px 11px", fontSize: 12 }}
+              style={{ padding: "5px 10px", fontSize: 12 }}
               onClick={async () => {
                 if (!token || !activeWorkspace) return;
-                const res = await cyrvantaApi.workspaceCalculatePosition(token, activeWorkspace.id, {
-                  symbol,
-                  equity_usd: Math.max(10, calcEquity),
-                  risk_pct: calcRiskPct,
-                  stop_loss_pips: slPips,
-                  take_profit_pips: tpPips,
-                  account_lot_mode: "mini",
-                  adaptive_micro_sizing: true,
-                });
-                setCalcRes(res);
+                setCalcRes(
+                  await cyrvantaApi.workspaceCalculatePosition(token, activeWorkspace.id, {
+                    symbol,
+                    equity_usd: Math.max(10, calcEquity),
+                    risk_pct: calcRiskPct,
+                    stop_loss_pips: slPips,
+                    take_profit_pips: tpPips,
+                    account_lot_mode: "mini",
+                    adaptive_micro_sizing: true,
+                  }),
+                );
               }}
             >
               Calculate
             </button>
           </div>
-          <div className="cy-grid-2" style={{ gap: 10, marginBottom: 10 }}>
+          <div className="cy-grid-2" style={{ gap: 8, marginBottom: 10 }}>
             <div>
-              <label style={{ fontSize: 11, color: "var(--cy-text-secondary)" }}>Account Equity ($10+)</label>
-              <input
-                className="cy-input cy-tabular"
-                type="number"
-                min={10}
-                value={calcEquity}
-                onChange={(e) => setCalcEquity(Number(e.target.value))}
-              />
+              <label style={{ fontSize: 11, color: "var(--cy-text-secondary)" }}>Equity ($10+)</label>
+              <input className="cy-input cy-tabular" type="number" min={10} value={calcEquity} onChange={(e) => setCalcEquity(Number(e.target.value))} />
             </div>
             <div>
-              <label style={{ fontSize: 11, color: "var(--cy-text-secondary)" }}>Risk Per Trade (%)</label>
-              <input
-                className="cy-input cy-tabular"
-                type="number"
-                step="0.25"
-                min={0.25}
-                max={5}
-                value={calcRiskPct}
-                onChange={(e) => setCalcRiskPct(Number(e.target.value))}
-              />
+              <label style={{ fontSize: 11, color: "var(--cy-text-secondary)" }}>Risk %</label>
+              <input className="cy-input cy-tabular" type="number" step="0.25" min={0.25} max={5} value={calcRiskPct} onChange={(e) => setCalcRiskPct(Number(e.target.value))} />
             </div>
           </div>
           {calcRes ? (
-            <div className="cy-card-elevated cy-tabular" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, fontSize: 12.5 }}>
-              <div>Size: <strong style={{ color: "#00D5EB" }}>{calcRes.recommended_lots} lots</strong> ({calcRes.recommended_units} units)</div>
-              <div>Mode: <strong>{calcRes.effective_lot_mode}</strong></div>
-              <div>Pip Value: <strong>${calcRes.pip_value_usd}/pip</strong></div>
-              <div>Max Risk: <strong style={{ color: "#4ADE80" }}>${calcRes.estimated_risk_usd}</strong> ({calcRes.estimated_risk_pct}%)</div>
-              <div>Target Reward: <strong>${calcRes.estimated_reward_usd}</strong></div>
-              <div>Est. Margin: <strong>${calcRes.required_margin_usd}</strong></div>
+            <div className="cy-card-elevated cy-tabular" style={{ fontSize: 12, display: "grid", gap: 4 }}>
+              <div>Size: <strong style={{ color: "#00D5EB" }}>{calcRes.recommended_lots} lots</strong> ({calcRes.recommended_units} units · {calcRes.effective_lot_mode})</div>
+              <div>Pip Value: <strong>${calcRes.pip_value_usd}</strong> · Risk: <strong style={{ color: "#4ADE80" }}>${calcRes.estimated_risk_usd}</strong></div>
+              <div>Reward: <strong>${calcRes.estimated_reward_usd}</strong> · Margin: <strong>${calcRes.required_margin_usd}</strong></div>
             </div>
           ) : (
             <p style={{ margin: 0, fontSize: 12, color: "var(--cy-text-secondary)" }}>
-              Click Calculate to compute exact lot mode, pip value, margin & dollar risk using live {symbol} quotes and your ticket&apos;s SL/TP pips ({slPips}p / {tpPips}p).
+              Uses live {symbol} quotes + ticket SL/TP ({slPips}p / {tpPips}p).
             </p>
           )}
         </div>
 
+        {/* Keyless FX Currency Converter (Frankfurter -> ExchangeRate-API Failover) */}
         <div className="cy-card">
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 10 }}>
-            <h3 style={{ margin: 0, fontSize: 15, display: "flex", alignItems: "center", gap: 7 }}>
-              <Bell size={15} color="#F59E0B" /> Price & Spread Condition Alerts ({alerts.length})
+            <h3 style={{ margin: 0, fontSize: 14.5, display: "flex", alignItems: "center", gap: 6 }}>
+              <ArrowLeftRight size={15} color="#00D5EB" /> Live FX Converter
+            </h3>
+            <span className="cy-badge cy-badge-green">Frankfurter / ER-API</span>
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 0.8fr 0.8fr", gap: 6, marginBottom: 10 }}>
+            <input className="cy-input cy-tabular" type="number" min={1} value={fxAmount} onChange={(e) => setFxAmount(Number(e.target.value))} />
+            <select className="cy-select" value={fxFrom} onChange={(e) => setFxFrom(e.target.value)}>
+              {["USD", "EUR", "GBP", "JPY", "CHF", "CAD", "AUD", "KES", "ZAR"].map((c) => <option key={c} value={c}>{c}</option>)}
+            </select>
+            <select className="cy-select" value={fxTo} onChange={(e) => setFxTo(e.target.value)}>
+              {["EUR", "USD", "GBP", "JPY", "CHF", "CAD", "AUD", "KES", "ZAR"].map((c) => <option key={c} value={c}>{c}</option>)}
+            </select>
+          </div>
+          <button
+            type="button"
+            className="cy-btn cy-btn-secondary"
+            style={{ width: "100%", marginBottom: 10, padding: "7px 10px", fontSize: 12 }}
+            disabled={fxBusy}
+            onClick={async () => {
+              setFxBusy(true);
+              try {
+                setFxRes(await cyrvantaApi.fxConvert(Math.max(1, fxAmount), fxFrom, fxTo));
+              } finally {
+                setFxBusy(false);
+              }
+            }}
+          >
+            {fxBusy ? "Querying Frankfurter / ExchangeRate-API..." : `Convert ${fxAmount} ${fxFrom} → ${fxTo}`}
+          </button>
+          {fxRes && (
+            <div className="cy-card-elevated cy-tabular" style={{ fontSize: 12.5 }}>
+              <div style={{ fontSize: 16, fontWeight: 800, color: "#4ADE80" }}>
+                {fxRes.converted_amount.toLocaleString()} {fxRes.to_currency}
+              </div>
+              <div style={{ fontSize: 11, color: "var(--cy-text-secondary)", marginTop: 3 }}>
+                Rate: {fxRes.rate} · Source: <strong>{fxRes.provider}</strong> ({fxRes.is_live ? "Live" : "Offline Ref"})
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Price & Spread Condition Alerts (Natural flow — zero nested scroll trap) */}
+        <div className="cy-card">
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 10 }}>
+            <h3 style={{ margin: 0, fontSize: 14.5, display: "flex", alignItems: "center", gap: 6 }}>
+              <Bell size={15} color="#F59E0B" /> Price Alerts ({alerts.length})
             </h3>
             <button
               type="button"
               className="cy-btn cy-btn-secondary"
-              style={{ padding: "5px 10px", fontSize: 11.5 }}
+              style={{ padding: "5px 9px", fontSize: 11.5 }}
               onClick={async () => {
                 if (!token || !activeWorkspace) return;
                 await cyrvantaApi.evaluateAlerts(token, activeWorkspace.id);
                 await loadMarket();
               }}
             >
-              <RefreshCw size={12} /> Check Now
+              <RefreshCw size={12} /> Check
             </button>
           </div>
-          <div style={{ display: "grid", gridTemplateColumns: "1.1fr 0.9fr 1fr auto", gap: 6, marginBottom: 10 }}>
-            <select
-              className="cy-select"
-              style={{ padding: "7px 8px", fontSize: 12 }}
-              value={alertCond}
-              onChange={(e) => setAlertCond(e.target.value as any)}
-            >
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 0.9fr auto", gap: 6, marginBottom: 8 }}>
+            <select className="cy-select" style={{ padding: "6px 7px", fontSize: 12 }} value={alertCond} onChange={(e) => setAlertCond(e.target.value as any)}>
               <option value="price_above">Price ≥</option>
               <option value="price_below">Price ≤</option>
-              <option value="spread_above">Spread (p) ≥</option>
+              <option value="spread_above">Spread ≥</option>
             </select>
             <input
               className="cy-input cy-tabular"
-              style={{ padding: "7px 8px", fontSize: 12 }}
+              style={{ padding: "6px 7px", fontSize: 12 }}
               placeholder={tick ? String(tick.mid) : "1.0900"}
               value={alertThreshold}
               onChange={(e) => setAlertThreshold(e.target.value)}
             />
-            <input
-              className="cy-input"
-              style={{ padding: "7px 8px", fontSize: 12 }}
-              placeholder="Note"
-              value={alertNote}
-              onChange={(e) => setAlertNote(e.target.value)}
-            />
             <button
               type="button"
               className="cy-btn cy-btn-primary"
-              style={{ padding: "7px 10px", fontSize: 12 }}
+              style={{ padding: "6px 9px", fontSize: 12 }}
               onClick={async () => {
                 if (!token || !activeWorkspace) return;
-                const thresh = Number(alertThreshold) || (tick ? tick.mid : 1.09);
                 await cyrvantaApi.createAlert(token, activeWorkspace.id, {
                   symbol,
                   condition: alertCond,
-                  threshold: thresh,
+                  threshold: Number(alertThreshold) || (tick ? tick.mid : 1.09),
                   note: alertNote,
                 });
                 setAlertThreshold("");
@@ -383,28 +446,25 @@ export default function TradePage() {
               Add
             </button>
           </div>
-          <div style={{ display: "grid", gap: 6, maxHeight: 140, overflowY: "auto" }}>
-            {alerts.map((a) => (
-              <div key={a.alert_id} className="cy-card-elevated cy-tabular" style={{ padding: "7px 10px", display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 12 }}>
-                <span>
-                  <strong>{a.symbol}</strong> {a.condition.replace("_", " ")} <strong>{a.threshold}</strong>
-                  {a.note ? ` · ${a.note}` : ""}
-                </span>
-                <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+          <div style={{ display: "grid", gap: 6 }}>
+            {alerts.slice(0, 6).map((a) => (
+              <div key={a.alert_id} className="cy-card-elevated cy-tabular" style={{ padding: "6px 8px", display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 11.5 }}>
+                <span><strong>{a.symbol}</strong> {a.condition.replace("_", " ")} <strong>{a.threshold}</strong></span>
+                <div style={{ display: "flex", alignItems: "center", gap: 5 }}>
                   <span className={`cy-badge ${a.triggered ? "cy-badge-green" : "cy-badge-amber"}`}>
-                    {a.triggered ? "TRIGGERED" : "ARMED"}
+                    {a.triggered ? "HIT" : "ARMED"}
                   </span>
                   <button
                     type="button"
                     className="cy-btn cy-btn-secondary"
-                    style={{ padding: "3px 6px" }}
+                    style={{ padding: "3px 5px" }}
                     onClick={async () => {
                       if (!token || !activeWorkspace) return;
                       await cyrvantaApi.deleteAlert(token, activeWorkspace.id, a.alert_id);
                       await loadMarket();
                     }}
                   >
-                    <Trash2 size={12} />
+                    <Trash2 size={11} />
                   </button>
                 </div>
               </div>

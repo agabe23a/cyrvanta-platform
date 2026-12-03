@@ -25,6 +25,7 @@ from backend.authentication.dependencies import (
 from backend.authentication.mfa import build_otpauth_uri, generate_totp_secret, verify_totp
 from backend.authentication.security import (
     create_jwt_token,
+    decode_jwt_token,
     generate_action_token,
     hash_action_token,
     hash_password,
@@ -53,6 +54,7 @@ from shared.schemas.auth import (
     MFACodeRequest,
     PasswordResetConfirmRequest,
     PasswordResetRequest,
+    RefreshTokenRequest,
     RegisterRequest,
     SessionResponse,
     SubscriptionChangeRequest,
@@ -66,6 +68,11 @@ from shared.utilities.crypto import CredentialCipher
 from shared.utilities.logging import get_logger
 from shared.utilities.time_utils import ensure_utc, utc_now
 from trading.brokers.mt5.bridge_client import MT5BridgeClient
+from trading.brokers.multi_broker import (
+    CTraderOpenApiAdapter,
+    InteractiveBrokersClientPortalAdapter,
+    OandaV20DemoAdapter,
+)
 from trading.risk_engine.sizer import PositionSizer
 
 logger = get_logger(__name__)
@@ -486,6 +493,63 @@ def login(
         refresh_token=refresh,
         expires_in_seconds=settings.access_token_expire_minutes * 60,
         session_id=session.id,
+    )
+
+
+@router.post("/auth/refresh", response_model=TokenResponse)
+def refresh_access_token(
+    body: RefreshTokenRequest,
+    request: Request,
+    settings: Settings = Depends(get_app_settings),
+    db: Session = Depends(get_db_session),
+) -> TokenResponse:
+    """Rotate JWT access & refresh tokens while strictly verifying server-side session revocation."""
+    payload = decode_jwt_token(body.refresh_token, settings=settings, expected_type="refresh")
+    user_id = str(payload.get("sub", ""))
+    session_id = payload.get("sid")
+    user = db.get(UserModel, user_id)
+    if user is None or not user.is_active or user.account_status != "active":
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid refresh account.")
+
+    if session_id:
+        sess = db.get(UserSessionModel, str(session_id))
+        if sess is None or sess.revoked or ensure_utc(sess.expires_at) <= utc_now():
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED, detail="Session has been revoked or expired."
+            )
+        sess.expires_at = utc_now() + timedelta(days=settings.refresh_token_expire_days)
+        db.commit()
+
+    new_access = create_jwt_token(
+        subject=user.id,
+        role=user.role,
+        token_type="access",  # noqa: S106
+        settings=settings,
+        expires_delta=timedelta(minutes=settings.access_token_expire_minutes),
+        session_id=str(session_id) if session_id else None,
+    )
+    new_refresh = create_jwt_token(
+        subject=user.id,
+        role=user.role,
+        token_type="refresh",  # noqa: S106
+        settings=settings,
+        expires_delta=timedelta(days=settings.refresh_token_expire_days),
+        session_id=str(session_id) if session_id else None,
+    )
+    record_security_audit(
+        db,
+        action="user.token.refresh",
+        resource=f"user:{user.id}",
+        outcome="success",
+        user_id=user.id,
+        ip_address=request.client.host if request.client else None,
+        details={"session_id": session_id},
+    )
+    return TokenResponse(
+        access_token=new_access,
+        refresh_token=new_refresh,
+        expires_in_seconds=settings.access_token_expire_minutes * 60,
+        session_id=str(session_id) if session_id else None,
     )
 
 
@@ -919,6 +983,46 @@ def test_broker_connection(
                     "Bridge sidecar on your Windows host/VM and verify API key & network route."
                 )
             )
+    elif conn.broker_type == "oanda_demo":
+        cipher = CredentialCipher(settings.encryption_key)
+        creds = cipher.decrypt_dict(conn.encrypted_credentials)
+        acct_id = str(creds.get("mt5_login") or creds.get("account_id") or "").strip()
+        tok = str(creds.get("mt5_password") or creds.get("access_token") or "").strip()
+        if not acct_id or not tok:
+            message = "Provide OANDA Practice Account ID and API token to test connectivity."
+        else:
+            oanda = OandaV20DemoAdapter(account_id=acct_id, access_token=tok, demo_only_enforced=True)
+            reachable = oanda.health_check()
+            message = (
+                "OANDA v20 fxTrade Practice (DEMO) verified reachable."
+                if reachable
+                else "OANDA v20 Practice API unreachable or token rejected."
+            )
+    elif conn.broker_type == "ctrader_demo":
+        cipher = CredentialCipher(settings.encryption_key)
+        creds = cipher.decrypt_dict(conn.encrypted_credentials)
+        ct = CTraderOpenApiAdapter(
+            gateway_url=str(creds.get("bridge_url") or "https://demo.ctraderapi.com"),
+            access_token=str(creds.get("bridge_api_key") or creds.get("access_token") or ""),
+        )
+        reachable = ct.health_check()
+        message = (
+            "cTrader Open API Demo gateway reachable."
+            if reachable
+            else "cTrader Open API Demo gateway requires valid OAuth token & network access."
+        )
+    elif conn.broker_type == "ibkr_paper":
+        cipher = CredentialCipher(settings.encryption_key)
+        creds = cipher.decrypt_dict(conn.encrypted_credentials)
+        ib = InteractiveBrokersClientPortalAdapter(
+            gateway_url=str(creds.get("bridge_url") or "https://127.0.0.1:5000/v1/api")
+        )
+        reachable = ib.health_check()
+        message = (
+            "IBKR Client Portal Paper Gateway authenticated."
+            if reachable
+            else "IBKR Client Portal Paper Gateway is offline or unauthenticated on configured URL."
+        )
     else:
         message = f"Unsupported broker adapter '{conn.broker_type}'."
 

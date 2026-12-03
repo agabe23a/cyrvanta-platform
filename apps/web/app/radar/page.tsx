@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { AppShell } from "@/components/layout/AppShell";
 import { CyrvantaRadarWidget } from "@/components/radar/CyrvantaRadarWidget";
+import { CyrvantaLoader } from "@/components/motion/CyrvantaLoader";
 import { cyrvantaApi } from "@/services/apiClient";
 import { useAuth } from "@/hooks/useAuth";
 
@@ -12,7 +13,7 @@ export default function RadarPage() {
   const { token, activeWorkspace } = useAuth();
   const [scan, setScan] = useState<any>(null);
   const [config, setConfig] = useState<any>(null);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [notice, setNotice] = useState<string | null>(null);
 
   const runScan = useCallback(async () => {
@@ -41,6 +42,11 @@ export default function RadarPage() {
           {notice}
         </div>
       )}
+      {loading && !scan ? (
+        <div className="cy-card">
+          <CyrvantaLoader label="Scanning Forex universe across all 6 causal strategies & validating spread freshness..." />
+        </div>
+      ) : (
       <CyrvantaRadarWidget
         scanData={scan}
         config={config}
@@ -63,6 +69,7 @@ export default function RadarPage() {
         }}
         onSelectSymbol={(sym) => router.push(`/trade?symbol=${sym}`)}
       />
+      )}
     </AppShell>
   );
 }

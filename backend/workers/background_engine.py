@@ -1,0 +1,157 @@
+"""24/7 Headless Background Execution, Tick Maintenance & Alert Daemon."""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime
+from typing import Any
+
+from shared.utilities.logging import get_logger
+from shared.utilities.time_utils import utc_now
+
+logger = get_logger(__name__)
+
+
+class BackgroundTradingDaemon:
+    """Always-on asyncio worker managing open-position SL/TP ratchets, alerts & armed bot cycles.
+
+    Runs independently of open browser tabs inside FastAPI's lifespan, recording real heartbeat
+    telemetry into SystemObservatory and broadcasting live updates to connected WebSocket clients.
+    """
+
+    def __init__(self, app: Any, *, interval_seconds: int = 15) -> None:
+        self._app = app
+        self._interval = max(2, interval_seconds)
+        self._task: asyncio.Task[None] | None = None
+        self._running = False
+        self.cycles_executed: int = 0
+        self.last_tick_utc: datetime | None = None
+        self.last_error: str | None = None
+
+    @property
+    def is_running(self) -> bool:
+        return self._running and self._task is not None and not self._task.done()
+
+    def start(self) -> None:
+        if self.is_running:
+            return
+        self._running = True
+        self._task = asyncio.create_task(self._loop(), name="cyrvanta-bg-trading-daemon")
+        logger.info("Started 24/7 background trading daemon (interval=%ss)", self._interval)
+
+    async def stop(self) -> None:
+        self._running = False
+        if self._task is not None:
+            self._task.cancel()
+            try:
+                await self._task
+            except asyncio.CancelledError:
+                pass
+            self._task = None
+        logger.info("Stopped 24/7 background trading daemon")
+
+    async def run_once(self) -> dict[str, Any]:
+        """Execute one headless pass across all active workspaces."""
+        runtime_mgr = getattr(self._app.state, "runtime_manager", None)
+        obs = getattr(self._app.state, "observatory", None)
+        ws_hub = getattr(self._app.state, "ws_hub", None)
+        workspaces_checked = 0
+        alerts_triggered = 0
+        bot_cycles = 0
+        pos_adjustments = 0
+
+        if runtime_mgr is not None:
+            for ws_id, rt in list(runtime_mgr._runtimes.items()):
+                workspaces_checked += 1
+                try:
+                    # 1. Evaluate armed price & spread alerts
+                    alerts = rt.alert_engine.list_alerts(ws_id)
+                    syms = {a.symbol for a in alerts if a.active and not a.triggered}
+                    for sym in syms:
+                        try:
+                            tick = rt.broker.get_latest_tick(sym)
+                            fired = rt.alert_engine.evaluate_tick(tick)
+                            alerts_triggered += len(fired)
+                            if fired and ws_hub is not None:
+                                await ws_hub.broadcast(
+                                    ws_id,
+                                    {
+                                        "type": "alert_triggered",
+                                        "alerts": [f.model_dump(mode="json") for f in fired],
+                                        "timestamp": utc_now().isoformat(),
+                                    },
+                                )
+                        except Exception as exc:
+                            logger.debug("Daemon alert tick error on %s: %s", sym, exc)
+
+                    # 2. Run armed bot cycles OR stand-alone open-position BE/Trailing management
+                    if rt.bot_orchestrator.config.enabled:
+                        rep = rt.bot_orchestrator.run_cycle()
+                        bot_cycles += 1
+                        pos_adjustments += rep.position_adjustments
+                    else:
+                        if rt.broker.health_check():
+                            for pos in rt.broker.get_open_positions():
+                                try:
+                                    t = rt.broker.get_latest_tick(pos.symbol)
+                                    evts = rt.position_manager.evaluate_position(pos, t)
+                                    pos_adjustments += len(evts)
+                                except Exception as exc:
+                                    logger.debug("Daemon position adjust error on %s: %s", pos.symbol, exc)
+
+                    # 3. Broadcast live snapshot to any subscribed WebSocket dashboard clients
+                    if ws_hub is not None and ws_hub.has_clients(ws_id):
+                        acct = rt.broker.get_account_snapshot(workspace_id=ws_id)
+                        eur_tick = rt.broker.get_latest_tick("EURUSD")
+                        await ws_hub.broadcast(
+                            ws_id,
+                            {
+                                "type": "telemetry_tick",
+                                "workspace_id": ws_id,
+                                "timestamp": utc_now().isoformat(),
+                                "eurusd": eur_tick.model_dump(mode="json"),
+                                "equity_usd": acct.equity_usd,
+                                "open_positions": [
+                                    p.model_dump(mode="json") for p in rt.broker.get_open_positions()
+                                ],
+                                "pending_proposals_count": len(
+                                    rt.bot_orchestrator.list_proposals(only_pending=True)
+                                ),
+                            },
+                        )
+                except Exception as exc:
+                    self.last_error = str(exc)
+                    logger.warning("Background daemon workspace %s error: %s", ws_id, exc)
+
+        self.cycles_executed += 1
+        self.last_tick_utc = utc_now()
+        if obs is not None:
+            obs.record_job_run("background_trading_daemon", status="operational")
+        return {
+            "cycles_executed": self.cycles_executed,
+            "workspaces_checked": workspaces_checked,
+            "alerts_triggered": alerts_triggered,
+            "bot_cycles": bot_cycles,
+            "position_adjustments": pos_adjustments,
+            "last_tick_utc": self.last_tick_utc.isoformat(),
+        }
+
+    async def _loop(self) -> None:
+        while self._running:
+            try:
+                await self.run_once()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                self.last_error = str(exc)
+                logger.warning("Background trading daemon tick failed: %s", exc)
+            await asyncio.sleep(self._interval)
+
+    def status_snapshot(self) -> dict[str, Any]:
+        return {
+            "running": self.is_running,
+            "interval_seconds": self._interval,
+            "cycles_executed": self.cycles_executed,
+            "last_tick_utc": self.last_tick_utc.isoformat() if self.last_tick_utc else None,
+            "last_error": self.last_error,
+        }

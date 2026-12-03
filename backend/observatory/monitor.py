@@ -52,6 +52,25 @@ class SystemObservatory:
                 "interval_seconds": 60,
                 "last_run_utc": None,
             },
+            "background_trading_daemon": {
+                "status": "ready",
+                "interval_seconds": 15,
+                "last_run_utc": None,
+            },
+        }
+
+    def api_metrics(self) -> dict[str, float]:
+        lats = list(self._api_latencies_ms)
+        avg_ms = round(sum(lats) / len(lats), 2) if lats else 0.0
+        err_rate = (
+            round((self._error_requests / self._total_requests) * 100.0, 2)
+            if self._total_requests > 0
+            else 0.0
+        )
+        return {
+            "api_latency_avg_ms": avg_ms,
+            "server_error_rate_pct": err_rate,
+            "total_requests": float(self._total_requests),
         }
 
     def record_api_request(self, latency_ms: float, status_code: int) -> None:

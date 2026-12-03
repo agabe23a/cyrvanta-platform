@@ -24,11 +24,15 @@ import {
   Search,
   Menu,
   X,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Radio,
 } from "lucide-react";
 import { CyrvantaLogo } from "@/components/common/CyrvantaLogo";
 import { CyrvantaLoader } from "@/components/motion/CyrvantaLoader";
 import { StartupSequence } from "@/components/motion/StartupSequence";
 import { useAuth } from "@/hooks/useAuth";
+import { useWorkspaceStream } from "@/hooks/useWorkspaceStream";
 
 interface NavItem {
   href: string;
@@ -37,7 +41,7 @@ interface NavItem {
   matchPrefixes?: string[];
 }
 
-// Clean grouped primary navigation (fits desktop viewport without scrolling!)
+// Grouped non-scrolling desktop sidebar (3 logical groups, 10 items)
 const SIDEBAR_GROUPS: { group: string; items: NavItem[] }[] = [
   {
     group: "Trading",
@@ -69,11 +73,11 @@ const SIDEBAR_GROUPS: { group: string; items: NavItem[] }[] = [
   {
     group: "Control",
     items: [
-      { href: "/risk", label: "Risk Centre", icon: ShieldAlert },
-      { href: "/analytics", label: "Analytics & Audit", icon: BarChart3 },
+      { href: "/risk", label: "Risk & Guardrails", icon: ShieldAlert },
+      { href: "/analytics", label: "Analytics & Passport", icon: BarChart3 },
       {
         href: "/settings",
-        label: "Settings & Brokers",
+        label: "Settings & APIs",
         icon: Settings,
         matchPrefixes: ["/settings", "/account", "/observatory"],
       },
@@ -81,27 +85,25 @@ const SIDEBAR_GROUPS: { group: string; items: NavItem[] }[] = [
   },
 ];
 
-// Full Quick-Jump & Drawer directory (preserves direct links to every standalone page)
 const ALL_JUMP_ITEMS: NavItem[] = [
   { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
   { href: "/radar", label: "CYRVANTA Radar", icon: Radar },
-  { href: "/trade", label: "Trade & Position Calculator", icon: ArrowLeftRight },
+  { href: "/trade", label: "Trade, Devil's Advocate & FX Converter", icon: ArrowLeftRight },
   { href: "/portfolio", label: "Portfolio", icon: Briefcase },
-  { href: "/markets", label: "Global Markets & 43 FX Pairs", icon: Globe2 },
-  { href: "/calendar", label: "Economic Calendar", icon: CalendarDays },
-  { href: "/news", label: "News Intelligence", icon: Newspaper },
-  { href: "/strategies", label: "6 Strategies & Competition Arena", icon: Cpu },
-  { href: "/simulation", label: "Market Simulation Lab", icon: FlaskConical },
-  { href: "/analyst", label: "AI Market Analyst", icon: Sparkles },
-  { href: "/risk", label: "Risk Centre & Kill Switch", icon: ShieldAlert },
-  { href: "/analytics", label: "Analytics, Journal & Exports", icon: BarChart3 },
-  { href: "/settings", label: "Settings Hub (Broker / MT5 / Bot / IAM)", icon: Settings },
-  { href: "/observatory", label: "System Observatory", icon: Activity },
+  { href: "/markets", label: "Global Markets, 43 FX & FRED Macro", icon: Globe2 },
+  { href: "/calendar", label: "Economic Calendar & Blackouts", icon: CalendarDays },
+  { href: "/news", label: "News Intelligence (Finnhub / Verified)", icon: Newspaper },
+  { href: "/strategies", label: "6 Strategies, Meta-Allocator & Arena", icon: Cpu },
+  { href: "/simulation", label: "Monte Carlo Survival & Walk-Forward Lab", icon: FlaskConical },
+  { href: "/analyst", label: "AI Market Analyst (Read-Only)", icon: Sparkles },
+  { href: "/risk", label: "Risk Centre & Plain-English Guardrails", icon: ShieldAlert },
+  { href: "/analytics", label: "Analytics, Journal & Verified Passport", icon: BarChart3 },
+  { href: "/settings", label: "Settings Hub (Brokers, APIs, Bot, Alerts, IAM)", icon: Settings },
+  { href: "/observatory", label: "System Observatory & 24/7 Worker", icon: Activity },
   { href: "/account", label: "Account & IAM", icon: UserCog },
   { href: "/legal", label: "Legal & Compliance Policies", icon: Scale },
 ];
 
-// Exact 5 primary mobile destinations
 const MOBILE_PRIMARY = [
   { href: "/dashboard", label: "Home", icon: LayoutDashboard },
   { href: "/radar", label: "Radar", icon: Radar },
@@ -133,9 +135,11 @@ export function AppShell({
     logout,
     provisionQuickDemo,
   } = useAuth();
+  const stream = useWorkspaceStream(token, activeWorkspace?.id ?? null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [demoBusy, setDemoBusy] = useState(false);
   const [demoErr, setDemoErr] = useState<string | null>(null);
 
@@ -153,6 +157,11 @@ export function AppShell({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
+  // Close mobile drawer automatically on route change
+  useEffect(() => {
+    setDrawerOpen(false);
+  }, [pathname]);
+
   const filteredNav = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return ALL_JUMP_ITEMS;
@@ -166,8 +175,8 @@ export function AppShell({
   if (loading) {
     return (
       <div style={{ minHeight: "100vh", display: "grid", placeItems: "center", padding: 24 }}>
-        <div className="cy-card" style={{ minWidth: 300 }}>
-          <CyrvantaLoader label="Restoring authenticated demo workspace..." />
+        <div className="cy-card" style={{ minWidth: 320 }}>
+          <CyrvantaLoader label="Restoring authenticated DEMO workspace & verifying session..." />
         </div>
       </div>
     );
@@ -192,8 +201,8 @@ export function AppShell({
             Sign in to Access CYRVANTA Workspace
           </h1>
           <p style={{ color: "var(--cy-text-secondary)", fontSize: 13, marginBottom: 20, lineHeight: 1.5 }}>
-            All trading engines, CYRVANTA Radar, 6 core strategies, MT5 Demo settings, and Risk
-            Centre operate inside an isolated, authenticated <strong>DEMO</strong> workspace.
+            All 6 strategies, multi-provider real data failover, CYRVANTA Radar, Monte Carlo Lab,
+            and Risk Centre operate inside an isolated, authenticated <strong>DEMO</strong> workspace.
           </p>
           {demoErr && (
             <div
@@ -227,7 +236,7 @@ export function AppShell({
                 }
               }}
             >
-              {demoBusy ? "Provisioning Demo Workspace..." : "Launch Instant Interactive Demo Workspace"}
+              {demoBusy ? "Provisioning Isolated Demo Workspace..." : "Launch Instant Interactive Demo Workspace"}
             </button>
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
               <Link href="/auth/login" className="cy-btn cy-btn-secondary">
@@ -248,35 +257,75 @@ export function AppShell({
 
   return (
     <div className="cy-shell">
-      {/* Compact Grouped Desktop Sidebar (No Scroll Clutter) */}
-      <aside className="cy-sidebar" aria-label="Primary Sidebar Navigation" style={{ padding: "14px 11px" }}>
-        <Link href="/dashboard" style={{ padding: "2px 6px 12px", display: "block" }}>
-          <CyrvantaLogo size={28} showWordmark />
-        </Link>
-        <div style={{ padding: "0 4px 10px" }}>
-          <span
-            className="cy-badge cy-badge-cyan"
-            style={{ width: "100%", justifyContent: "center", fontSize: 10 }}
-          >
-            DEMO ENVIRONMENT ONLY
-          </span>
+      {/* Sticky Collapsible Desktop Sidebar (Pinned cleanly while page scrolls!) */}
+      <aside
+        className={`cy-sidebar ${sidebarCollapsed ? "cy-sidebar-collapsed" : ""}`}
+        aria-label="Primary Sidebar Navigation"
+      >
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: sidebarCollapsed ? "center" : "space-between",
+            padding: "2px 4px 10px",
+          }}
+        >
+          <Link href="/dashboard" aria-label="CYRVANTA Home">
+            <CyrvantaLogo size={28} showWordmark={!sidebarCollapsed} />
+          </Link>
+          {!sidebarCollapsed && (
+            <button
+              type="button"
+              className="cy-btn cy-btn-secondary"
+              style={{ padding: 5 }}
+              title="Collapse sidebar rail"
+              aria-label="Collapse sidebar rail"
+              onClick={() => setSidebarCollapsed(true)}
+            >
+              <PanelLeftClose size={14} />
+            </button>
+          )}
         </div>
+
+        {sidebarCollapsed ? (
+          <button
+            type="button"
+            className="cy-btn cy-btn-secondary"
+            style={{ padding: 6, marginBottom: 10, width: "100%" }}
+            title="Expand sidebar"
+            aria-label="Expand sidebar"
+            onClick={() => setSidebarCollapsed(false)}
+          >
+            <PanelLeftOpen size={14} />
+          </button>
+        ) : (
+          <div style={{ padding: "0 4px 10px" }}>
+            <span
+              className="cy-badge cy-badge-cyan"
+              style={{ width: "100%", justifyContent: "center", fontSize: 10 }}
+            >
+              DEMO ENVIRONMENT ONLY
+            </span>
+          </div>
+        )}
 
         <nav style={{ display: "flex", flexDirection: "column", gap: 10, flex: 1 }}>
           {SIDEBAR_GROUPS.map((section) => (
             <div key={section.group}>
-              <div
-                style={{
-                  fontSize: 10,
-                  fontWeight: 700,
-                  letterSpacing: "0.1em",
-                  textTransform: "uppercase",
-                  color: "#64748B",
-                  padding: "0 9px 4px",
-                }}
-              >
-                {section.group}
-              </div>
+              {!sidebarCollapsed && (
+                <div
+                  style={{
+                    fontSize: 10,
+                    fontWeight: 700,
+                    letterSpacing: "0.1em",
+                    textTransform: "uppercase",
+                    color: "#64748B",
+                    padding: "0 9px 4px",
+                  }}
+                >
+                  {section.group}
+                </div>
+              )}
               <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
                 {section.items.map((item) => {
                   const Icon = item.icon;
@@ -287,25 +336,17 @@ export function AppShell({
                     <Link
                       key={item.href}
                       href={item.href}
+                      aria-current={active ? "page" : undefined}
+                      title={sidebarCollapsed ? item.label : undefined}
+                      className={`cy-nav-link ${active ? "cy-nav-link-active" : ""}`}
                       style={{
-                        display: "flex",
-                        alignItems: "center",
-                        gap: 9,
-                        padding: "7px 10px",
-                        borderRadius: 9,
-                        fontSize: 13,
-                        fontWeight: active ? 700 : 500,
-                        background: active
-                          ? "linear-gradient(90deg, rgba(0,213,235,0.2) 0%, rgba(30,107,241,0.14) 100%)"
-                          : "transparent",
-                        border: active
-                          ? "1px solid rgba(0,213,235,0.38)"
-                          : "1px solid transparent",
+                        justifyContent: sidebarCollapsed ? "center" : "flex-start",
                         color: active ? "#F8FAFC" : "var(--cy-text-secondary)",
+                        border: active ? undefined : "1px solid transparent",
                       }}
                     >
                       <Icon size={15} color={active ? "#00D5EB" : "#94A3B8"} />
-                      <span>{item.label}</span>
+                      {!sidebarCollapsed && <span>{item.label}</span>}
                     </Link>
                   );
                 })}
@@ -324,24 +365,28 @@ export function AppShell({
             gap: 7,
           }}
         >
-          <div style={{ fontSize: 11.5, color: "var(--cy-text-secondary)", padding: "0 6px" }}>
-            <div style={{ color: "#F8FAFC", fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-              {user.full_name}
+          {!sidebarCollapsed && (
+            <div style={{ fontSize: 11.5, color: "var(--cy-text-secondary)", padding: "0 6px" }}>
+              <div style={{ color: "#F8FAFC", fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                {user.full_name}
+              </div>
+              <div style={{ fontSize: 10.5, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                {user.email}
+              </div>
             </div>
-            <div style={{ fontSize: 10.5, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-              {user.email}
-            </div>
-          </div>
+          )}
           <button
             type="button"
             className="cy-btn cy-btn-secondary"
-            style={{ width: "100%", padding: "7px 10px", fontSize: 12 }}
+            style={{ width: "100%", padding: "7px 8px", fontSize: 12 }}
+            title="Sign Out"
             onClick={async () => {
               await logout();
               router.push("/");
             }}
           >
-            <LogOut size={13} /> Sign Out
+            <LogOut size={13} />
+            {!sidebarCollapsed && <span>Sign Out</span>}
           </button>
         </div>
       </aside>
@@ -349,7 +394,7 @@ export function AppShell({
       {/* Main Column */}
       <div className="cy-main">
         <header className="cy-topbar">
-          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
             <button
               type="button"
               className="cy-btn cy-btn-secondary"
@@ -359,15 +404,48 @@ export function AppShell({
             >
               <Menu size={16} />
             </button>
-            <div>
-              <h1 style={{ margin: 0, fontSize: 17.5, fontFamily: "var(--cy-font-display)" }}>{title}</h1>
+            <div style={{ minWidth: 0 }}>
+              <h1
+                style={{
+                  margin: 0,
+                  fontSize: 17.5,
+                  fontFamily: "var(--cy-font-display)",
+                  whiteSpace: "nowrap",
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                }}
+              >
+                {title}
+              </h1>
               {subtitle && (
-                <div style={{ fontSize: 11.5, color: "var(--cy-text-secondary)" }}>{subtitle}</div>
+                <div
+                  style={{
+                    fontSize: 11.5,
+                    color: "var(--cy-text-secondary)",
+                    whiteSpace: "nowrap",
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
+                  }}
+                >
+                  {subtitle}
+                </div>
               )}
             </div>
           </div>
 
-          <div style={{ display: "flex", alignItems: "center", gap: 9 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
+            {/* Live WebSocket Stream Status Pill */}
+            <span
+              className={`cy-badge cy-desktop-only ${stream.connected ? "cy-badge-green" : "cy-badge-amber"}`}
+              title={
+                stream.connected
+                  ? `WebSocket Live Stream Active${stream.eurusdBid ? ` · EURUSD ${stream.eurusdBid}` : ""}`
+                  : "WebSocket reconnecting — REST fallback active"
+              }
+            >
+              <Radio size={11} />
+              {stream.connected ? "WS LIVE" : "REST"}
+            </span>
             <button
               type="button"
               className="cy-btn cy-btn-secondary"
@@ -375,13 +453,13 @@ export function AppShell({
               onClick={() => setSearchOpen(true)}
             >
               <Search size={13} />
-              <span>Quick Jump</span>
-              <span style={{ fontSize: 10, opacity: 0.65 }}>⌘K</span>
+              <span className="cy-desktop-only">Quick Jump</span>
+              <span className="cy-desktop-only" style={{ fontSize: 10, opacity: 0.65 }}>⌘K</span>
             </button>
             {workspaces.length > 0 && (
               <select
                 aria-label="Select workspace"
-                className="cy-select"
+                className="cy-select cy-desktop-only"
                 style={{ width: "auto", padding: "7px 10px", fontSize: 12 }}
                 value={activeWorkspace.id}
                 onChange={(e) => selectWorkspace(e.target.value)}
@@ -408,6 +486,7 @@ export function AppShell({
             <Link
               key={item.href}
               href={item.href}
+              aria-current={active ? "page" : undefined}
               style={{
                 display: "flex",
                 flexDirection: "column",
@@ -426,7 +505,7 @@ export function AppShell({
         })}
       </nav>
 
-      {/* Full Module Directory Drawer */}
+      {/* Mobile / Full Module Slide-Over Drawer */}
       {drawerOpen && (
         <div
           style={{
@@ -440,7 +519,7 @@ export function AppShell({
         >
           <div
             style={{
-              width: 290,
+              width: 295,
               maxWidth: "86vw",
               background: "#08172b",
               borderRight: "1px solid var(--cy-border-subtle)",
@@ -455,6 +534,7 @@ export function AppShell({
                 type="button"
                 className="cy-btn cy-btn-secondary"
                 style={{ padding: 6 }}
+                aria-label="Close navigation menu"
                 onClick={() => setDrawerOpen(false)}
               >
                 <X size={16} />
@@ -468,16 +548,12 @@ export function AppShell({
                   <Link
                     key={item.href}
                     href={item.href}
+                    aria-current={active ? "page" : undefined}
                     onClick={() => setDrawerOpen(false)}
+                    className={`cy-nav-link ${active ? "cy-nav-link-active" : ""}`}
                     style={{
-                      display: "flex",
-                      alignItems: "center",
-                      gap: 10,
-                      padding: "9px 11px",
-                      borderRadius: 9,
-                      fontSize: 13,
-                      background: active ? "rgba(0,213,235,0.16)" : "transparent",
                       color: active ? "#F8FAFC" : "#94A3B8",
+                      border: active ? undefined : "1px solid transparent",
                     }}
                   >
                     <Icon size={15} color={active ? "#00D5EB" : "#94A3B8"} />
@@ -510,12 +586,12 @@ export function AppShell({
               <input
                 autoFocus
                 className="cy-input"
-                placeholder="Jump to module (MT5, Settings, Radar, Calendar, Risk, Arena)..."
+                placeholder="Jump to module (Monte Carlo, Passport, FRED, Guardrails, MT5)..."
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
               />
             </div>
-            <div style={{ display: "flex", flexDirection: "column", gap: 4, maxHeight: 340, overflowY: "auto" }}>
+            <div style={{ display: "flex", flexDirection: "column", gap: 4, maxHeight: 360, overflowY: "auto" }}>
               {filteredNav.map((item) => {
                 const Icon = item.icon;
                 return (

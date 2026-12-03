@@ -55,8 +55,7 @@ class StrategyRegistry:
             category="trend",
             enabled=True,
             description=(
-                "Multi-pair Forex M15/H4 trend-following strategy across all 43 Majors, "
-                "Minors & Exotics."
+                "Multi-pair Forex M15/H4 trend-following strategy across all 43 Majors, Minors & Exotics."
             ),
             status="active",
         )
@@ -67,8 +66,7 @@ class StrategyRegistry:
             category="mean_reversion",
             enabled=True,
             description=(
-                "Bollinger Z-score stretch + RSI exhaustion reversal restricted to "
-                "ranging H4 regimes."
+                "Bollinger Z-score stretch + RSI exhaustion reversal restricted to ranging H4 regimes."
             ),
             status="active",
         )
@@ -88,8 +86,7 @@ class StrategyRegistry:
             category="momentum",
             enabled=True,
             description=(
-                "MACD(12,26,9) histogram momentum flip aligned with EMA50 structure "
-                "& H4 directional filter."
+                "MACD(12,26,9) histogram momentum flip aligned with EMA50 structure & H4 directional filter."
             ),
             status="active",
         )
@@ -100,8 +97,7 @@ class StrategyRegistry:
             category="scalping",
             enabled=True,
             description=(
-                "Tight-spread intraday EMA ribbon pullback rejection scalp for active "
-                "liquidity sessions."
+                "Tight-spread intraday EMA ribbon pullback rejection scalp for active liquidity sessions."
             ),
             status="active",
         )
@@ -112,8 +108,7 @@ class StrategyRegistry:
             category="structure",
             enabled=True,
             description=(
-                "Swing Break-of-Structure followed by 35%–70% discount/premium "
-                "retracement rejection."
+                "Swing Break-of-Structure followed by 35%–70% discount/premium retracement rejection."
             ),
             status="active",
         )

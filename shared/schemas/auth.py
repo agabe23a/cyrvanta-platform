@@ -108,8 +108,12 @@ class SubscriptionChangeRequest(BaseModel):
     tier_id: str = Field(pattern="^(explorer|professional|advanced|enterprise)$")
 
 
+class RefreshTokenRequest(BaseModel):
+    refresh_token: str = Field(min_length=20, max_length=2048)
+
+
 class BrokerConnectionCreateRequest(BaseModel):
-    broker_type: str = Field(pattern="^(simulated_demo|mt5_bridge)$")
+    broker_type: str = Field(pattern="^(simulated_demo|mt5_bridge|oanda_demo|ctrader_demo|ibkr_paper)$")
     account_label: str = Field(min_length=2, max_length=120)
     server_name: str = Field(default="demo-server", min_length=2, max_length=120)
     environment: TradingEnvironment = TradingEnvironment.DEMO

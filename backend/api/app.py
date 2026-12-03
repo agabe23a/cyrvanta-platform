@@ -1,6 +1,9 @@
-"""FastAPI application factory with error handling, middleware, observatory, and V2 route mounting."""
+"""FastAPI application factory with lifespan 24/7 daemon, WebSockets, Observatory & V2.2 routes."""
 
 from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -19,12 +22,16 @@ from backend.api.routes import (
     risk,
     strategies,
     trading,
+    v22_intelligence,
+    ws,
 )
 from backend.api.runtime import TradingRuntimeManager
 from backend.config import Settings, get_settings
 from backend.database.session import create_db_engine, create_session_factory, init_database
+from backend.notifications.dispatchers import NotificationDispatcher
 from backend.notifications.service import NotificationService
 from backend.observatory.monitor import SystemObservatory
+from backend.workers.background_engine import BackgroundTradingDaemon
 from shared.utilities.exceptions import (
     AuthenticationError,
     AuthorizationError,
@@ -38,14 +45,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     cfg = settings or get_settings()
     configure_logging(level=cfg.log_level, log_format=cfg.log_format)
 
+    @asynccontextmanager
+    async def lifespan(application: FastAPI) -> AsyncIterator[None]:
+        daemon: BackgroundTradingDaemon = application.state.bg_daemon
+        if cfg.enable_background_worker and cfg.app_env != "test":
+            daemon.start()
+        try:
+            yield
+        finally:
+            await daemon.stop()
+
     app = FastAPI(
         title=f"{cfg.app_name} Platform API",
-        version="0.2.1",
+        version=cfg.app_version,
         description=(
-            "CYRVANTA v2.1 — Adaptive multi-market algorithmic trading intelligence platform "
-            "(DEMO mode, 6 core strategies, 43-pair FX universe, Automation Bot Orchestrator, "
-            "Live Position Management, CYRVANTA Radar, Economic Intelligence & Risk Engine)."
+            "CYRVANTA v2.2 — Institutional multi-market algorithmic trading platform "
+            "(DEMO mode, 6 strategies, 43 FX pairs, Multi-Provider Market/FX/Macro Failover, "
+            "WebSocket Streaming, 24/7 Headless Daemon, Verified Strategy Passport, "
+            "Regime Meta-Allocator, Monte Carlo Survival & Devil's Advocate Copilot)."
         ),
+        lifespan=lifespan,
     )
 
     engine = create_db_engine(cfg.database_url)
@@ -57,7 +76,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.session_factory = session_factory
     app.state.runtime_manager = TradingRuntimeManager(cfg)
     app.state.notifications = NotificationService()
+    app.state.dispatcher = NotificationDispatcher(cfg)
     app.state.observatory = SystemObservatory()
+    app.state.ws_hub = ws.WorkspaceWebSocketHub()
+    app.state.bg_daemon = BackgroundTradingDaemon(app, interval_seconds=cfg.worker_interval_seconds)
 
     app.add_middleware(
         CORSMiddleware,
@@ -109,5 +131,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(analytics.router)
     app.include_router(radar.router)
     app.include_router(macro.router)
+    app.include_router(ws.router)
+    app.include_router(v22_intelligence.router)
 
     return app

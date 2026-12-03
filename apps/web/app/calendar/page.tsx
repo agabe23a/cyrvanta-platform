@@ -2,16 +2,19 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import { AppShell } from "@/components/layout/AppShell";
+import { CyrvantaLoader } from "@/components/motion/CyrvantaLoader";
 import { cyrvantaApi } from "@/services/apiClient";
 import { useAuth } from "@/hooks/useAuth";
+import { useUrlParam } from "@/hooks/useUrlParam";
 
 export default function CalendarPage() {
   const { token, activeWorkspace } = useAuth();
-  const [horizon, setHorizon] = useState("weekly");
-  const [tz, setTz] = useState("UTC");
+  const [horizon, setHorizon] = useUrlParam<string>("horizon", "weekly");
+  const [tz, setTz] = useUrlParam<string>("tz", "UTC");
   const [currency, setCurrency] = useState("");
   const [impact, setImpact] = useState("");
   const [data, setData] = useState<any>(null);
+  const [loading, setLoading] = useState(true);
   const [preMin, setPreMin] = useState(15);
   const [postMin, setPostMin] = useState(15);
   const [blackoutOn, setBlackoutOn] = useState(true);
@@ -19,13 +22,18 @@ export default function CalendarPage() {
 
   const load = useCallback(async () => {
     if (!token || !activeWorkspace) return;
-    const res = await cyrvantaApi.calendar(token, activeWorkspace.id, {
-      horizon,
-      timezone_name: tz,
-      currency: currency || undefined,
-      impact: impact || undefined,
-    });
-    setData(res);
+    setLoading(true);
+    try {
+      const res = await cyrvantaApi.calendar(token, activeWorkspace.id, {
+        horizon,
+        timezone_name: tz,
+        currency: currency || undefined,
+        impact: impact || undefined,
+      });
+      setData(res);
+    } finally {
+      setLoading(false);
+    }
   }, [token, activeWorkspace, horizon, tz, currency, impact]);
 
   useEffect(() => {
@@ -117,6 +125,9 @@ export default function CalendarPage() {
 
       {/* Events Table */}
       <div className="cy-card">
+        {loading && !data ? (
+          <CyrvantaLoader label={`Fetching ${horizon} economic releases in ${tz} & checking blackout windows...`} />
+        ) : (
         <div className="cy-table-wrap">
           <table className="cy-table cy-tabular">
             <thead>
@@ -157,6 +168,7 @@ export default function CalendarPage() {
             </tbody>
           </table>
         </div>
+        )}
       </div>
     </AppShell>
   );

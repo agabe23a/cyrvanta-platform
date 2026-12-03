@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import { AppShell } from "@/components/layout/AppShell";
+import { CyrvantaLoader } from "@/components/motion/CyrvantaLoader";
 import { cyrvantaApi } from "@/services/apiClient";
 import { useAuth } from "@/hooks/useAuth";
 
@@ -9,9 +10,11 @@ export default function PortfolioPage() {
   const { token, activeWorkspace } = useAuth();
   const [status, setStatus] = useState<any>(null);
   const [risk, setRisk] = useState<any>(null);
+  const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     if (!token || !activeWorkspace) return;
+    setLoading(true);
     Promise.all([
       cyrvantaApi.tradingStatus(token, activeWorkspace.id),
       cyrvantaApi.riskStatus(token, activeWorkspace.id),
@@ -20,7 +23,8 @@ export default function PortfolioPage() {
         setStatus(st);
         setRisk(rk);
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => setLoading(false));
   }, [token, activeWorkspace]);
 
   const acct = status?.account;
@@ -29,6 +33,10 @@ export default function PortfolioPage() {
 
   return (
     <AppShell title="Portfolio Overview" subtitle="Equity valuation, asset allocation, margin & currency concentration">
+      {loading && !status ? (
+        <div className="cy-card"><CyrvantaLoader label="Syncing demo portfolio valuation, margin & single-currency exposure..." /></div>
+      ) : (
+        <>
       <div className="cy-grid-4 cy-tabular" style={{ marginBottom: 16 }}>
         <div className="cy-card">
           <div style={{ fontSize: 11.5, color: "var(--cy-text-secondary)" }}>TOTAL EQUITY</div>
@@ -97,6 +105,8 @@ export default function PortfolioPage() {
           )}
         </div>
       </div>
+        </>
+      )}
     </AppShell>
   );
 }

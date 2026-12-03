@@ -3,17 +3,24 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
+import { CyrvantaLoader } from "@/components/motion/CyrvantaLoader";
 import { cyrvantaApi } from "@/services/apiClient";
 import { useAuth } from "@/hooks/useAuth";
 
 export default function ObservatoryPage() {
   const { token, activeWorkspace } = useAuth();
   const [obs, setObs] = useState<any>(null);
+  const [loading, setLoading] = useState(true);
 
   const load = useCallback(async () => {
     if (!token || !activeWorkspace) return;
-    const res = await cyrvantaApi.observatory(token, activeWorkspace.id);
-    setObs(res);
+    setLoading(true);
+    try {
+      const res = await cyrvantaApi.observatory(token, activeWorkspace.id);
+      setObs(res);
+    } finally {
+      setLoading(false);
+    }
   }, [token, activeWorkspace]);
 
   useEffect(() => {
@@ -32,6 +39,10 @@ export default function ObservatoryPage() {
       title="System Observatory"
       subtitle="Verified live infrastructure health, DB/API latency, data freshness & alerts — never unverified"
     >
+      {loading && !obs ? (
+        <div className="cy-card"><CyrvantaLoader label="Probing database health, broker connectivity, API P95 latency & 24/7 daemon..." /></div>
+      ) : (
+        <>
       <div className="cy-card" style={{ marginBottom: 16 }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
           <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
@@ -121,6 +132,8 @@ export default function ObservatoryPage() {
           </div>
         </div>
       </div>
+        </>
+      )}
     </AppShell>
   );
 }

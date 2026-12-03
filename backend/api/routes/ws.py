@@ -1,0 +1,129 @@
+"""Real-Time Authenticated WebSocket Telemetry & Live Tick Streaming Hub."""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any
+
+from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+from sqlalchemy.orm import Session
+
+from backend.authentication.security import decode_jwt_token
+from backend.database.models import UserModel, WorkspaceModel
+from shared.constants.markets import ADMIN_ROLES
+from shared.utilities.logging import get_logger
+from shared.utilities.time_utils import utc_now
+
+logger = get_logger(__name__)
+router = APIRouter(tags=["WebSocket Streaming"])
+
+
+class WorkspaceWebSocketHub:
+    """Manages tenant-isolated WebSocket connections keyed by workspace_id."""
+
+    def __init__(self) -> None:
+        self._connections: dict[str, set[WebSocket]] = {}
+
+    async def connect(self, workspace_id: str, ws: WebSocket) -> None:
+        await ws.accept()
+        self._connections.setdefault(workspace_id, set()).add(ws)
+
+    def disconnect(self, workspace_id: str, ws: WebSocket) -> None:
+        conns = self._connections.get(workspace_id)
+        if conns:
+            conns.discard(ws)
+            if not conns:
+                self._connections.pop(workspace_id, None)
+
+    def has_clients(self, workspace_id: str) -> bool:
+        return bool(self._connections.get(workspace_id))
+
+    def total_connections(self) -> int:
+        return sum(len(s) for s in self._connections.values())
+
+    async def broadcast(self, workspace_id: str, payload: dict[str, Any]) -> None:
+        conns = list(self._connections.get(workspace_id, set()))
+        dead: list[WebSocket] = []
+        for ws in conns:
+            try:
+                await ws.send_json(payload)
+            except Exception:
+                dead.append(ws)
+        for ws in dead:
+            self.disconnect(workspace_id, ws)
+
+
+@router.websocket("/api/v1/ws/{workspace_id}")
+async def workspace_live_stream(websocket: WebSocket, workspace_id: str, token: str = "") -> None:
+    """Authenticated WebSocket streaming live ticks, open positions & bot/alert telemetry."""
+    app = websocket.app
+    settings = app.state.settings
+    hub: WorkspaceWebSocketHub = app.state.ws_hub
+
+    # Validate JWT & workspace authorization before accepting socket
+    try:
+        payload = decode_jwt_token(token, settings=settings, expected_type="access")
+        user_id = str(payload.get("sub", ""))
+    except Exception:
+        await websocket.close(code=4401, reason="Unauthorized token")
+        return
+
+    db: Session = app.state.session_factory()
+    try:
+        user = db.get(UserModel, user_id)
+        workspace = db.get(WorkspaceModel, workspace_id)
+        if (
+            user is None
+            or not user.is_active
+            or workspace is None
+            or (workspace.owner_id != user.id and user.role not in ADMIN_ROLES)
+        ):
+            await websocket.close(code=4403, reason="Forbidden workspace")
+            return
+        rt = app.state.runtime_manager.get_or_create(workspace, workspace.risk_config)
+    finally:
+        db.close()
+
+    await hub.connect(workspace_id, websocket)
+    try:
+        # Push immediate initial snapshot
+        acct = rt.broker.get_account_snapshot(workspace_id=workspace_id)
+        tick = rt.broker.get_latest_tick("EURUSD")
+        await websocket.send_json(
+            {
+                "type": "connected",
+                "workspace_id": workspace_id,
+                "timestamp": utc_now().isoformat(),
+                "broker_adapter": rt.broker.broker_name,
+                "eurusd": tick.model_dump(mode="json"),
+                "equity_usd": acct.equity_usd,
+                "open_positions": [p.model_dump(mode="json") for p in rt.broker.get_open_positions()],
+                "pending_proposals_count": len(rt.bot_orchestrator.list_proposals(only_pending=True)),
+            }
+        )
+
+        while True:
+            try:
+                raw = await asyncio.wait_for(websocket.receive_text(), timeout=10.0)
+                if raw.strip().lower() == "ping":
+                    await websocket.send_json({"type": "pong", "timestamp": utc_now().isoformat()})
+            except TimeoutError:
+                # Emit heartbeat tick frame cleanly
+                acct = rt.broker.get_account_snapshot(workspace_id=workspace_id)
+                tick = rt.broker.get_latest_tick("EURUSD")
+                await websocket.send_json(
+                    {
+                        "type": "telemetry_tick",
+                        "workspace_id": workspace_id,
+                        "timestamp": utc_now().isoformat(),
+                        "eurusd": tick.model_dump(mode="json"),
+                        "equity_usd": acct.equity_usd,
+                        "open_positions": [p.model_dump(mode="json") for p in rt.broker.get_open_positions()],
+                        "pending_proposals_count": len(rt.bot_orchestrator.list_proposals(only_pending=True)),
+                    }
+                )
+    except WebSocketDisconnect:
+        hub.disconnect(workspace_id, websocket)
+    except Exception as exc:
+        logger.debug("WebSocket disconnected for workspace %s: %s", workspace_id, exc)
+        hub.disconnect(workspace_id, websocket)

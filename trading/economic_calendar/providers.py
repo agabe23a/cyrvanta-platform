@@ -372,3 +372,286 @@ class DemoReferenceCalendarProvider(EconomicCalendarProvider):
                     )
                 )
         return events
+
+
+class FinanceCalendarAdapter(EconomicCalendarProvider):
+    """FinanceCalendar REST API adapter (configurable endpoint + API key)."""
+
+    provider_name = "finance_calendar"
+    is_live_provider = True
+
+    def __init__(
+        self,
+        api_key: str,
+        *,
+        base_url: str = "https://api.financecalendar.io/v1",
+        timeout_seconds: float = 8.0,
+        cache_ttl_seconds: int = 300,
+        transport: httpx.BaseTransport | None = None,
+    ) -> None:
+        super().__init__(cache_ttl_seconds=cache_ttl_seconds)
+        self._api_key = api_key.strip()
+        self._base_url = base_url.rstrip("/")
+        self._client = httpx.Client(timeout=timeout_seconds, transport=transport)
+
+    def _fetch_raw(self, start_utc: datetime, end_utc: datetime) -> list[EconomicEvent]:
+        resp = self._client.get(
+            f"{self._base_url}/events",
+            params={
+                "from": start_utc.strftime("%Y-%m-%d"),
+                "to": end_utc.strftime("%Y-%m-%d"),
+            },
+            headers={"Authorization": f"Bearer {self._api_key}"},
+        )
+        resp.raise_for_status()
+        payload = resp.json()
+        items = payload.get("events", payload) if isinstance(payload, dict) else payload
+        events: list[EconomicEvent] = []
+        for idx, row in enumerate(items or []):
+            raw_imp = str(row.get("impact", "medium")).lower()
+            impact = (
+                EconomicImpact.HIGH
+                if "high" in raw_imp or raw_imp == "3"
+                else (EconomicImpact.MEDIUM if "med" in raw_imp or raw_imp == "2" else EconomicImpact.LOW)
+            )
+            dt = ensure_utc(
+                datetime.fromisoformat(str(row.get("datetime") or row.get("date")).replace("Z", "+00:00"))
+            )
+            actual = row.get("actual")
+            events.append(
+                EconomicEvent(
+                    event_id=f"fc-{row.get('id', idx)}",
+                    title=str(row.get("title") or row.get("event") or "Macro Event"),
+                    country=str(row.get("country", "US")),
+                    currency=str(row.get("currency", "USD")).upper()[:3],
+                    impact=impact,
+                    impact_color=impact.ui_color,
+                    scheduled_utc=dt,
+                    actual=str(actual) if actual is not None else None,
+                    previous=str(row.get("previous")) if row.get("previous") is not None else None,
+                    consensus=str(row.get("forecast") or row.get("consensus"))
+                    if (row.get("forecast") or row.get("consensus")) is not None
+                    else None,
+                    source="FinanceCalendar",
+                    release_status=ReleaseStatus.RELEASED if actual is not None else ReleaseStatus.SCHEDULED,
+                    data_source=self.provider_name,
+                    is_demo_reference=False,
+                )
+            )
+        return events
+
+
+class FinnhubEconomicCalendarAdapter(EconomicCalendarProvider):
+    """Finnhub Economic Calendar adapter (/api/v1/calendar/economic)."""
+
+    provider_name = "finnhub_calendar"
+    is_live_provider = True
+
+    def __init__(
+        self,
+        api_key: str,
+        *,
+        base_url: str = "https://finnhub.io/api/v1",
+        timeout_seconds: float = 8.0,
+        cache_ttl_seconds: int = 300,
+        transport: httpx.BaseTransport | None = None,
+    ) -> None:
+        super().__init__(cache_ttl_seconds=cache_ttl_seconds)
+        self._api_key = api_key.strip()
+        self._base_url = base_url.rstrip("/")
+        self._client = httpx.Client(timeout=timeout_seconds, transport=transport)
+
+    def _fetch_raw(self, start_utc: datetime, end_utc: datetime) -> list[EconomicEvent]:
+        resp = self._client.get(
+            f"{self._base_url}/calendar/economic",
+            params={
+                "from": start_utc.strftime("%Y-%m-%d"),
+                "to": end_utc.strftime("%Y-%m-%d"),
+                "token": self._api_key,
+            },
+        )
+        resp.raise_for_status()
+        rows = (resp.json() or {}).get("economicCalendar") or []
+        events: list[EconomicEvent] = []
+        for idx, row in enumerate(rows):
+            raw_imp = str(row.get("impact", "low")).lower()
+            impact = (
+                EconomicImpact.HIGH
+                if "high" in raw_imp
+                else (EconomicImpact.MEDIUM if "medium" in raw_imp else EconomicImpact.LOW)
+            )
+            dt_str = str(row.get("time", "")).replace(" ", "T")
+            if not dt_str:
+                continue
+            dt = ensure_utc(datetime.fromisoformat(dt_str))
+            actual = row.get("actual")
+            events.append(
+                EconomicEvent(
+                    event_id=f"fhcal-{idx}-{int(dt.timestamp())}",
+                    title=str(row.get("event", "Economic Release")),
+                    country=str(row.get("country", "US")),
+                    currency=str(row.get("country", "USD")).upper()[:3],
+                    impact=impact,
+                    impact_color=impact.ui_color,
+                    scheduled_utc=dt,
+                    actual=str(actual) if actual is not None else None,
+                    previous=str(row.get("prev")) if row.get("prev") is not None else None,
+                    consensus=str(row.get("estimate")) if row.get("estimate") is not None else None,
+                    source="Finnhub Economic Calendar",
+                    release_status=ReleaseStatus.RELEASED if actual is not None else ReleaseStatus.SCHEDULED,
+                    data_source=self.provider_name,
+                    is_demo_reference=False,
+                )
+            )
+        return events
+
+
+class FREDMacroAdapter:
+    """Federal Reserve Economic Data (FRED) official US macroeconomic indicators."""
+
+    provider_name = "fred"
+    CORE_SERIES: dict[str, tuple[str, str]] = {
+        "FEDFUNDS": ("Effective Federal Funds Rate", "%"),
+        "CPIAUCSL": ("US Consumer Price Index (CPI)", "Index"),
+        "UNRATE": ("US Unemployment Rate", "%"),
+        "DGS10": ("10-Year US Treasury Yield", "%"),
+        "DEXUSEU": ("USD / EUR Spot Reference (Fed H.10)", "USD per EUR"),
+    }
+
+    def __init__(
+        self,
+        api_key: str = "",
+        *,
+        base_url: str = "https://api.stlouisfed.org/fred",
+        timeout_seconds: float = 8.0,
+        cache_ttl_seconds: int = 900,
+        transport: httpx.BaseTransport | None = None,
+    ) -> None:
+        self._api_key = api_key.strip()
+        self._base_url = base_url.rstrip("/")
+        self._cache_ttl = cache_ttl_seconds
+        self._cache_exp: float = 0.0
+        self._cached: list[dict[str, Any]] = []
+        self._last_error: str | None = None
+        self._client = httpx.Client(timeout=timeout_seconds, transport=transport)
+
+    @property
+    def is_configured(self) -> bool:
+        return bool(self._api_key)
+
+    def fetch_macro_indicators(self) -> dict[str, Any]:
+        if not self.is_configured:
+            return {
+                "provider": self.provider_name,
+                "is_live": False,
+                "configured": False,
+                "indicators": [],
+                "notice": (
+                    "Set CYRVANTA_FRED_API_KEY in .env (free at fred.stlouisfed.org) "
+                    "to load live Federal Reserve macro series."
+                ),
+            }
+        now_m = time.monotonic()
+        if self._cached and now_m < self._cache_exp:
+            return {
+                "provider": self.provider_name,
+                "is_live": True,
+                "configured": True,
+                "from_cache": True,
+                "indicators": self._cached,
+            }
+        indicators: list[dict[str, Any]] = []
+        for series_id, (label, unit) in self.CORE_SERIES.items():
+            try:
+                resp = self._client.get(
+                    f"{self._base_url}/series/observations",
+                    params={
+                        "series_id": series_id,
+                        "api_key": self._api_key,
+                        "file_type": "json",
+                        "sort_order": "desc",
+                        "limit": 2,
+                    },
+                )
+                resp.raise_for_status()
+                obs = [
+                    o for o in (resp.json().get("observations") or []) if o.get("value") not in (None, ".")
+                ]
+                if obs:
+                    latest = obs[0]
+                    prev = obs[1] if len(obs) > 1 else None
+                    indicators.append(
+                        {
+                            "series_id": series_id,
+                            "title": label,
+                            "unit": unit,
+                            "value": latest["value"],
+                            "previous": prev["value"] if prev else None,
+                            "date": latest["date"],
+                            "source": "Federal Reserve Bank of St. Louis (FRED)",
+                        }
+                    )
+            except Exception as exc:
+                self._last_error = str(exc)
+        if indicators:
+            self._cached = indicators
+            self._cache_exp = now_m + self._cache_ttl
+            self._last_error = None
+        return {
+            "provider": self.provider_name,
+            "is_live": len(indicators) > 0,
+            "configured": True,
+            "from_cache": False,
+            "indicators": indicators,
+            "last_error": self._last_error,
+        }
+
+    def status_snapshot(self) -> dict[str, Any]:
+        return {
+            "provider": self.provider_name,
+            "configured": self.is_configured,
+            "keyless": False,
+            "status": "unconfigured"
+            if not self.is_configured
+            else ("degraded" if self._last_error else "ready"),
+            "last_error": self._last_error,
+        }
+
+
+class FailoverEconomicCalendarProvider(EconomicCalendarProvider):
+    """Chains multiple live calendar providers with automatic failover to DemoReferenceCalendarProvider."""
+
+    provider_name = "multi_provider_calendar_failover"
+    is_live_provider = False
+
+    def __init__(
+        self,
+        live_providers: list[EconomicCalendarProvider],
+        fallback: DemoReferenceCalendarProvider | None = None,
+    ) -> None:
+        super().__init__(cache_ttl_seconds=180)
+        self._live_providers = live_providers
+        self._fallback = fallback or DemoReferenceCalendarProvider()
+        self.active_provider_name: str = self._fallback.provider_name
+        self.last_failovers: list[dict[str, str]] = []
+
+    def _fetch_raw(self, start_utc: datetime, end_utc: datetime) -> list[EconomicEvent]:
+        self.last_failovers = []
+        for prov in self._live_providers:
+            try:
+                events = prov.fetch_events(start_utc, end_utc)
+                self.active_provider_name = prov.provider_name
+                self.is_live_provider = True
+                return events
+            except Exception as exc:
+                self.last_failovers.append({"provider": prov.provider_name, "reason": str(exc)})
+        self.active_provider_name = self._fallback.provider_name
+        self.is_live_provider = False
+        return self._fallback.fetch_events(start_utc, end_utc)
+
+    def health_status(self) -> dict[str, Any]:
+        base = super().health_status()
+        base["active_provider"] = self.active_provider_name
+        base["failover_events"] = self.last_failovers
+        base["upstream_providers"] = [p.health_status() for p in self._live_providers]
+        return base

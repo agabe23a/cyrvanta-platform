@@ -414,4 +414,94 @@ export const cyrvantaApi = {
     a.remove();
     URL.revokeObjectURL(url);
   },
+
+  // V2.2 Real Multi-Provider Data, FX Converter, FRED, 4 Innovative Engines & Worker
+  refreshToken: (refreshToken: string) =>
+    apiFetch<{ access_token: string; refresh_token: string; session_id?: string }>("/api/v1/auth/refresh", {
+      method: "POST",
+      body: JSON.stringify({ refresh_token: refreshToken }),
+    }),
+  fxRates: (base = "USD") => apiFetch<any>(`/api/v1/fx/rates?base=${encodeURIComponent(base)}`),
+  fxConvert: (amount: number, fromCcy: string, toCcy: string) =>
+    apiFetch<any>(
+      `/api/v1/fx/convert?amount=${encodeURIComponent(String(amount))}&from_ccy=${encodeURIComponent(fromCcy)}&to_ccy=${encodeURIComponent(toCcy)}`,
+    ),
+  providersStatus: (token: string, wsId: string) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/providers/status`, { token }),
+  liveQuoteFailover: (token: string, wsId: string, symbol: string) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/market-data/live-quote/${encodeURIComponent(symbol)}`, {
+      token,
+    }),
+  fredMacro: (token: string, wsId: string) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/macro/fred`, { token }),
+  strategyPassport: (token: string, wsId: string) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/passport`, { token }),
+  verifyPassport: (passportId: string) =>
+    apiFetch<any>(`/api/v1/passport/verify/${encodeURIComponent(passportId)}`),
+  metaAllocation: (token: string, wsId: string, symbol = "EURUSD") =>
+    apiFetch<any>(
+      `/api/v1/workspaces/${wsId}/strategies/meta-allocation?symbol=${encodeURIComponent(symbol)}`,
+      { token },
+    ),
+  runMonteCarlo: (token: string, wsId: string, body: any) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/strategies/monte-carlo`, {
+      method: "POST",
+      token,
+      body: JSON.stringify(body),
+    }),
+  runWalkForward: (token: string, wsId: string, body: any) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/backtests/walk-forward`, {
+      method: "POST",
+      token,
+      body: JSON.stringify(body),
+    }),
+  devilsAdvocate: (
+    token: string,
+    wsId: string,
+    body: { symbol: string; side: string; stop_loss: number; take_profit: number },
+  ) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/trading/devils-advocate`, {
+      method: "POST",
+      token,
+      body: JSON.stringify(body),
+    }),
+  listGuardrails: (token: string, wsId: string) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/risk/guardrails`, { token }),
+  createGuardrail: (token: string, wsId: string, rawText: string) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/risk/guardrails`, {
+      method: "POST",
+      token,
+      body: JSON.stringify({ raw_text: rawText }),
+    }),
+  deleteGuardrail: (token: string, wsId: string, ruleId: string) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/risk/guardrails/${ruleId}`, {
+      method: "DELETE",
+      token,
+    }),
+  workerStatus: (token: string, wsId: string) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/worker/status`, { token }),
+  triggerWorkerTick: (token: string, wsId: string) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/worker/tick`, { method: "POST", token }),
+  listNotificationChannels: (token: string, wsId: string) =>
+    apiFetch<any[]>(`/api/v1/workspaces/${wsId}/notifications/channels`, { token }),
+  addNotificationChannel: (token: string, wsId: string, body: any) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/notifications/channels`, {
+      method: "POST",
+      token,
+      body: JSON.stringify(body),
+    }),
+  testNotificationChannel: (token: string, wsId: string, channelId: string) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/notifications/channels/${channelId}/test`, {
+      method: "POST",
+      token,
+    }),
+  deleteNotificationChannel: (token: string, wsId: string, channelId: string) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/notifications/channels/${channelId}`, {
+      method: "DELETE",
+      token,
+    }),
+  workspaceWsUrl: (wsId: string, token: string) => {
+    const wsBase = API_BASE_URL.replace(/^http/i, "ws");
+    return `${wsBase}/api/v1/ws/${encodeURIComponent(wsId)}?token=${encodeURIComponent(token)}`;
+  },
 };

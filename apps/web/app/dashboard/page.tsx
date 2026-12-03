@@ -7,17 +7,20 @@ import { ShieldCheck, Sparkles, Radar, CalendarDays, Activity, RefreshCw, Bot, B
 import { AppShell } from "@/components/layout/AppShell";
 import { TradingViewChart } from "@/components/charts/TradingViewChart";
 import { EmergencyStopPanel } from "@/components/risk/EmergencyStopPanel";
+import { CyrvantaLoader } from "@/components/motion/CyrvantaLoader";
 import { cyrvantaApi } from "@/services/apiClient";
 import { useAuth } from "@/hooks/useAuth";
+import { useUrlParam } from "@/hooks/useUrlParam";
 
-const TIMEFRAMES = ["M15", "M30", "H1", "H4", "D1"];
+const TIMEFRAMES = ["M15", "M30", "H1", "H4", "D1"] as const;
 const CAPITAL_PRESETS = [10, 50, 250, 1000, 10000];
 
 export default function DashboardPage() {
   const router = useRouter();
   const { token, activeWorkspace } = useAuth();
-  const [symbol, setSymbol] = useState("EURUSD");
-  const [tf, setTf] = useState("M15");
+  const [symbol, setSymbol] = useUrlParam<string>("symbol", "EURUSD");
+  const [tf, setTf] = useUrlParam<string>("tf", "M15");
+  const [loading, setLoading] = useState(true);
   const [status, setStatus] = useState<any>(null);
   const [bars, setBars] = useState<any[]>([]);
   const [intel, setIntel] = useState<any>(null);
@@ -35,27 +38,32 @@ export default function DashboardPage() {
 
   const loadAll = useCallback(async () => {
     if (!token || !activeWorkspace) return;
-    const ws = activeWorkspace.id;
-    const [st, br, inRes, rad, cal, obs, an, propRes, altRes] = await Promise.all([
-      cyrvantaApi.tradingStatus(token, ws),
-      cyrvantaApi.bars(token, ws, symbol, tf, 80),
-      cyrvantaApi.intelligence(token, ws, symbol),
-      cyrvantaApi.radarScan(token, ws),
-      cyrvantaApi.calendar(token, ws, { horizon: "weekly" }),
-      cyrvantaApi.observatory(token, ws),
-      cyrvantaApi.analyticsSummary(token, ws),
-      cyrvantaApi.listProposals(token, ws, true),
-      cyrvantaApi.listAlerts(token, ws),
-    ]);
-    setStatus(st);
-    setBars(br.bars ?? []);
-    setIntel(inRes);
-    setRadar(rad.scan);
-    setCalendar(cal);
-    setObservatory(obs);
-    setAnalytics(an.summary);
-    setProposals(propRes.proposals ?? []);
-    setAlerts(altRes.alerts ?? []);
+    setLoading(true);
+    try {
+      const ws = activeWorkspace.id;
+      const [st, br, inRes, rad, cal, obs, an, propRes, altRes] = await Promise.all([
+        cyrvantaApi.tradingStatus(token, ws),
+        cyrvantaApi.bars(token, ws, symbol, tf, 80),
+        cyrvantaApi.intelligence(token, ws, symbol),
+        cyrvantaApi.radarScan(token, ws),
+        cyrvantaApi.calendar(token, ws, { horizon: "weekly" }),
+        cyrvantaApi.observatory(token, ws),
+        cyrvantaApi.analyticsSummary(token, ws),
+        cyrvantaApi.listProposals(token, ws, true),
+        cyrvantaApi.listAlerts(token, ws),
+      ]);
+      setStatus(st);
+      setBars(br.bars ?? []);
+      setIntel(inRes);
+      setRadar(rad.scan);
+      setCalendar(cal);
+      setObservatory(obs);
+      setAnalytics(an.summary);
+      setProposals(propRes.proposals ?? []);
+      setAlerts(altRes.alerts ?? []);
+    } finally {
+      setLoading(false);
+    }
   }, [token, activeWorkspace, symbol, tf]);
 
   useEffect(() => {
@@ -82,6 +90,10 @@ export default function DashboardPage() {
       )}
 
       {/* Top KPI Strip */}
+      {loading && !status ? (
+        <div className="cy-card"><CyrvantaLoader label={`Synchronizing live ${symbol} telemetry, 6-strategy Radar, Calendar & Risk Engine...`} /></div>
+      ) : (
+        <>
       <div className="cy-grid-4 cy-tabular" style={{ marginBottom: 16 }}>
         <div className="cy-card">
           <div style={{ fontSize: 11.5, color: "var(--cy-text-secondary)" }}>ACCOUNT EQUITY (DEMO)</div>
@@ -582,6 +594,8 @@ export default function DashboardPage() {
           />
         </div>
       </div>
+        </>
+      )}
     </AppShell>
   );
 }

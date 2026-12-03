@@ -27,7 +27,7 @@ class Settings(BaseSettings):
 
     # Application
     app_name: str = "CYRVANTA"
-    app_version: str = "0.1.0"
+    app_version: str = "0.2.2"
     app_env: str = Field(default="development")  # development | test | staging | production
     log_level: str = Field(default="INFO")
     log_format: str = Field(default="json")
@@ -75,10 +75,32 @@ class Settings(BaseSettings):
     mt5_bridge_timeout_seconds: float = Field(default=10.0, gt=0.5, le=60.0)
     mt5_demo_only_enforced: bool = Field(default=True)
 
-    # External Macro / Calendar Data Providers (Backend-only secrets; never exposed to frontend)
-    calendar_provider: str = Field(default="demo_reference")  # demo_reference | trading_economics | fmp
+    # External Market Data, FX Rate, Calendar, News & Macro Providers (Backend-only secrets)
+    twelve_data_api_key: str = Field(default="")
+    finnhub_api_key: str = Field(default="")
+    itick_api_key: str = Field(default="")
+    alpha_vantage_api_key: str = Field(default="")
+    exchange_rate_api_key: str = Field(default="")
+    calendar_provider: str = Field(
+        default="auto"
+    )  # auto | demo_reference | trading_economics | fmp | finance_calendar | finnhub
     trading_economics_api_key: str = Field(default="")
     fmp_api_key: str = Field(default="")
+    finance_calendar_api_key: str = Field(default="")
+    finance_calendar_base_url: str = Field(default="https://api.financecalendar.io/v1")
+    fred_api_key: str = Field(default="")
+
+    # 24/7 Headless Background Worker Daemon (disabled automatically in app_env=test unless opted in)
+    enable_background_worker: bool = Field(default=True)
+    worker_interval_seconds: int = Field(default=15, ge=2, le=300)
+
+    # Notification & Billing Hooks (Backend-only secrets)
+    smtp_host: str = Field(default="")
+    smtp_port: int = Field(default=587, ge=1, le=65535)
+    smtp_user: str = Field(default="")
+    smtp_password: str = Field(default="")
+    smtp_from_email: str = Field(default="noreply@cyrvanta.local")
+    stripe_webhook_secret: str = Field(default="")
 
     # IAM & Account Protection Controls
     min_account_age: int = Field(default=18, ge=18, le=25)

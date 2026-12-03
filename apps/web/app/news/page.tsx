@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import { AppShell } from "@/components/layout/AppShell";
+import { CyrvantaLoader } from "@/components/motion/CyrvantaLoader";
 import { cyrvantaApi } from "@/services/apiClient";
 import { useAuth } from "@/hooks/useAuth";
 
@@ -9,10 +10,16 @@ export default function NewsPage() {
   const { token, activeWorkspace } = useAuth();
   const [currency, setCurrency] = useState("");
   const [data, setData] = useState<any>(null);
+  const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     if (!token || !activeWorkspace) return;
-    cyrvantaApi.news(token, activeWorkspace.id, currency || undefined).then(setData).catch(() => {});
+    setLoading(true);
+    cyrvantaApi
+      .news(token, activeWorkspace.id, currency || undefined)
+      .then(setData)
+      .catch(() => {})
+      .finally(() => setLoading(false));
   }, [token, activeWorkspace, currency]);
 
   const badgeFor = (v: string) =>
@@ -39,6 +46,9 @@ export default function NewsPage() {
         </span>
       </div>
 
+      {loading && !data ? (
+        <div className="cy-card"><CyrvantaLoader label="Loading Finnhub FX news wire & separating verified official releases..." /></div>
+      ) : (
       <div style={{ display: "grid", gap: 12 }}>
         {(data?.items ?? []).map((item: any) => (
           <div key={item.news_id} className="cy-card">
@@ -60,6 +70,7 @@ export default function NewsPage() {
           </div>
         ))}
       </div>
+      )}
     </AppShell>
   );
 }

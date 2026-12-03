@@ -1,150 +1,438 @@
 "use client";
 
 import React, { useState } from "react";
+import { ShieldAlert, Layers, FlaskConical } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
+import { CyrvantaLoader } from "@/components/motion/CyrvantaLoader";
 import { cyrvantaApi } from "@/services/apiClient";
 import { useAuth } from "@/hooks/useAuth";
+import { useUrlParam } from "@/hooks/useUrlParam";
+
+const LAB_MODES = ["monte_carlo", "walk_forward", "stress_lab"] as const;
+type LabMode = (typeof LAB_MODES)[number];
+
+const STRATEGIES = [
+  { id: "eurusd_trend_following", label: "1. EUR/USD Trend Following (M15/H4)" },
+  { id: "mean_reversion", label: "2. Bollinger + RSI Mean Reversion" },
+  { id: "breakout_strategy", label: "3. Donchian Volatility Breakout" },
+  { id: "macd_momentum", label: "4. MACD + EMA50 Momentum" },
+  { id: "ema_scalping", label: "5. EMA 5/13/34 Ribbon Scalping" },
+  { id: "smc_structure_pullback", label: "6. Smart-Money Structure (BOS + Fib)" },
+];
 
 export default function SimulationLabPage() {
   const { token, activeWorkspace } = useAuth();
+  const [mode, setMode] = useUrlParam<LabMode>("mode", "monte_carlo", LAB_MODES);
   const [strategyId, setStrategyId] = useState("eurusd_trend_following");
-  const [capital, setCapital] = useState(1000);
+  const [capital, setCapital] = useState(10000);
   const [riskPct, setRiskPct] = useState(1.0);
-  const [report, setReport] = useState<any>(null);
-  const [frameIdx, setFrameIdx] = useState(0);
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
-  async function runLab() {
+  // Monte Carlo Prop-Firm Survival state
+  const [dailyLossLimit, setDailyLossLimit] = useState(5.0);
+  const [maxDdLimit, setMaxDdLimit] = useState(10.0);
+  const [profitTarget, setProfitTarget] = useState(8.0);
+  const [trailingDd, setTrailingDd] = useState(true);
+  const [numSims, setNumSims] = useState(1000);
+  const [mcReport, setMcReport] = useState<any>(null);
+
+  // Walk-Forward + Broker CSV state
+  const [wfFolds, setWfFolds] = useState(3);
+  const [csvText, setCsvText] = useState("");
+  const [wfReport, setWfReport] = useState<any>(null);
+
+  // Stress & Replay Lab state
+  const [stressReport, setStressReport] = useState<any>(null);
+  const [frameIdx, setFrameIdx] = useState(0);
+
+  async function runMonteCarlo() {
     if (!token || !activeWorkspace) return;
     setBusy(true);
+    setError(null);
     try {
-      const res = await cyrvantaApi.runSimulation(token, activeWorkspace.id, {
-        strategy_id: strategyId,
-        symbol: "EURUSD",
-        num_bars: 1800,
-        initial_capital_usd: Number(capital),
-        base_risk_pct: Number(riskPct),
-      });
-      setReport(res);
-      setFrameIdx(0);
+      setMcReport(
+        await cyrvantaApi.runMonteCarlo(token, activeWorkspace.id, {
+          strategy_id: strategyId,
+          symbol: "EURUSD",
+          initial_capital_usd: Number(capital),
+          daily_loss_limit_pct: Number(dailyLossLimit),
+          max_drawdown_limit_pct: Number(maxDdLimit),
+          profit_target_pct: Number(profitTarget),
+          trailing_drawdown: trailingDd,
+          num_simulations: Number(numSims),
+          risk_per_trade_pct: Number(riskPct),
+        }),
+      );
+    } catch (e: any) {
+      setError(e?.message || "Monte Carlo simulation failed.");
     } finally {
       setBusy(false);
     }
   }
 
-  const timeline: any[] = report?.replay_timeline ?? [];
+  async function runWalkForward() {
+    if (!token || !activeWorkspace) return;
+    setBusy(true);
+    setError(null);
+    try {
+      setWfReport(
+        await cyrvantaApi.runWalkForward(token, activeWorkspace.id, {
+          strategy_id: strategyId,
+          symbol: "EURUSD",
+          folds: Number(wfFolds),
+          initial_capital_usd: Number(capital),
+          csv_content: csvText.trim() || null,
+        }),
+      );
+    } catch (e: any) {
+      setError(e?.message || "Walk-Forward validation failed.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function runStressLab() {
+    if (!token || !activeWorkspace) return;
+    setBusy(true);
+    setError(null);
+    try {
+      setStressReport(
+        await cyrvantaApi.runSimulation(token, activeWorkspace.id, {
+          strategy_id: strategyId,
+          symbol: "EURUSD",
+          num_bars: 1800,
+          initial_capital_usd: Number(capital),
+          base_risk_pct: Number(riskPct),
+        }),
+      );
+      setFrameIdx(0);
+    } catch (e: any) {
+      setError(e?.message || "Stress Lab failed.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const timeline: any[] = stressReport?.replay_timeline ?? [];
   const activeFrame = timeline[frameIdx];
 
   return (
     <AppShell
-      title="Market Simulation Laboratory"
-      subtitle="Causal historical replay timeline, sizing/cost scenarios & volatility shock stress testing"
+      title="Quantitative Simulation & Prop-Firm Survival Lab"
+      subtitle="Monte Carlo Drawdown Survival, Multi-Fold Walk-Forward + Broker CSV Importer & Causal Trade Replay"
     >
-      <div className="cy-card" style={{ marginBottom: 16 }}>
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: 10, alignItems: "end" }}>
-          <div>
-            <label style={{ fontSize: 11.5, color: "var(--cy-text-secondary)" }}>Strategy</label>
-            <select className="cy-select" value={strategyId} onChange={(e) => setStrategyId(e.target.value)}>
-              <option value="eurusd_trend_following">1. EUR/USD Trend Following (M15/H4)</option>
-              <option value="mean_reversion">2. Bollinger + RSI Mean Reversion</option>
-              <option value="breakout_strategy">3. Donchian Volatility Breakout</option>
-              <option value="macd_momentum">4. MACD + EMA50 Momentum</option>
-              <option value="ema_scalping">5. EMA 5/13/34 Ribbon Scalping</option>
-              <option value="smc_structure_pullback">6. Smart-Money Structure (BOS + Fib)</option>
-            </select>
-          </div>
-          <div>
-            <label style={{ fontSize: 11.5, color: "var(--cy-text-secondary)" }}>Capital ($10+)</label>
-            <input className="cy-input" type="number" min={10} value={capital} onChange={(e) => setCapital(Number(e.target.value))} />
-          </div>
-          <div>
-            <label style={{ fontSize: 11.5, color: "var(--cy-text-secondary)" }}>Base Risk %</label>
-            <input className="cy-input" type="number" step={0.25} min={0.25} max={5} value={riskPct} onChange={(e) => setRiskPct(Number(e.target.value))} />
-          </div>
-          <button type="button" className="cy-btn cy-btn-primary" disabled={busy} onClick={runLab}>
-            {busy ? "Simulating..." : "Run Stress & Replay Lab"}
-          </button>
-        </div>
+      {/* Mode Switcher Tabs (URL-Synced) */}
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 16 }}>
+        <button
+          type="button"
+          className={`cy-btn ${mode === "monte_carlo" ? "cy-btn-primary" : "cy-btn-secondary"}`}
+          onClick={() => setMode("monte_carlo")}
+        >
+          <ShieldAlert size={14} /> Prop-Firm Monte Carlo Survival
+        </button>
+        <button
+          type="button"
+          className={`cy-btn ${mode === "walk_forward" ? "cy-btn-primary" : "cy-btn-secondary"}`}
+          onClick={() => setMode("walk_forward")}
+        >
+          <Layers size={14} /> Multi-Fold Walk-Forward & CSV Import
+        </button>
+        <button
+          type="button"
+          className={`cy-btn ${mode === "stress_lab" ? "cy-btn-primary" : "cy-btn-secondary"}`}
+          onClick={() => setMode("stress_lab")}
+        >
+          <FlaskConical size={14} /> Stress Scenarios & Replay Timeline
+        </button>
       </div>
 
-      {report && (
-        <>
-          <div className="cy-card" style={{ marginBottom: 16 }}>
-            <h3 style={{ margin: "0 0 8px", fontSize: 15 }}>Scenario & Stress Test Matrix</h3>
-            <p style={{ margin: "0 0 12px", fontSize: 12, color: "var(--cy-text-secondary)" }}>
-              {report.look_ahead_protection}
+      {error && (
+        <div className="cy-card-elevated" style={{ marginBottom: 14, borderColor: "#EF4444", color: "#FCA5A5", fontSize: 13 }}>
+          {error}
+        </div>
+      )}
+
+      {/* MODE 1: PROP-FIRM MONTE CARLO SURVIVAL SIMULATOR */}
+      {mode === "monte_carlo" && (
+        <div style={{ display: "grid", gap: 16 }}>
+          <div className="cy-card">
+            <h3 style={{ margin: "0 0 6px", fontSize: 15.5 }}>Will This Strategy Survive Your Drawdown Limits?</h3>
+            <p style={{ margin: "0 0 14px", fontSize: 12.5, color: "var(--cy-text-secondary)" }}>
+              Runs bootstrap trade-sequence permutations with slippage stress against exact Prop-Firm or personal equity rules ($10 – $200K).
             </p>
-            <div className="cy-table-wrap">
-              <table className="cy-table cy-tabular">
-                <thead>
-                  <tr>
-                    <th>Scenario</th>
-                    <th>Description</th>
-                    <th>Trades</th>
-                    <th>Win Rate</th>
-                    <th>Profit Factor</th>
-                    <th>Net P/L</th>
-                    <th>Max DD</th>
-                    <th>Cost Drag</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {report.scenarios.map((sc: any) => (
-                    <tr key={sc.scenario_name}>
-                      <td style={{ fontWeight: 700, color: "#00D5EB" }}>{sc.scenario_name}</td>
-                      <td style={{ color: "var(--cy-text-secondary)" }}>{sc.description}</td>
-                      <td>{sc.summary.total_trades}</td>
-                      <td>{sc.summary.win_rate_pct}%</td>
-                      <td>{sc.summary.profit_factor}</td>
-                      <td style={{ color: sc.summary.net_pnl_usd >= 0 ? "#4ade80" : "#f87171", fontWeight: 700 }}>
-                        ${sc.summary.net_pnl_usd}
-                      </td>
-                      <td>{sc.summary.max_drawdown_pct}%</td>
-                      <td>${sc.summary.total_cost_drag_usd}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(155px, 1fr))", gap: 10, alignItems: "end" }}>
+              <div>
+                <label style={{ fontSize: 11, color: "var(--cy-text-secondary)" }}>Strategy</label>
+                <select className="cy-select" value={strategyId} onChange={(e) => setStrategyId(e.target.value)}>
+                  {STRATEGIES.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
+                </select>
+              </div>
+              <div>
+                <label style={{ fontSize: 11, color: "var(--cy-text-secondary)" }}>Account Size ($10+)</label>
+                <input className="cy-input cy-tabular" type="number" min={10} value={capital} onChange={(e) => setCapital(Number(e.target.value))} />
+              </div>
+              <div>
+                <label style={{ fontSize: 11, color: "var(--cy-text-secondary)" }}>Daily Loss Cap (%)</label>
+                <input className="cy-input cy-tabular" type="number" step={0.5} value={dailyLossLimit} onChange={(e) => setDailyLossLimit(Number(e.target.value))} />
+              </div>
+              <div>
+                <label style={{ fontSize: 11, color: "var(--cy-text-secondary)" }}>Max Drawdown (%)</label>
+                <input className="cy-input cy-tabular" type="number" step={1} value={maxDdLimit} onChange={(e) => setMaxDdLimit(Number(e.target.value))} />
+              </div>
+              <div>
+                <label style={{ fontSize: 11, color: "var(--cy-text-secondary)" }}>Profit Target (%)</label>
+                <input className="cy-input cy-tabular" type="number" step={1} value={profitTarget} onChange={(e) => setProfitTarget(Number(e.target.value))} />
+              </div>
+              <div>
+                <label style={{ fontSize: 11, color: "var(--cy-text-secondary)" }}>Paths (100–2500)</label>
+                <input className="cy-input cy-tabular" type="number" min={100} max={2500} step={100} value={numSims} onChange={(e) => setNumSims(Number(e.target.value))} />
+              </div>
+              <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12 }}>
+                <input type="checkbox" checked={trailingDd} onChange={(e) => setTrailingDd(e.target.checked)} />
+                Trailing HWM DD
+              </label>
+              <button type="button" className="cy-btn cy-btn-primary" disabled={busy} onClick={runMonteCarlo}>
+                {busy ? "Simulating Paths..." : "Run Survival Monte Carlo"}
+              </button>
             </div>
           </div>
 
+          {busy && <div className="cy-card"><CyrvantaLoader label={`Running ${numSims} shuffled Monte Carlo drawdown survival simulations...`} /></div>}
+
+          {!busy && mcReport && (
+            <div className="cy-card">
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8, marginBottom: 14 }}>
+                <h3 style={{ margin: 0, fontSize: 15.5 }}>Survival Verdict: {mcReport.survival_verdict}</h3>
+                <span className="cy-badge cy-badge-neutral">Basis: {mcReport.data_basis}</span>
+              </div>
+              <div className="cy-grid-4 cy-tabular" style={{ marginBottom: 16 }}>
+                <div className="cy-card-elevated">
+                  <div style={{ fontSize: 11, color: "var(--cy-text-secondary)" }}>PASS PROBABILITY</div>
+                  <div style={{ fontSize: 24, fontWeight: 800, color: "#4ADE80" }}>{mcReport.pass_probability_pct}%</div>
+                </div>
+                <div className="cy-card-elevated">
+                  <div style={{ fontSize: 11, color: "var(--cy-text-secondary)" }}>BREACH / BLOWUP RISK</div>
+                  <div style={{ fontSize: 24, fontWeight: 800, color: "#F87171" }}>{mcReport.breach_probability_pct}%</div>
+                  <div style={{ fontSize: 11, color: "var(--cy-text-secondary)" }}>
+                    Daily {mcReport.daily_breach_pct}% · MaxDD {mcReport.max_dd_breach_pct}%
+                  </div>
+                </div>
+                <div className="cy-card-elevated">
+                  <div style={{ fontSize: 11, color: "var(--cy-text-secondary)" }}>MEDIAN FINAL EQUITY</div>
+                  <div style={{ fontSize: 22, fontWeight: 800, color: "#00D5EB" }}>${mcReport.median_final_equity_usd.toLocaleString()}</div>
+                  <div style={{ fontSize: 11, color: "var(--cy-text-secondary)" }}>
+                    P5 ${mcReport.p5_final_equity_usd.toLocaleString()} · P95 ${mcReport.p95_final_equity_usd.toLocaleString()}
+                  </div>
+                </div>
+                <div className="cy-card-elevated">
+                  <div style={{ fontSize: 11, color: "var(--cy-text-secondary)" }}>WORST SIMULATED DD</div>
+                  <div style={{ fontSize: 24, fontWeight: 800, color: "#FBBF24" }}>{mcReport.worst_simulated_drawdown_pct}%</div>
+                  <div style={{ fontSize: 11, color: "var(--cy-text-secondary)" }}>Median DD {mcReport.median_max_drawdown_pct}%</div>
+                </div>
+              </div>
+
+              <div className="cy-table-wrap">
+                <table className="cy-table cy-tabular">
+                  <thead>
+                    <tr>
+                      <th>Trade Step</th>
+                      <th>5th Percentile (Tail Risk)</th>
+                      <th>50th Percentile (Median)</th>
+                      <th>95th Percentile (Upside)</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(mcReport.equity_fan ?? []).map((pt: any) => (
+                      <tr key={pt.trade_step}>
+                        <td>Trade #{pt.trade_step}</td>
+                        <td style={{ color: "#FCA5A5" }}>${pt.p5_equity.toLocaleString()}</td>
+                        <td style={{ fontWeight: 700, color: "#00D5EB" }}>${pt.p50_equity.toLocaleString()}</td>
+                        <td style={{ color: "#86EFAC" }}>${pt.p95_equity.toLocaleString()}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* MODE 2: MULTI-FOLD WALK-FORWARD + BROKER CSV IMPORTER */}
+      {mode === "walk_forward" && (
+        <div style={{ display: "grid", gap: 16 }}>
           <div className="cy-card">
-            <h3 style={{ margin: "0 0 10px", fontSize: 15 }}>
-              Visual Trade-Replay Timeline ({timeline.length} Causal Event Frames)
-            </h3>
-            {timeline.length === 0 ? (
-              <p style={{ fontSize: 13, color: "var(--cy-text-secondary)" }}>No trade events generated in this scenario.</p>
-            ) : (
+            <h3 style={{ margin: "0 0 6px", fontSize: 15.5 }}>Rolling Walk-Forward Validator & Broker CSV OHLCV Importer</h3>
+            <p style={{ margin: "0 0 12px", fontSize: 12.5, color: "var(--cy-text-secondary)" }}>
+              Paste real MT5 / Dukascopy / TradingView M15 OHLCV CSV (columns: <code>timestamp,open,high,low,close,volume</code>) or leave blank to run multi-fold rolling validation on reference bars with overnight swap drag.
+            </p>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: 10, marginBottom: 10, alignItems: "end" }}>
               <div>
-                <input
-                  type="range"
-                  min={0}
-                  max={timeline.length - 1}
-                  value={frameIdx}
-                  onChange={(e) => setFrameIdx(Number(e.target.value))}
-                  style={{ width: "100%", accentColor: "#00D5EB" }}
-                />
-                {activeFrame && (
-                  <div className="cy-card-elevated cy-tabular" style={{ marginTop: 12, fontSize: 13, display: "grid", gap: 6 }}>
-                    <div style={{ display: "flex", justifyContent: "space-between" }}>
-                      <span className="cy-badge cy-badge-cyan">
-                        Frame {frameIdx + 1} / {timeline.length} · {activeFrame.event_type}
-                      </span>
-                      <span>{activeFrame.timestamp?.slice(0, 19).replace("T", " ")} UTC</span>
-                    </div>
-                    <div>
-                      Price: <strong>{activeFrame.close_price}</strong> · Running Equity:{" "}
-                      <strong style={{ color: "#4ade80" }}>${activeFrame.equity_usd}</strong>
-                    </div>
-                    <pre style={{ margin: 0, fontSize: 11.5, color: "#CBD5E1", overflowX: "auto" }}>
-                      {JSON.stringify(activeFrame.details, null, 2)}
-                    </pre>
+                <label style={{ fontSize: 11, color: "var(--cy-text-secondary)" }}>Strategy</label>
+                <select className="cy-select" value={strategyId} onChange={(e) => setStrategyId(e.target.value)}>
+                  {STRATEGIES.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
+                </select>
+              </div>
+              <div>
+                <label style={{ fontSize: 11, color: "var(--cy-text-secondary)" }}>Walk-Forward Folds (2–6)</label>
+                <input className="cy-input" type="number" min={2} max={6} value={wfFolds} onChange={(e) => setWfFolds(Number(e.target.value))} />
+              </div>
+              <div>
+                <label style={{ fontSize: 11, color: "var(--cy-text-secondary)" }}>Capital ($10+)</label>
+                <input className="cy-input" type="number" min={10} value={capital} onChange={(e) => setCapital(Number(e.target.value))} />
+              </div>
+              <button type="button" className="cy-btn cy-btn-primary" disabled={busy} onClick={runWalkForward}>
+                {busy ? "Evaluating Folds..." : "Run Walk-Forward Validation"}
+              </button>
+            </div>
+            <textarea
+              className="cy-input"
+              rows={3}
+              placeholder="Optional: paste real broker OHLCV CSV rows (200+ bars: timestamp,open,high,low,close,volume)..."
+              value={csvText}
+              onChange={(e) => setCsvText(e.target.value)}
+            />
+          </div>
+
+          {busy && <div className="cy-card"><CyrvantaLoader label={`Computing ${wfFolds} chronological in-sample vs out-of-sample walk-forward folds...`} /></div>}
+
+          {!busy && wfReport && (
+            <div className="cy-card">
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8, marginBottom: 12 }}>
+                <h3 style={{ margin: 0, fontSize: 15.5 }}>
+                  Walk-Forward Efficiency: {wfReport.walk_forward_efficiency_ratio} · Overfitting Risk:{" "}
+                  <span style={{ color: wfReport.overfitting_risk === "low" ? "#4ADE80" : "#FBBF24", textTransform: "uppercase" }}>
+                    {wfReport.overfitting_risk}
+                  </span>
+                </h3>
+                <span className="cy-badge cy-badge-cyan">{wfReport.data_source} ({wfReport.total_bars} bars)</span>
+              </div>
+              <div className="cy-table-wrap">
+                <table className="cy-table cy-tabular">
+                  <thead>
+                    <tr>
+                      <th>Fold</th>
+                      <th>Train / Test Bars</th>
+                      <th>IS Return</th>
+                      <th>OOS Return</th>
+                      <th>OOS Trades</th>
+                      <th>OOS Max DD</th>
+                      <th>Swap Drag</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(wfReport.folds ?? []).map((f: any) => (
+                      <tr key={f.fold_index}>
+                        <td style={{ fontWeight: 700 }}>Fold #{f.fold_index}</td>
+                        <td>{f.train_bars} / {f.test_bars}</td>
+                        <td>{f.in_sample.total_return_pct}%</td>
+                        <td style={{ color: f.out_of_sample.total_return_pct >= 0 ? "#4ADE80" : "#F87171", fontWeight: 700 }}>
+                          {f.out_of_sample.total_return_pct}%
+                        </td>
+                        <td>{f.out_of_sample.total_trades}</td>
+                        <td>{f.out_of_sample.max_drawdown_pct}%</td>
+                        <td style={{ color: "#FBBF24" }}>${f.estimated_swap_drag_usd}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* MODE 3: 4-SCENARIO STRESS LAB & CAUSAL REPLAY */}
+      {mode === "stress_lab" && (
+        <div style={{ display: "grid", gap: 16 }}>
+          <div className="cy-card">
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: 10, alignItems: "end" }}>
+              <div>
+                <label style={{ fontSize: 11.5, color: "var(--cy-text-secondary)" }}>Strategy</label>
+                <select className="cy-select" value={strategyId} onChange={(e) => setStrategyId(e.target.value)}>
+                  {STRATEGIES.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
+                </select>
+              </div>
+              <div>
+                <label style={{ fontSize: 11.5, color: "var(--cy-text-secondary)" }}>Capital ($10+)</label>
+                <input className="cy-input" type="number" min={10} value={capital} onChange={(e) => setCapital(Number(e.target.value))} />
+              </div>
+              <div>
+                <label style={{ fontSize: 11.5, color: "var(--cy-text-secondary)" }}>Base Risk %</label>
+                <input className="cy-input" type="number" step={0.25} min={0.25} max={5} value={riskPct} onChange={(e) => setRiskPct(Number(e.target.value))} />
+              </div>
+              <button type="button" className="cy-btn cy-btn-primary" disabled={busy} onClick={runStressLab}>
+                {busy ? "Simulating..." : "Run 4-Scenario Stress Lab"}
+              </button>
+            </div>
+          </div>
+
+          {busy && <div className="cy-card"><CyrvantaLoader label="Executing causal volatility-shock & cost-drag stress scenarios..." /></div>}
+
+          {!busy && stressReport && (
+            <>
+              <div className="cy-card">
+                <h3 style={{ margin: "0 0 10px", fontSize: 15 }}>Scenario & Stress Test Matrix</h3>
+                <div className="cy-table-wrap">
+                  <table className="cy-table cy-tabular">
+                    <thead>
+                      <tr>
+                        <th>Scenario</th>
+                        <th>Trades</th>
+                        <th>Win Rate</th>
+                        <th>Profit Factor</th>
+                        <th>Net P/L</th>
+                        <th>Max DD</th>
+                        <th>Cost Drag</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {stressReport.scenarios.map((sc: any) => (
+                        <tr key={sc.scenario_name}>
+                          <td style={{ fontWeight: 700, color: "#00D5EB" }}>{sc.scenario_name}</td>
+                          <td>{sc.summary.total_trades}</td>
+                          <td>{sc.summary.win_rate_pct}%</td>
+                          <td>{sc.summary.profit_factor}</td>
+                          <td style={{ color: sc.summary.net_pnl_usd >= 0 ? "#4ade80" : "#f87171", fontWeight: 700 }}>
+                            ${sc.summary.net_pnl_usd}
+                          </td>
+                          <td>{sc.summary.max_drawdown_pct}%</td>
+                          <td>${sc.summary.total_cost_drag_usd}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div className="cy-card">
+                <h3 style={{ margin: "0 0 10px", fontSize: 15 }}>
+                  Visual Trade-Replay Timeline ({timeline.length} Causal Event Frames)
+                </h3>
+                {timeline.length === 0 ? (
+                  <p style={{ fontSize: 13, color: "var(--cy-text-secondary)" }}>No trade events generated.</p>
+                ) : (
+                  <div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={timeline.length - 1}
+                      value={frameIdx}
+                      onChange={(e) => setFrameIdx(Number(e.target.value))}
+                      style={{ width: "100%", accentColor: "#00D5EB" }}
+                    />
+                    {activeFrame && (
+                      <div className="cy-card-elevated cy-tabular" style={{ marginTop: 12, fontSize: 13 }}>
+                        <strong>Frame {frameIdx + 1}/{timeline.length} · {activeFrame.event_type}</strong> — Price {activeFrame.close_price} · Equity ${activeFrame.equity_usd}
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
-            )}
-          </div>
-        </>
+            </>
+          )}
+        </div>
       )}
     </AppShell>
   );

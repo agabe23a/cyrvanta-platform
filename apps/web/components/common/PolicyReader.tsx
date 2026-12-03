@@ -143,6 +143,15 @@ export function PolicyReader({ initialKey = "terms_of_service" }: { initialKey?:
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
 
+  const selectPolicy = (key: string) => {
+    setActiveKey(key);
+    if (typeof window !== "undefined" && window.location.pathname === "/legal") {
+      const url = new URL(window.location.href);
+      url.searchParams.set("doc", key);
+      window.history.replaceState(null, "", url.toString());
+    }
+  };
+
   useEffect(() => {
     cyrvantaApi
       .policies()
@@ -200,7 +209,7 @@ export function PolicyReader({ initialKey = "terms_of_service" }: { initialKey?:
               <button
                 key={key}
                 type="button"
-                onClick={() => setActiveKey(key)}
+                onClick={() => selectPolicy(key)}
                 style={{
                   textAlign: "left",
                   display: "flex",

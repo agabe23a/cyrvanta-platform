@@ -20,6 +20,13 @@ from backend.database.models import (
     UserModel,
     WorkspaceModel,
 )
+from backend.database.runtime_store import (
+    append_hash_chain_row,
+    delete_price_alert_row,
+    save_bot_config,
+    upsert_price_alert,
+    upsert_proposal,
+)
 from shared.constants.markets import Timeframe, TradingEnvironment, UserRole, get_instrument_spec
 from shared.models.trading import OrderRequest
 from shared.schemas.trading import (
@@ -40,8 +47,8 @@ logger = get_logger(__name__)
 router = APIRouter(prefix="/api/v1/workspaces/{workspace_id}/trading", tags=["Trading"])
 
 
-def _get_runtime(request: Request, workspace: WorkspaceModel):
-    return request.app.state.runtime_manager.get_or_create(workspace, workspace.risk_config)
+def _get_runtime(request: Request, workspace: WorkspaceModel, db: Session | None = None):
+    return request.app.state.runtime_manager.get_or_create(workspace, workspace.risk_config, db=db)
 
 
 @router.get("/status")
@@ -147,9 +154,31 @@ def submit_order(
     user: UserModel = Depends(require_roles(UserRole.TRADER, UserRole.ADMIN)),
     db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
-    rt = _get_runtime(request, workspace)
+    rt = _get_runtime(request, workspace, db=db)
     tick = rt.broker.get_latest_tick(body.symbol)
     ref_price = tick.ask if body.side.value == "buy" else tick.bid
+
+    # Enforce user-compiled Custom Guardrails BEFORE submitting to Risk Engine (can only tighten safety)
+    m15_bars = rt.broker.get_historical_bars(body.symbol, Timeframe.M15, limit=120)
+    h4_bars = rt.broker.get_historical_bars(body.symbol, Timeframe.H4, limit=80)
+    ctx = rt.intelligence.analyze(body.symbol, m15_bars, h4_bars)
+    guardrail_blocks = rt.guardrails.evaluate(
+        workspace_id=workspace.id, symbol=body.symbol, tick=tick, context=ctx
+    )
+    if guardrail_blocks:
+        record_security_audit(
+            db,
+            action="trading.order.guardrail_block",
+            resource=f"symbol:{body.symbol}",
+            outcome="blocked",
+            user_id=user.id,
+            workspace_id=workspace.id,
+            details={"blocks": guardrail_blocks},
+        )
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=" | ".join(guardrail_blocks),
+        )
 
     order_kwargs: dict[str, Any] = {
         "workspace_id": workspace.id,
@@ -206,10 +235,30 @@ def submit_order(
     )
     db.commit()
 
+    # Append immutable SHA-256 hash-chain link for Strategy Passport proof
+    chain_entry = rt.passport_ledger.append(
+        workspace_id=workspace.id,
+        event_type="order_executed" if approval.approved else "order_rejected",
+        payload={
+            "client_order_id": order.client_order_id,
+            "symbol": order.symbol,
+            "side": order.side.value,
+            "approved": approval.approved,
+            "filled_lots": report.filled_lots,
+            "fill_price": report.fill_price,
+            "audit_id": audit.audit_id,
+        },
+        summary=(
+            f"{order.symbol} {order.side.value.upper()} ({'APPROVED' if approval.approved else 'REJECTED'})"
+        ),
+    )
+    append_hash_chain_row(db, chain_entry)
+
     return {
         "risk_approval": approval.model_dump(mode="json"),
         "execution": report.model_dump(mode="json"),
         "audit_id": audit.audit_id,
+        "passport_entry_hash": chain_entry.entry_hash,
     }
 
 
@@ -297,9 +346,10 @@ def preview_order_risk(
     request: Request,
     workspace: WorkspaceModel = Depends(get_authorized_workspace),
     user: UserModel = Depends(require_roles(UserRole.TRADER, UserRole.ADMIN)),
+    db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
     """Run non-mutating pre-trade Risk Engine calculation & sizing preview (supports $10+ equity)."""
-    rt = _get_runtime(request, workspace)
+    rt = _get_runtime(request, workspace, db=db)
     tick = rt.broker.get_latest_tick(body.symbol)
     ref_price = tick.ask if body.side.value == "buy" else tick.bid
     account = rt.broker.get_account_snapshot(workspace_id=workspace.id)
@@ -396,9 +446,10 @@ def modify_position_sl_tp(
 def bot_status(
     request: Request,
     workspace: WorkspaceModel = Depends(get_authorized_workspace),
+    db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
     """Return Automation Bot Orchestrator configuration, pending proposals & recent cycles."""
-    rt = _get_runtime(request, workspace)
+    rt = _get_runtime(request, workspace, db=db)
     pending = rt.bot_orchestrator.list_proposals(only_pending=True)
     return {
         "workspace_id": workspace.id,
@@ -420,9 +471,10 @@ def update_bot_config(
     db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
     """Update Automation Bot Orchestrator & Live Position Management rules."""
-    rt = _get_runtime(request, workspace)
+    rt = _get_runtime(request, workspace, db=db)
     patch = body.model_dump(exclude_none=True)
     updated = rt.bot_orchestrator.update_config(patch)
+    save_bot_config(db, workspace.id, updated)
     record_security_audit(
         db,
         action="trading.bot.config_update",
@@ -443,8 +495,10 @@ def run_bot_cycle(
     db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
     """Trigger one deterministic bot cycle (manage SL/TP, scan Radar, stage proposals or auto-execute)."""
-    rt = _get_runtime(request, workspace)
+    rt = _get_runtime(request, workspace, db=db)
     report = rt.bot_orchestrator.run_cycle()
+    for p in rt.bot_orchestrator.list_proposals(only_pending=True):
+        upsert_proposal(db, p)
     record_security_audit(
         db,
         action="trading.bot.cycle",
@@ -595,8 +649,9 @@ def workspace_position_calculator(
 def list_price_alerts(
     request: Request,
     workspace: WorkspaceModel = Depends(get_authorized_workspace),
+    db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
-    rt = _get_runtime(request, workspace)
+    rt = _get_runtime(request, workspace, db=db)
     alerts = rt.alert_engine.list_alerts(workspace.id)
     return {
         "count": len(alerts),
@@ -610,8 +665,9 @@ def create_price_alert(
     request: Request,
     workspace: WorkspaceModel = Depends(get_authorized_workspace),
     user: UserModel = Depends(require_roles(UserRole.TRADER, UserRole.ADMIN)),
+    db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
-    rt = _get_runtime(request, workspace)
+    rt = _get_runtime(request, workspace, db=db)
     alert = rt.alert_engine.create(
         workspace_id=workspace.id,
         symbol=body.symbol,
@@ -619,6 +675,7 @@ def create_price_alert(
         threshold=body.threshold,
         note=body.note,
     )
+    upsert_price_alert(db, alert)
     return {"alert": alert.model_dump(mode="json")}
 
 
@@ -628,10 +685,12 @@ def delete_price_alert(
     request: Request,
     workspace: WorkspaceModel = Depends(get_authorized_workspace),
     user: UserModel = Depends(require_roles(UserRole.TRADER, UserRole.ADMIN)),
+    db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
-    rt = _get_runtime(request, workspace)
+    rt = _get_runtime(request, workspace, db=db)
     if not rt.alert_engine.delete(alert_id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Alert not found.")
+    delete_price_alert_row(db, alert_id)
     return {"deleted": True, "alert_id": alert_id}
 
 

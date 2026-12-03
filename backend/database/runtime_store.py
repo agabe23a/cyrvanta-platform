@@ -1,0 +1,231 @@
+"""Database persistence bridge for WorkspaceRuntime (Bot, Proposals, Alerts, Guardrails & Chain)."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from backend.database.models import (
+    AuditHashChainModel,
+    BotStateModel,
+    CustomGuardrailModel,
+    PriceAlertModel,
+    TradeProposalModel,
+)
+from shared.constants.markets import OrderSide
+from shared.utilities.time_utils import ensure_utc
+from trading.analytics.passport import HashChainEntry, VerifiedPassportLedger
+from trading.execution.bot_runner import BotAutomationConfig, PendingTradeProposal
+from trading.market_data.alerts import AlertCondition, PriceAlert
+from trading.risk_engine.custom_guardrails import CustomGuardrailRule
+
+
+def save_bot_config(db: Session, workspace_id: str, config: BotAutomationConfig) -> None:
+    row = db.scalar(select(BotStateModel).where(BotStateModel.workspace_id == workspace_id))
+    payload = config.model_dump_json()
+    if row is None:
+        db.add(BotStateModel(workspace_id=workspace_id, config_json=payload))
+    else:
+        row.config_json = payload
+    db.commit()
+
+
+def load_bot_config(db: Session, workspace_id: str) -> BotAutomationConfig | None:
+    row = db.scalar(select(BotStateModel).where(BotStateModel.workspace_id == workspace_id))
+    if row is None:
+        return None
+    return BotAutomationConfig(**json.loads(row.config_json))
+
+
+def upsert_proposal(db: Session, prop: PendingTradeProposal) -> None:
+    row = db.get(TradeProposalModel, prop.proposal_id)
+    if row is None:
+        db.add(
+            TradeProposalModel(
+                id=prop.proposal_id,
+                workspace_id=prop.workspace_id,
+                symbol=prop.symbol,
+                side=prop.side.value,
+                timeframe=prop.timeframe,
+                strategy_id=prop.strategy_id,
+                strategy_version=prop.strategy_version,
+                entry_price=prop.entry_price,
+                stop_loss=prop.stop_loss,
+                take_profit=prop.take_profit,
+                risk_reward_ratio=prop.risk_reward_ratio,
+                signal_quality_score=prop.signal_quality_score,
+                rationale=prop.rationale,
+                status=prop.status,
+                resolution_note=prop.resolution_note,
+                created_at=prop.created_at,
+            )
+        )
+    else:
+        row.status = prop.status
+        row.resolution_note = prop.resolution_note
+    db.commit()
+
+
+def load_proposals(db: Session, workspace_id: str) -> list[PendingTradeProposal]:
+    rows = db.scalars(select(TradeProposalModel).where(TradeProposalModel.workspace_id == workspace_id)).all()
+    return [
+        PendingTradeProposal(
+            proposal_id=r.id,
+            workspace_id=r.workspace_id,
+            symbol=r.symbol,
+            side=OrderSide(r.side),
+            timeframe=r.timeframe,
+            strategy_id=r.strategy_id,
+            strategy_version=r.strategy_version,
+            entry_price=r.entry_price,
+            stop_loss=r.stop_loss,
+            take_profit=r.take_profit,
+            risk_reward_ratio=r.risk_reward_ratio,
+            signal_quality_score=r.signal_quality_score,
+            rationale=r.rationale,
+            status=r.status,
+            resolution_note=r.resolution_note,
+            created_at=ensure_utc(r.created_at),
+        )
+        for r in rows
+    ]
+
+
+def upsert_price_alert(db: Session, alert: PriceAlert) -> None:
+    row = db.get(PriceAlertModel, alert.alert_id)
+    if row is None:
+        db.add(
+            PriceAlertModel(
+                id=alert.alert_id,
+                workspace_id=alert.workspace_id,
+                symbol=alert.symbol,
+                condition=alert.condition.value,
+                threshold=alert.threshold,
+                note=alert.note,
+                active=alert.active,
+                triggered=alert.triggered,
+                triggered_at=alert.triggered_at,
+                triggered_value=alert.triggered_value,
+                created_at=alert.created_at,
+            )
+        )
+    else:
+        row.active = alert.active
+        row.triggered = alert.triggered
+        row.triggered_at = alert.triggered_at
+        row.triggered_value = alert.triggered_value
+    db.commit()
+
+
+def delete_price_alert_row(db: Session, alert_id: str) -> None:
+    row = db.get(PriceAlertModel, alert_id)
+    if row is not None:
+        db.delete(row)
+        db.commit()
+
+
+def load_price_alerts(db: Session, workspace_id: str) -> list[PriceAlert]:
+    rows = db.scalars(select(PriceAlertModel).where(PriceAlertModel.workspace_id == workspace_id)).all()
+    return [
+        PriceAlert(
+            alert_id=r.id,
+            workspace_id=r.workspace_id,
+            symbol=r.symbol,
+            condition=AlertCondition(r.condition),
+            threshold=r.threshold,
+            note=r.note,
+            active=r.active,
+            triggered=r.triggered,
+            triggered_at=ensure_utc(r.triggered_at) if r.triggered_at else None,
+            triggered_value=r.triggered_value,
+            created_at=ensure_utc(r.created_at),
+        )
+        for r in rows
+    ]
+
+
+def save_guardrail_row(db: Session, rule: CustomGuardrailRule) -> None:
+    row = db.get(CustomGuardrailModel, rule.rule_id)
+    if row is None:
+        db.add(
+            CustomGuardrailModel(
+                id=rule.rule_id,
+                workspace_id=rule.workspace_id,
+                raw_text=rule.raw_text,
+                rule_json=rule.model_dump_json(),
+                enabled=rule.enabled,
+                created_at=rule.created_at,
+            )
+        )
+    else:
+        row.rule_json = rule.model_dump_json()
+        row.enabled = rule.enabled
+    db.commit()
+
+
+def delete_guardrail_row(db: Session, rule_id: str) -> None:
+    row = db.get(CustomGuardrailModel, rule_id)
+    if row is not None:
+        db.delete(row)
+        db.commit()
+
+
+def load_guardrail_rows(db: Session, workspace_id: str) -> list[CustomGuardrailRule]:
+    rows = db.scalars(
+        select(CustomGuardrailModel).where(CustomGuardrailModel.workspace_id == workspace_id)
+    ).all()
+    return [CustomGuardrailRule(**json.loads(r.rule_json)) for r in rows]
+
+
+def append_hash_chain_row(db: Session, entry: HashChainEntry) -> None:
+    db.add(
+        AuditHashChainModel(
+            workspace_id=entry.workspace_id,
+            seq=entry.seq,
+            event_type=entry.event_type,
+            payload_hash=entry.payload_hash,
+            prev_hash=entry.prev_hash,
+            entry_hash=entry.entry_hash,
+            summary=entry.summary[:255],
+            created_at=entry.timestamp,
+        )
+    )
+    db.commit()
+
+
+def hydrate_passport_ledger(db: Session, workspace_id: str, ledger: VerifiedPassportLedger) -> None:
+    rows = db.scalars(
+        select(AuditHashChainModel)
+        .where(AuditHashChainModel.workspace_id == workspace_id)
+        .order_by(AuditHashChainModel.seq.asc())
+    ).all()
+    if not rows:
+        return
+    ledger._entries = [
+        HashChainEntry(
+            seq=r.seq,
+            timestamp=ensure_utc(r.created_at),
+            workspace_id=r.workspace_id,
+            event_type=r.event_type,
+            payload_hash=r.payload_hash,
+            prev_hash=r.prev_hash,
+            entry_hash=r.entry_hash,
+            summary=r.summary,
+        )
+        for r in rows
+    ]
+
+
+def persistence_summary(db: Session, workspace_id: str) -> dict[str, Any]:
+    return {
+        "bot_state_persisted": db.scalar(
+            select(BotStateModel).where(BotStateModel.workspace_id == workspace_id)
+        )
+        is not None,
+        "persisted_proposals": len(load_proposals(db, workspace_id)),
+        "persisted_alerts": len(load_price_alerts(db, workspace_id)),
+        "persisted_guardrails": len(load_guardrail_rows(db, workspace_id)),
+    }
