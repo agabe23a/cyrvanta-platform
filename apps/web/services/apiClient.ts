@@ -655,4 +655,8 @@ export const cyrvantaApi = {
       method: "POST",
       token,
     }),
+  mt5ConnectorScript: (platform: "windows_bat" | "windows_ps1" = "windows_bat") =>
+    apiFetch<{ platform: string; filename: string; content: string; instructions: string }>(
+      `/api/v1/brokers/mt5-connector-script?platform=${encodeURIComponent(platform)}`,
+    ),
 };

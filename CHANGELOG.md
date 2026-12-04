@@ -2,6 +2,20 @@
 
 All notable changes to the CYRVANTA platform are documented in this file.
 
+## [1.2.1] — 2026-12-05 — All 7 Blind-Spot Closures, Re-Audit Refactor & Institutional Copy Polish
+
+### Added — Blind-Spot Closures (#1 through #7)
+- **Zero-Friction MT5 Onboarding (`#1`)**: Added 1-click Windows MT5 Connector launchers (`scripts/mt5_windows_connector.bat`, `scripts/mt5_windows_connector.ps1`), downloadable via `GET /api/v1/brokers/mt5-connector-script` and Settings Hub, plus MetaAPI-compatible `CloudMT5BridgeAdapter` (`trading/brokers/mt5/cloud_mt5_adapter.py`) with strict DEMO enforcement.
+- **Multi-Symbol Live WebSocket Streaming (`#2`)**: Upgraded `/api/v1/ws/{workspace_id}` and `useWorkspaceStream.ts` to stream live multi-symbol `ticks` (`EURUSD, GBPUSD, USDJPY, XAUUSD, US100, BTCUSD` + dynamic client subscribe) directly into `/trade`, `/markets`, and `/radar`.
+- **Interactive Execution Overlay Chart (`#3`)**: Built `ExecutionOverlayChart.tsx` rendering live OHLC candles with Bid/Ask, proposed Entry/SL/TP shaded zones, and open-position / 4-Leg Scalp Burst lines alongside TradingView Chart on `/trade`, plus fixed multi-asset `pip_size` pricing on `/trade` for Gold, Indices, Oil & Crypto.
+- **Background A+ Browser Push & PWA Manifest (`#4`)**: Extended `useAPlusSound.ts` with native OS `Notification` alerts (strictly Grade `A+` only) and added `apps/web/public/manifest.json` linked in `layout.tsx`.
+- **Email Verification Banner (`#5`)**: Added a sleek dismissible verification reminder in `AppShell.tsx` for unverified non-demo accounts.
+- **Alembic Baseline Migration (`#6`)**: Generated and verified versioned baseline migration `backend/database/migrations/versions/8cb4e5167850_initial_cyrvanta_schema.py` covering all 23 SQLAlchemy tables (`alembic upgrade head`).
+- **Desktop Architecture Spec (`#7`)**: Documented Tauri v2 desktop wrapper architecture in `apps/desktop/README.md`.
+
+### Refactored — Institutional Copy & OpenAPI Polish
+- Scrubbed all internal dev-milestone phrasing (`V2.2`, `Target-Spec`, `Rival Innovation #`, `Innovative Feature #`) from OpenAPI route tags, backend docstrings, and frontend source files, locked permanently with regression guard #13 in `tests/frontend/verify_web_ui.mjs`.
+
 ## [1.2.0] — 2026-12-05 — Rival Innovations #1 & #5, Smart A+ 4-Leg Scalp Burst, A+-Only Sound, Iconic Crest Logo, Easy Broker Connect & Forgot-Password Flow
 
 ### Added — Veteran-Trader Rival Innovations #1 & #5

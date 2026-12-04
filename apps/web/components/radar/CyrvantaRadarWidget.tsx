@@ -15,6 +15,7 @@ import {
   Zap,
   Volume2,
   VolumeX,
+  Bell,
   Layers,
 } from "lucide-react";
 import { CyrvantaLogo } from "@/components/common/CyrvantaLogo";
@@ -70,7 +71,14 @@ export function CyrvantaRadarWidget({
   const radarRef = useRef<HTMLDivElement>(null);
   const inView = useInView(radarRef);
   const reduced = useReducedMotion();
-  const { soundEnabled, toggleSound, playAPlusChime } = useAPlusSound();
+  const {
+    soundEnabled,
+    toggleSound,
+    playAPlusChime,
+    pushEnabled,
+    togglePushNotifications,
+    notifyAPlusSetup,
+  } = useAPlusSound();
   const seenAPlusRef = useRef<Set<string>>(new Set());
   const [selectedSymbol, setSelectedSymbol] = useState<string | null>(null);
   const [strictOnly, setStrictOnly] = useState(true);
@@ -84,22 +92,25 @@ export function CyrvantaRadarWidget({
   const gradeCounts = scanData?.grade_counts ?? { "A+": 0, A: 0, B: 0, Monitoring: 0 };
   const isActivelySweeping = status === "scanning" && inView && !reduced;
 
-  // Trigger audio chime STRICTLY for newly detected Grade A+ setups (never A, B, or Monitoring)
+  // Trigger audio chime + background OS notification STRICTLY for newly detected Grade A+ setups
   useEffect(() => {
-    let foundNewAPlus = false;
+    const newAPlus: any[] = [];
     for (const o of opportunities) {
       if (o?.setup_grade === "A+" && o?.recommended_side && o.recommended_side !== "neutral") {
         const key = `${o.symbol}:${o.recommended_side}`;
         if (!seenAPlusRef.current.has(key)) {
           seenAPlusRef.current.add(key);
-          foundNewAPlus = true;
+          newAPlus.push(o);
         }
       }
     }
-    if (foundNewAPlus) {
+    if (newAPlus.length > 0) {
       playAPlusChime();
+      for (const item of newAPlus.slice(0, 2)) {
+        notifyAPlusSetup(item.symbol, item.recommended_side, Number(item.confluence_pct ?? 85));
+      }
     }
-  }, [opportunities, playAPlusChime]);
+  }, [opportunities, playAPlusChime, notifyAPlusSetup]);
 
   // Auto-focus highest-graded active setup around the spinning Radar dial unless user clicked a specific blip
   const activeItem = useMemo(() => {
@@ -207,6 +218,20 @@ export function CyrvantaRadarWidget({
             >
               {soundEnabled ? <Volume2 size={13} color="#4ADE80" /> : <VolumeX size={13} color="#94A3B8" />}
               {soundEnabled ? "A+ Sound: ON" : "A+ Sound: OFF"}
+            </button>
+            <button
+              type="button"
+              className="cy-btn cy-btn-secondary"
+              style={{
+                padding: "7px 11px",
+                fontSize: 12,
+                borderColor: pushEnabled ? "rgba(0,213,235,0.5)" : undefined,
+              }}
+              onClick={() => togglePushNotifications()}
+              title="Background OS desktop push notifications strictly for Grade A+ confirmed setups"
+            >
+              <Bell size={12} color={pushEnabled ? "#00D5EB" : "#94A3B8"} />
+              {pushEnabled ? "A+ Push: ON" : "A+ Push: OFF"}
             </button>
             <button
               type="button"

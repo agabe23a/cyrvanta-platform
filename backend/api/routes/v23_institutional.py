@@ -125,6 +125,34 @@ def list_top_brokers_directory() -> dict[str, Any]:
     }
 
 
+@router.get("/brokers/mt5-connector-script")
+def get_mt5_connector_launcher(platform: str = "windows_bat") -> dict[str, Any]:
+    """Return the 1-click Windows MT5 Connector launcher script for non-technical broker onboarding."""
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[3]
+    script_map = {
+        "windows_bat": ("mt5_windows_connector.bat", root / "scripts" / "mt5_windows_connector.bat"),
+        "windows_ps1": ("mt5_windows_connector.ps1", root / "scripts" / "mt5_windows_connector.ps1"),
+    }
+    filename, path = script_map.get(platform, script_map["windows_bat"])
+    if not path.is_file():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="MT5 connector script unavailable.",
+        )
+    return {
+        "platform": platform,
+        "filename": filename,
+        "content": path.read_text(encoding="utf-8"),
+        "cloud_gateway_supported": True,
+        "instructions": (
+            "Save and double-click on the Windows machine running MetaTrader 5 (Demo account logged in), "
+            "or connect directly using a Cloud MT5 Gateway token with zero local setup."
+        ),
+    }
+
+
 @router.post("/workspaces/{workspace_id}/brokers/{connection_id}/import-symbols")
 def import_broker_symbols(
     connection_id: str,

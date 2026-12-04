@@ -1,4 +1,4 @@
-"""V2.2 API Routes: Real Data Failover, FX Converter, FRED, 4 Innovative Engines & Worker."""
+"""Institutional Quantitative Intelligence, Multi-Provider Data Failover, FX Conversion & Worker Routes."""
 
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ from trading.backtesting.walk_forward import parse_ohlcv_csv
 from trading.brokers.simulated_demo import SimulatedDemoBrokerAdapter
 from trading.market_data.historical import generate_synthetic_eurusd_m15
 
-router = APIRouter(prefix="/api/v1", tags=["V2.2 Intelligence, Real Data & Quant Engines"])
+router = APIRouter(prefix="/api/v1", tags=["Quantitative Intelligence, Data Failover & Governance"])
 
 
 def _get_rt(request: Request, workspace: WorkspaceModel, db: Session | None = None):
@@ -240,7 +240,7 @@ def fred_macro_indicators(
     return rt.fred_adapter.fetch_macro_indicators()
 
 
-# --- 3. Innovative Feature #1: Cryptographically Verified Strategy Passport ---
+# --- 3. Cryptographically Verified Strategy Passport ---
 
 
 @router.get("/workspaces/{workspace_id}/passport")
@@ -275,7 +275,7 @@ def verify_public_strategy_passport(passport_id: str, request: Request) -> dict[
     return {"verified": found.chain_verified, "passport": found.model_dump(mode="json")}
 
 
-# --- 4. Innovative Feature #2: Regime-Adaptive Meta-Allocator ---
+# --- 4. Regime-Adaptive Meta-Allocator ---
 
 
 @router.get("/workspaces/{workspace_id}/strategies/meta-allocation")
@@ -298,7 +298,7 @@ def strategy_meta_allocation(
     return report.model_dump(mode="json")
 
 
-# --- 5. Innovative Feature #3: Prop-Firm & Drawdown Survival Monte Carlo ---
+# --- 5. Prop-Firm & Drawdown Survival Monte Carlo ---
 
 
 @router.post("/workspaces/{workspace_id}/strategies/monte-carlo")
@@ -341,7 +341,7 @@ def run_monte_carlo_survival(
     return report.model_dump(mode="json")
 
 
-# --- 6. Innovative Feature #4: Devil's Advocate Pre-Trade Copilot & Custom Guardrails ---
+# --- 6. Devil's Advocate Pre-Trade Copilot & Custom Guardrails ---
 
 
 @router.post("/workspaces/{workspace_id}/trading/devils-advocate")

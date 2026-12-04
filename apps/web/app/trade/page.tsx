@@ -4,17 +4,21 @@ import React, { useCallback, useEffect, useState } from "react";
 import { Bell, Calculator, Trash2, RefreshCw, ShieldAlert, ArrowLeftRight, Zap } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
 import { TradingViewChart } from "@/components/charts/TradingViewChart";
+import { ExecutionOverlayChart } from "@/components/charts/ExecutionOverlayChart";
 import { CyrvantaLoader } from "@/components/motion/CyrvantaLoader";
 import { TapToTradeModal } from "@/components/trade/TapToTradeModal";
 import { cyrvantaApi } from "@/services/apiClient";
 import { useAuth } from "@/hooks/useAuth";
 import { useUrlParam } from "@/hooks/useUrlParam";
+import { useWorkspaceStream } from "@/hooks/useWorkspaceStream";
 
 export default function TradePage() {
   const { token, activeWorkspace } = useAuth();
   const [symbol, setSymbol] = useUrlParam<string>("symbol", "EURUSD");
+  const [chartMode, setChartMode] = useState<"overlay" | "tradingview">("overlay");
   const [tapModalOpen, setTapModalOpen] = useState(false);
   const [tapInitialInput, setTapInitialInput] = useState("");
+  const stream = useWorkspaceStream(token, activeWorkspace?.id ?? null, [symbol]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -82,18 +86,26 @@ export default function TradePage() {
     loadMarket().catch(() => {});
   }, [loadMarket]);
 
+  const liveTick = stream.ticks[symbol.toUpperCase()] ?? tick;
+
   const computeSlTpPrices = useCallback(() => {
-    if (!tick) return null;
-    const pipSize = symbol.endsWith("JPY") ? 0.01 : 0.0001;
-    const digits = symbol.endsWith("JPY") ? 3 : 5;
-    const ref = side === "buy" ? tick.ask : tick.bid;
+    if (!liveTick) return null;
+    const pipSize =
+      Number(liveTick.pip_size) > 0
+        ? Number(liveTick.pip_size)
+        : symbol.endsWith("JPY")
+          ? 0.01
+          : 0.0001;
+    const digits = pipSize >= 1 ? 2 : pipSize >= 0.1 ? 2 : pipSize >= 0.01 ? 3 : 5;
+    const ref = side === "buy" ? liveTick.ask : liveTick.bid;
     const sl = side === "buy" ? ref - slPips * pipSize : ref + slPips * pipSize;
     const tp = side === "buy" ? ref + tpPips * pipSize : ref - tpPips * pipSize;
     return {
       stop_loss: Number(sl.toFixed(digits)),
       take_profit: Number(tp.toFixed(digits)),
+      pip_size: pipSize,
     };
-  }, [tick, symbol, side, slPips, tpPips]);
+  }, [liveTick, symbol, side, slPips, tpPips]);
 
   useEffect(() => {
     const prices = computeSlTpPrices();
@@ -157,8 +169,42 @@ export default function TradePage() {
     >
       <div className="cy-grid-dashboard">
         <div className="cy-card">
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10, flexWrap: "wrap", gap: 8 }}>
+            <div style={{ display: "flex", gap: 6 }}>
+              <button
+                type="button"
+                className={`cy-btn ${chartMode === "overlay" ? "cy-btn-primary" : "cy-btn-secondary"}`}
+                style={{ padding: "5px 10px", fontSize: 12 }}
+                onClick={() => setChartMode("overlay")}
+              >
+                Live Execution Overlay (SL/TP/Positions)
+              </button>
+              <button
+                type="button"
+                className={`cy-btn ${chartMode === "tradingview" ? "cy-btn-primary" : "cy-btn-secondary"}`}
+                style={{ padding: "5px 10px", fontSize: 12 }}
+                onClick={() => setChartMode("tradingview")}
+              >
+                TradingView Chart
+              </button>
+            </div>
+            <span className={`cy-badge ${stream.connected ? "cy-badge-green" : "cy-badge-neutral"}`} style={{ fontSize: 10.5 }}>
+              {stream.connected ? "WS LIVE TICKS" : "REST SNAPSHOT"}
+            </span>
+          </div>
           {loadingMarket && bars.length === 0 ? (
             <CyrvantaLoader label={`Fetching live ${symbol} M15 candles & multi-provider failover quote...`} />
+          ) : chartMode === "overlay" ? (
+            <ExecutionOverlayChart
+              symbol={symbol}
+              bars={bars}
+              livePrice={liveTick ? (side === "buy" ? liveTick.ask : liveTick.bid) : null}
+              proposedSide={side}
+              proposedSl={computeSlTpPrices()?.stop_loss ?? null}
+              proposedTp={computeSlTpPrices()?.take_profit ?? null}
+              openPositions={stream.openPositions}
+              height={420}
+            />
           ) : (
             <TradingViewChart symbol={symbol} timeframe="M15" bars={bars} height={440} />
           )}
@@ -198,12 +244,17 @@ export default function TradePage() {
             </select>
           </div>
 
-          {tick && (
+          {liveTick && (
             <div className="cy-card-elevated cy-tabular" style={{ display: "flex", justifyContent: "space-between", fontSize: 13 }}>
-              <span>Bid: <strong>{tick.bid}</strong></span>
-              <span>Ask: <strong>{tick.ask}</strong></span>
+              <span>Bid: <strong>{liveTick.bid}</strong></span>
+              <span>Ask: <strong>{liveTick.ask}</strong></span>
               <span style={{ color: "#00D5EB" }}>
-                Spread: {((tick.ask - tick.bid) / (symbol.endsWith("JPY") ? 0.01 : 0.0001)).toFixed(1)}p
+                Spread:{" "}
+                {(
+                  (liveTick.ask - liveTick.bid) /
+                  (Number(liveTick.pip_size) > 0 ? Number(liveTick.pip_size) : symbol.endsWith("JPY") ? 0.01 : 0.0001)
+                ).toFixed(1)}
+                p
               </span>
             </div>
           )}
@@ -261,7 +312,7 @@ export default function TradePage() {
             </div>
           )}
 
-          {/* Innovative Feature #4A: Devil's Advocate Pre-Trade Challenge */}
+          {/* Devil's Advocate Pre-Trade Challenge */}
           <button type="button" className="cy-btn cy-btn-secondary" disabled={daBusy} onClick={runDevilsAdvocate}>
             <ShieldAlert size={14} color="#F59E0B" />{" "}
             {daBusy ? "Challenging Trade Assumptions..." : "Run Devil's Advocate Pre-Trade Challenge"}

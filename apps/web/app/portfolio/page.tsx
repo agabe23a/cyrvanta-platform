@@ -101,7 +101,7 @@ export default function PortfolioPage() {
             </div>
           </div>
 
-          {/* Rival Innovation #5: Human-in-the-Loop Hybrid Copilot & Prop-Shield Multi-Account Copier */}
+          {/* Human-in-the-Loop Hybrid Copilot & Prop-Shield Multi-Account Copier */}
           {copilot && (
             <div className="cy-grid-2" style={{ marginBottom: 16 }}>
               <div className="cy-card" style={{ borderColor: "rgba(0,213,235,0.38)" }}>

@@ -188,3 +188,26 @@ test("Innovations #1 & #5 + A+ Sound + Easy Broker Connect + Forgot Password wir
   const settings = readWeb("app/settings/page.tsx");
   assert.match(settings, /showAdvancedBroker/);
 });
+
+test("Blind-Spot Closure #13: Overlay Chart, Multi-Symbol WS, A+ Push/PWA, Email Banner & Institutional Copy Clean", () => {
+  assert.equal(fs.existsSync(path.join(WEB_ROOT, "components/charts/ExecutionOverlayChart.tsx")), true);
+  assert.equal(fs.existsSync(path.join(WEB_ROOT, "public/manifest.json")), true);
+  const layout = readWeb("app/layout.tsx");
+  assert.match(layout, /manifest:\s*"\/manifest\.json"/);
+  const shell = readWeb("components/layout/AppShell.tsx");
+  assert.match(shell, /Email verification pending/);
+  const soundHook = readWeb("hooks/useAPlusSound.ts");
+  assert.match(soundHook, /notifyAPlusSetup/);
+  assert.match(soundHook, /Notification/);
+  for (const p of ["app/trade/page.tsx", "app/markets/page.tsx", "app/radar/page.tsx"]) {
+    assert.match(readWeb(p), /useWorkspaceStream/, `${p} must stream live multi-symbol ticks`);
+  }
+  // Ensure zero unprofessional / internal milestone jargon remains in UI source
+  const forbidden = ["Rival Innovation #", "Innovative Feature #", "V2.2 Intelligence"];
+  for (const file of walkFiles(path.join(WEB_ROOT, "app")).concat(walkFiles(path.join(WEB_ROOT, "components")))) {
+    const txt = fs.readFileSync(file, "utf8");
+    for (const bad of forbidden) {
+      assert.equal(txt.includes(bad), false, `Internal dev phrasing '${bad}' found in ${file}`);
+    }
+  }
+});

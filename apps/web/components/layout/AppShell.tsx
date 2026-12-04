@@ -148,6 +148,7 @@ export function AppShell({
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [demoBusy, setDemoBusy] = useState(false);
   const [demoErr, setDemoErr] = useState<string | null>(null);
+  const [verifyDismissed, setVerifyDismissed] = useState(false);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -501,7 +502,44 @@ export function AppShell({
           </div>
         </header>
 
-        <main className="cy-content cy-animate-in">{children}</main>
+        <main className="cy-content cy-animate-in">
+          {user && !user.email_verified && !user.email.endsWith("@cyrvanta.demo") && !verifyDismissed && (
+            <div
+              role="status"
+              className="cy-card-elevated"
+              style={{
+                marginBottom: 14,
+                padding: "9px 14px",
+                borderColor: "rgba(245,158,11,0.45)",
+                background: "rgba(245,158,11,0.08)",
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                flexWrap: "wrap",
+                gap: 10,
+                fontSize: 12.5,
+              }}
+            >
+              <span style={{ color: "#FDE68A" }}>
+                <strong>Email verification pending:</strong> Verify <code>{user.email}</code> to unlock full
+                security recovery &amp; alert delivery.
+              </span>
+              <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                <Link href="/settings?tab=security" className="cy-btn cy-btn-secondary" style={{ padding: "4px 10px", fontSize: 11.5 }}>
+                  Verify in Security Settings
+                </Link>
+                <button
+                  type="button"
+                  onClick={() => setVerifyDismissed(true)}
+                  style={{ background: "none", border: "none", color: "#94A3B8", cursor: "pointer", fontSize: 11.5 }}
+                >
+                  Dismiss
+                </button>
+              </div>
+            </div>
+          )}
+          {children}
+        </main>
       </div>
 
       {/* Mobile Fixed 5-Tab Bottom Navigation */}

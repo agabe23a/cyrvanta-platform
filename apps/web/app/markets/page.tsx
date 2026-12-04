@@ -8,9 +8,13 @@ import { CyrvantaLoader } from "@/components/motion/CyrvantaLoader";
 import { cyrvantaApi } from "@/services/apiClient";
 import { useAuth } from "@/hooks/useAuth";
 import { useUrlParam } from "@/hooks/useUrlParam";
+import { useWorkspaceStream } from "@/hooks/useWorkspaceStream";
+
+const LIVE_TICKER_SYMBOLS = ["EURUSD", "GBPUSD", "USDJPY", "XAUUSD", "US100", "BTCUSD"];
 
 export default function MarketsPage() {
   const { token, activeWorkspace } = useAuth();
+  const stream = useWorkspaceStream(token, activeWorkspace?.id ?? null, LIVE_TICKER_SYMBOLS);
   const [tz, setTz] = useUrlParam<string>("tz", "UTC");
   const [group, setGroup] = useUrlParam<string>("group", "majors");
   const [catFilter, setCatFilter] = useState<string>("all");
@@ -71,6 +75,41 @@ export default function MarketsPage() {
           <Newspaper size={14} /> News Intelligence
         </Link>
       </div>
+
+      {/* Live Multi-Asset WebSocket Quote Strip */}
+      {Object.keys(stream.ticks).length > 0 && (
+        <div
+          className="cy-card cy-tabular"
+          style={{
+            marginBottom: 14,
+            padding: "10px 14px",
+            display: "grid",
+            gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))",
+            gap: 8,
+          }}
+        >
+          {LIVE_TICKER_SYMBOLS.map((sym) => {
+            const t = stream.ticks[sym];
+            if (!t) return null;
+            return (
+              <Link
+                key={sym}
+                href={`/trade?symbol=${sym}`}
+                className="cy-card-elevated"
+                style={{ padding: "7px 9px", fontSize: 11.5, display: "flex", flexDirection: "column", gap: 2 }}
+              >
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                  <strong>{sym}</strong>
+                  <span style={{ color: "#00D5EB", fontSize: 10.5 }}>{t.spread_pips}p</span>
+                </div>
+                <div style={{ color: "#E2E8F0", fontWeight: 700 }}>
+                  {t.bid} <span style={{ color: "var(--cy-text-secondary)", fontWeight: 400 }}>/ {t.ask}</span>
+                </div>
+              </Link>
+            );
+          })}
+        </div>
+      )}
 
       {loading && !sessions ? (
         <div className="cy-card"><CyrvantaLoader label="Computing global FX sessions, currency strength, heatmap, correlations & FRED macro..." /></div>

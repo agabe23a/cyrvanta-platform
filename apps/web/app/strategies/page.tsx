@@ -280,7 +280,7 @@ export default function StrategiesPage() {
             )}
           </div>
 
-          {/* Innovative Feature #2: Regime-Adaptive Meta-Allocator */}
+          {/* Regime-Adaptive Meta-Allocator */}
           {metaAlloc && (
             <div className="cy-card" style={{ marginBottom: 16, borderColor: "rgba(0,213,235,0.35)" }}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, marginBottom: 12 }}>

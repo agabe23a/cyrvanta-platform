@@ -56,7 +56,7 @@ export default function AnalyticsPage() {
         <div className="cy-card"><CyrvantaLoader label="Computing gross vs net analytics, cost attribution & SHA-256 Strategy Passport..." /></div>
       ) : (
         <>
-      {/* Innovative Feature #1: Cryptographically Verified Strategy Passport */}
+      {/* Cryptographically Verified Strategy Passport */}
       {passport && (
         <div className="cy-card" style={{ marginBottom: 16, borderColor: "rgba(34,197,94,0.4)" }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, marginBottom: 10 }}>
@@ -92,7 +92,7 @@ export default function AnalyticsPage() {
         </div>
       )}
 
-      {/* Rival Innovation #3A: Trade Autopsy Behavioral Edge Forensics */}
+      {/* Trade Autopsy Behavioral Edge Forensics */}
       {autopsy && (
         <div className="cy-card" style={{ marginBottom: 16 }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8, marginBottom: 10 }}>
@@ -121,7 +121,7 @@ export default function AnalyticsPage() {
         </div>
       )}
 
-      {/* Rival Innovation #1: Shadow Playbook Counterfactual Twin & MAE/MFE Forensics */}
+      {/* Shadow Playbook Counterfactual Twin & MAE/MFE Forensics */}
       {shadow && (
         <div className="cy-card" style={{ marginBottom: 16, borderColor: "rgba(0,213,235,0.38)" }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8, marginBottom: 10 }}>

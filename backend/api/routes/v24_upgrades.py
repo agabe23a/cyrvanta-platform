@@ -1,5 +1,5 @@
-"""Additive Target-Spec API Routes: Multi-Timeframe Voting Engine, Optional Adaptive Learner,
-Tap-to-Trade Signal Parser/Builder/Executor & 6 Specialist Desks Coordinator.
+"""Institutional Multi-Timeframe Voting, Adaptive Learner, Tap-to-Trade, Specialist Desks,
+Shadow Playbook, Hybrid Copilot & Smart A+ Scalp Burst API Routes.
 """
 
 from __future__ import annotations

@@ -176,7 +176,7 @@ export default function RiskCentrePage() {
         </div>
       )}
 
-      {/* Rival Innovation #3B: One-Click Prop-Firm Compliance Shield */}
+      {/* One-Click Prop-Firm Compliance Shield */}
       {propData?.profiles && (
         <div className="cy-card" style={{ marginBottom: 16, borderColor: "rgba(0,213,235,0.35)" }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8, marginBottom: 10 }}>
@@ -229,7 +229,7 @@ export default function RiskCentrePage() {
         </div>
       )}
 
-      {/* Rival Innovation #2: Cross-Asset Correlation & Hidden Exposure Shield */}
+      {/* Cross-Asset Correlation & Hidden Exposure Shield */}
       {corrShield && (
         <div className="cy-card" style={{ marginBottom: 16 }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, marginBottom: 10 }}>
@@ -410,7 +410,7 @@ export default function RiskCentrePage() {
         </div>
       </div>
 
-      {/* Innovative Feature #4B: Natural-Language Custom Risk Guardrails Compiler */}
+      {/* Natural-Language Custom Risk Guardrails Compiler */}
       <div className="cy-card" style={{ marginBottom: 16, borderColor: "rgba(0,213,235,0.35)" }}>
         <h3 style={{ margin: "0 0 6px", fontSize: 15, display: "flex", alignItems: "center", gap: 7 }}>
           <Sparkles size={15} color="#00D5EB" /> Plain-English Custom Risk Guardrails (DB-Persisted & Server-Enforced)

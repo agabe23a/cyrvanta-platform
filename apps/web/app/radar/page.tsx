@@ -8,10 +8,14 @@ import { CyrvantaRadarWidget } from "@/components/radar/CyrvantaRadarWidget";
 import { CyrvantaLoader } from "@/components/motion/CyrvantaLoader";
 import { cyrvantaApi } from "@/services/apiClient";
 import { useAuth } from "@/hooks/useAuth";
+import { useWorkspaceStream } from "@/hooks/useWorkspaceStream";
+
+const RADAR_STREAM_BENCHMARKS = ["EURUSD", "GBPUSD", "USDJPY", "XAUUSD", "US100", "BTCUSD"];
 
 export default function RadarPage() {
   const router = useRouter();
   const { token, activeWorkspace } = useAuth();
+  const stream = useWorkspaceStream(token, activeWorkspace?.id ?? null, RADAR_STREAM_BENCHMARKS);
   const [scan, setScan] = useState<any>(null);
   const [config, setConfig] = useState<any>(null);
   const [bursts, setBursts] = useState<any[]>([]);
@@ -56,6 +60,34 @@ export default function RadarPage() {
           }}
         >
           {notice.text}
+        </div>
+      )}
+
+      {/* Live Multi-Asset WebSocket Quote Strip */}
+      {Object.keys(stream.ticks).length > 0 && (
+        <div
+          className="cy-card-elevated cy-tabular"
+          style={{
+            marginBottom: 14,
+            padding: "8px 12px",
+            display: "flex",
+            gap: 14,
+            flexWrap: "wrap",
+            alignItems: "center",
+            fontSize: 11.5,
+          }}
+        >
+          <span className="cy-badge cy-badge-green" style={{ fontSize: 10 }}>WS STREAM</span>
+          {RADAR_STREAM_BENCHMARKS.map((sym) => {
+            const t = stream.ticks[sym];
+            if (!t) return null;
+            return (
+              <span key={sym}>
+                <strong>{sym}</strong> {t.bid}{" "}
+                <span style={{ color: "#00D5EB" }}>({t.spread_pips}p)</span>
+              </span>
+            );
+          })}
         </div>
       )}
 

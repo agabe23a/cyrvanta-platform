@@ -1,4 +1,4 @@
-"""FastAPI application factory with lifespan 24/7 daemon, WebSockets, Observatory & V2.2 routes."""
+"""FastAPI application factory with 24/7 execution daemon, WebSockets, Observatory & Governance APIs."""
 
 from __future__ import annotations
 

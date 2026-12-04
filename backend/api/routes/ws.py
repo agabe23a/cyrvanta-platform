@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from typing import Any
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
@@ -54,8 +55,13 @@ class WorkspaceWebSocketHub:
 
 
 @router.websocket("/api/v1/ws/{workspace_id}")
-async def workspace_live_stream(websocket: WebSocket, workspace_id: str, token: str = "") -> None:
-    """Authenticated WebSocket streaming live ticks, open positions & bot/alert telemetry."""
+async def workspace_live_stream(
+    websocket: WebSocket,
+    workspace_id: str,
+    token: str = "",
+    symbols: str = "EURUSD,GBPUSD,USDJPY,XAUUSD,US100,BTCUSD",
+) -> None:
+    """Authenticated multi-symbol WebSocket streaming live ticks, open positions & bot telemetry."""
     app = websocket.app
     settings = app.state.settings
     hub: WorkspaceWebSocketHub = app.state.ws_hub
@@ -90,44 +96,62 @@ async def workspace_live_stream(websocket: WebSocket, workspace_id: str, token: 
     finally:
         db.close()
 
+    watched: list[str] = [s.strip().upper().replace("/", "") for s in symbols.split(",") if s.strip()][
+        :20
+    ] or ["EURUSD"]
+
+    def _build_frame(frame_type: str) -> dict[str, Any]:
+        acct = rt.broker.get_account_snapshot(workspace_id=workspace_id)
+        tick_map: dict[str, Any] = {}
+        for sym in watched:
+            try:
+                t = rt.broker.get_latest_tick(sym)
+                tick_map[sym] = {
+                    **t.model_dump(mode="json"),
+                    "mid": t.mid,
+                    "spread_pips": round(t.spread_pips, 2),
+                }
+            except Exception as exc:
+                logger.debug("WS tick lookup skipped for %s: %s", sym, exc)
+        eur_tick = tick_map.get("EURUSD")
+        if eur_tick is None:
+            t0 = rt.broker.get_latest_tick("EURUSD")
+            eur_tick = {**t0.model_dump(mode="json"), "mid": t0.mid, "spread_pips": round(t0.spread_pips, 2)}
+        return {
+            "type": frame_type,
+            "workspace_id": workspace_id,
+            "timestamp": utc_now().isoformat(),
+            "broker_adapter": rt.broker.broker_name,
+            "eurusd": eur_tick,
+            "ticks": tick_map,
+            "equity_usd": acct.equity_usd,
+            "open_positions": [p.model_dump(mode="json") for p in rt.broker.get_open_positions()],
+            "pending_proposals_count": len(rt.bot_orchestrator.list_proposals(only_pending=True)),
+        }
+
     await hub.connect(workspace_id, websocket)
     try:
-        # Push immediate initial snapshot
-        acct = rt.broker.get_account_snapshot(workspace_id=workspace_id)
-        tick = rt.broker.get_latest_tick("EURUSD")
-        await websocket.send_json(
-            {
-                "type": "connected",
-                "workspace_id": workspace_id,
-                "timestamp": utc_now().isoformat(),
-                "broker_adapter": rt.broker.broker_name,
-                "eurusd": tick.model_dump(mode="json"),
-                "equity_usd": acct.equity_usd,
-                "open_positions": [p.model_dump(mode="json") for p in rt.broker.get_open_positions()],
-                "pending_proposals_count": len(rt.bot_orchestrator.list_proposals(only_pending=True)),
-            }
-        )
+        await websocket.send_json(_build_frame("connected"))
 
         while True:
             try:
-                raw = await asyncio.wait_for(websocket.receive_text(), timeout=10.0)
-                if raw.strip().lower() == "ping":
+                raw = await asyncio.wait_for(websocket.receive_text(), timeout=3.0)
+                cleaned = raw.strip()
+                if cleaned.lower() == "ping":
                     await websocket.send_json({"type": "pong", "timestamp": utc_now().isoformat()})
+                elif cleaned.startswith("{"):
+                    try:
+                        cmd = json.loads(cleaned)
+                        sub_list = cmd.get("subscribe")
+                        if isinstance(sub_list, list) and sub_list:
+                            watched = [
+                                str(s).strip().upper().replace("/", "") for s in sub_list if str(s).strip()
+                            ][:24]
+                            await websocket.send_json(_build_frame("telemetry_tick"))
+                    except Exception as exc:
+                        logger.debug("Ignoring malformed WS client command: %s", exc)
             except TimeoutError:
-                # Emit heartbeat tick frame cleanly
-                acct = rt.broker.get_account_snapshot(workspace_id=workspace_id)
-                tick = rt.broker.get_latest_tick("EURUSD")
-                await websocket.send_json(
-                    {
-                        "type": "telemetry_tick",
-                        "workspace_id": workspace_id,
-                        "timestamp": utc_now().isoformat(),
-                        "eurusd": tick.model_dump(mode="json"),
-                        "equity_usd": acct.equity_usd,
-                        "open_positions": [p.model_dump(mode="json") for p in rt.broker.get_open_positions()],
-                        "pending_proposals_count": len(rt.bot_orchestrator.list_proposals(only_pending=True)),
-                    }
-                )
+                await websocket.send_json(_build_frame("telemetry_tick"))
     except WebSocketDisconnect:
         hub.disconnect(workspace_id, websocket)
     except Exception as exc:

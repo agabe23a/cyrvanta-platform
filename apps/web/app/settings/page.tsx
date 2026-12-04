@@ -496,6 +496,32 @@ export default function SettingsHubPage() {
               >
                 Save Encrypted Demo Broker Profile
               </button>
+              <button
+                type="button"
+                className="cy-btn cy-btn-secondary"
+                style={{ fontSize: 12 }}
+                onClick={async () => {
+                  try {
+                    const res = await cyrvantaApi.mt5ConnectorScript("windows_bat");
+                    const blob = new Blob([res.content], { type: "text/plain;charset=utf-8" });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement("a");
+                    a.href = url;
+                    a.download = res.filename;
+                    a.click();
+                    URL.revokeObjectURL(url);
+                    notify("Downloaded 1-Click Windows MT5 Connector (.bat). Double-click it while MT5 Demo is open.");
+                  } catch (e: any) {
+                    notify(e?.message || "Unable to download MT5 connector launcher.", "err");
+                  }
+                }}
+              >
+                <Download size={13} /> Download 1-Click Windows MT5 Connector (.bat)
+              </button>
+              <div style={{ fontSize: 11.5, color: "var(--cy-text-secondary)", lineHeight: 1.45 }}>
+                On macOS/Linux or prefer zero local install? Select <strong>OANDA v20</strong>,{" "}
+                <strong>cTrader Open API</strong>, or connect with a <strong>Cloud MT5 Gateway</strong> token in Advanced Options.
+              </div>
             </div>
           </div>
 
@@ -625,7 +651,7 @@ export default function SettingsHubPage() {
           </div>
         </div>
 
-          {/* Rival Innovation #1: Smart Multi-Broker Execution Router ("Broker X-Ray") */}
+          {/* Smart Multi-Broker Execution Router ("Broker X-Ray") */}
           {brokerXRay && (
             <div className="cy-card">
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, marginBottom: 10 }}>
