@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Play,
   Pause,
@@ -13,9 +13,13 @@ import {
   Lock,
   Search,
   Zap,
+  Volume2,
+  VolumeX,
+  Layers,
 } from "lucide-react";
 import { CyrvantaLogo } from "@/components/common/CyrvantaLogo";
 import { useInView, useReducedMotion } from "@/hooks/useMotion";
+import { useAPlusSound } from "@/hooks/useAPlusSound";
 
 const GRADE_STYLE: Record<string, { badge: string; color: string; label: string }> = {
   "A+": { badge: "cy-badge-green", color: "#22C55E", label: "A+ CONFIRMED" },
@@ -34,6 +38,7 @@ export function CyrvantaRadarWidget({
   onAddWatchlist,
   onSelectSymbol,
   onOneClickOrder,
+  onScalpBurst,
 }: {
   scanData: any;
   config: any;
@@ -54,10 +59,19 @@ export function CyrvantaRadarWidget({
     strategy_id: string;
     rationale: string;
   }) => Promise<void>;
+  onScalpBurst?: (payload: {
+    symbol: string;
+    side: "buy" | "sell";
+    stop_loss: number;
+    setup_grade: string;
+    confluence_pct: number;
+  }) => Promise<void>;
 }) {
   const radarRef = useRef<HTMLDivElement>(null);
   const inView = useInView(radarRef);
   const reduced = useReducedMotion();
+  const { soundEnabled, toggleSound, playAPlusChime } = useAPlusSound();
+  const seenAPlusRef = useRef<Set<string>>(new Set());
   const [selectedSymbol, setSelectedSymbol] = useState<string | null>(null);
   const [strictOnly, setStrictOnly] = useState(true);
   const [orderBusy, setOrderBusy] = useState(false);
@@ -69,6 +83,23 @@ export function CyrvantaRadarWidget({
   const scannedInstruments: any[] = scanData?.scanned_instruments ?? [];
   const gradeCounts = scanData?.grade_counts ?? { "A+": 0, A: 0, B: 0, Monitoring: 0 };
   const isActivelySweeping = status === "scanning" && inView && !reduced;
+
+  // Trigger audio chime STRICTLY for newly detected Grade A+ setups (never A, B, or Monitoring)
+  useEffect(() => {
+    let foundNewAPlus = false;
+    for (const o of opportunities) {
+      if (o?.setup_grade === "A+" && o?.recommended_side && o.recommended_side !== "neutral") {
+        const key = `${o.symbol}:${o.recommended_side}`;
+        if (!seenAPlusRef.current.has(key)) {
+          seenAPlusRef.current.add(key);
+          foundNewAPlus = true;
+        }
+      }
+    }
+    if (foundNewAPlus) {
+      playAPlusChime();
+    }
+  }, [opportunities, playAPlusChime]);
 
   // Auto-focus highest-graded active setup around the spinning Radar dial unless user clicked a specific blip
   const activeItem = useMemo(() => {
@@ -160,6 +191,23 @@ export function CyrvantaRadarWidget({
           </div>
 
           <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+            <button
+              type="button"
+              className={`cy-btn ${soundEnabled ? "cy-btn-secondary" : "cy-btn-secondary"}`}
+              style={{
+                padding: "7px 11px",
+                fontSize: 12,
+                borderColor: soundEnabled ? "rgba(34,197,94,0.45)" : undefined,
+              }}
+              onClick={() => {
+                toggleSound();
+                if (!soundEnabled) playAPlusChime(true);
+              }}
+              title="Audio chime triggers strictly on Grade A+ confirmed setups only"
+            >
+              {soundEnabled ? <Volume2 size={13} color="#4ADE80" /> : <VolumeX size={13} color="#94A3B8" />}
+              {soundEnabled ? "A+ Sound: ON" : "A+ Sound: OFF"}
+            </button>
             <button
               type="button"
               className={`cy-btn ${strictOnly ? "cy-btn-primary" : "cy-btn-secondary"}`}
@@ -568,6 +616,36 @@ export function CyrvantaRadarWidget({
                     <ShieldCheck size={14} color="#00D5EB" />
                     Neutral / Monitoring — click any green (A+) or cyan (A) blip to inspect &amp; trade.
                   </div>
+                )}
+
+                {activeSide !== "neutral" && onScalpBurst && (
+                  <button
+                    type="button"
+                    disabled={activeGrade !== "A+" || orderBusy || Number(activeItem?.stop_loss || 0) <= 0}
+                    className="cy-btn cy-btn-secondary"
+                    style={{
+                      padding: "9px 12px",
+                      fontSize: 12,
+                      borderColor: activeGrade === "A+" ? "rgba(0,213,235,0.55)" : undefined,
+                    }}
+                    title="Split single-trade risk budget into 4 staggered micro-scalp legs (strict A+ only) with Immediate-Cut guard"
+                    onClick={async () => {
+                      setOrderBusy(true);
+                      try {
+                        await onScalpBurst({
+                          symbol: activeItem.symbol,
+                          side: activeSide,
+                          stop_loss: Number(activeItem.stop_loss),
+                          setup_grade: activeGrade,
+                          confluence_pct: Number(activeItem.confluence_pct || 0),
+                        });
+                      } finally {
+                        setOrderBusy(false);
+                      }
+                    }}
+                  >
+                    <Layers size={13} color="#00D5EB" /> 4-Leg A+ Scalp
+                  </button>
                 )}
 
                 {onSelectSymbol && (

@@ -83,8 +83,9 @@ export default function LoginPage() {
           <GoogleSignInButton mode="signin" />
         </div>
 
-        <div style={{ display: "flex", justifyContent: "space-between", marginTop: 16, fontSize: 12.5, color: "var(--cy-text-secondary)" }}>
+        <div style={{ display: "flex", justifyContent: "space-between", marginTop: 16, fontSize: 12.5, color: "var(--cy-text-secondary)", flexWrap: "wrap", gap: 8 }}>
           <Link href="/auth/register" style={{ color: "#00D5EB" }}>Create account</Link>
+          <Link href="/auth/forgot-password" style={{ color: "#94A3B8" }}>Forgot password?</Link>
           <Link href="/">← Homepage</Link>
         </div>
       </form>

@@ -14,6 +14,7 @@ export default function AnalyticsPage() {
   const [journal, setJournal] = useState<any>(null);
   const [passport, setPassport] = useState<any>(null);
   const [autopsy, setAutopsy] = useState<any>(null);
+  const [shadow, setShadow] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
   const [expanded, setExpanded] = useState<string | null>(null);
@@ -22,16 +23,18 @@ export default function AnalyticsPage() {
     if (!token || !activeWorkspace) return;
     setLoading(true);
     try {
-      const [sum, jrn, pp, aut] = await Promise.all([
+      const [sum, jrn, pp, aut, shd] = await Promise.all([
         cyrvantaApi.analyticsSummary(token, activeWorkspace.id),
         cyrvantaApi.analyticsJournal(token, activeWorkspace.id, search),
         cyrvantaApi.strategyPassport(token, activeWorkspace.id),
         cyrvantaApi.tradeAutopsy(token, activeWorkspace.id).catch(() => null),
+        cyrvantaApi.shadowPlaybook(token, activeWorkspace.id).catch(() => null),
       ]);
       setSummary(sum.summary);
       setJournal(jrn);
       setPassport(pp.passport);
       setAutopsy(aut);
+      setShadow(shd);
     } finally {
       setLoading(false);
     }
@@ -113,6 +116,58 @@ export default function AnalyticsPage() {
           {(autopsy.actionable_findings ?? []).map((f: string, idx: number) => (
             <div key={idx} style={{ fontSize: 12, color: "var(--cy-text-secondary)", marginTop: 3 }}>
               • {f}
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Rival Innovation #1: Shadow Playbook Counterfactual Twin & MAE/MFE Forensics */}
+      {shadow && (
+        <div className="cy-card" style={{ marginBottom: 16, borderColor: "rgba(0,213,235,0.38)" }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8, marginBottom: 10 }}>
+            <div>
+              <h3 style={{ margin: 0, fontSize: 15.5, display: "flex", alignItems: "center", gap: 7 }}>
+                <Activity size={16} color="#00D5EB" /> Shadow Playbook — Counterfactual Twin &amp; MAE/MFE Forensics
+              </h3>
+              <div style={{ fontSize: 11.5, color: "var(--cy-text-secondary)", marginTop: 2 }}>
+                Compares Realized P&amp;L vs. Rule-Compliant Shadow Twin ({String(shadow.environment || "demo").toUpperCase()} isolated)
+              </div>
+            </div>
+            <span className={`cy-badge ${(shadow.emotional_delta_usd ?? 0) >= 0 ? "cy-badge-green" : "cy-badge-amber"}`}>
+              EMOTIONAL DELTA: {(shadow.emotional_delta_usd ?? 0) >= 0 ? "+" : ""}${Number(shadow.emotional_delta_usd ?? 0).toFixed(2)}
+            </span>
+          </div>
+          <div className="cy-grid-4 cy-tabular" style={{ marginBottom: 10 }}>
+            <div className="cy-card-elevated">
+              <div style={{ fontSize: 10.5, color: "var(--cy-text-secondary)" }}>REALIZED VS SHADOW P&amp;L</div>
+              <div style={{ fontSize: 17, fontWeight: 800, marginTop: 3 }}>
+                ${Number(shadow.realized_pnl_usd ?? 0).toFixed(2)} /{" "}
+                <span style={{ color: "#00D5EB" }}>${Number(shadow.shadow_rules_pnl_usd ?? 0).toFixed(2)}</span>
+              </div>
+            </div>
+            <div className="cy-card-elevated">
+              <div style={{ fontSize: 10.5, color: "var(--cy-text-secondary)" }}>AVG MFE / MAE</div>
+              <div style={{ fontSize: 17, fontWeight: 800, marginTop: 3 }}>
+                <span style={{ color: "#4ADE80" }}>+{shadow.avg_mfe_r ?? 0}R</span> /{" "}
+                <span style={{ color: "#F87171" }}>-{shadow.avg_mae_r ?? 0}R</span>
+              </div>
+            </div>
+            <div className="cy-card-elevated">
+              <div style={{ fontSize: 10.5, color: "var(--cy-text-secondary)" }}>EXIT EFFICIENCY</div>
+              <div style={{ fontSize: 17, fontWeight: 800, marginTop: 3, color: "#00D5EB" }}>
+                {shadow.avg_exit_efficiency_pct ?? 0}%
+              </div>
+            </div>
+            <div className="cy-card-elevated">
+              <div style={{ fontSize: 10.5, color: "var(--cy-text-secondary)" }}>OPEN TWINS / SKIPPED A+</div>
+              <div style={{ fontSize: 17, fontWeight: 800, marginTop: 3 }}>
+                {shadow.open_shadow_twins ?? 0} / {shadow.skipped_a_plus_count ?? 0}
+              </div>
+            </div>
+          </div>
+          {(shadow.insights ?? []).map((line: string, i: number) => (
+            <div key={i} style={{ fontSize: 12, color: "var(--cy-text-secondary)", marginTop: 3 }}>
+              • {line}
             </div>
           ))}
         </div>

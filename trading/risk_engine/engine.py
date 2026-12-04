@@ -340,6 +340,11 @@ class RiskEngine:
             observed=order.stop_loss,
         )
 
+        is_scalp_burst_leg = bool(
+            order.metadata.get("scalp_burst_id") and order.metadata.get("scalp_burst_grade") == "A+"
+        )
+        burst_leg_index = int(order.metadata.get("scalp_burst_leg_index", 1))
+        min_rr_req = 0.55 if is_scalp_burst_leg else self.limits.min_risk_reward
         rr_valid = False
         if sl_valid and order.stop_loss is not None:
             if order.take_profit is None:
@@ -354,9 +359,9 @@ class RiskEngine:
                 sl_dist = abs(order.requested_price - order.stop_loss)
                 tp_dist = abs(order.take_profit - order.requested_price)
                 rr_ratio = round(tp_dist / sl_dist, 3) if sl_dist > 0 else 0.0
-                rr_valid = tp_dir_ok and rr_ratio >= self.limits.min_risk_reward
+                rr_valid = tp_dir_ok and rr_ratio >= min_rr_req
                 rr_msg = (
-                    f"Reward:Risk {rr_ratio:.2f} below minimum {self.limits.min_risk_reward:.2f}."
+                    f"Reward:Risk {rr_ratio:.2f} below minimum {min_rr_req:.2f}."
                     if not rr_valid
                     else f"Reward:Risk {rr_ratio:.2f} meets minimum."
                 )
@@ -367,7 +372,7 @@ class RiskEngine:
             rr_valid,
             rr_msg,
             observed=rr_ratio,
-            threshold=self.limits.min_risk_reward,
+            threshold=min_rr_req,
         )
 
         # 8. Duplicate order & symbol-side cooldown check
@@ -385,7 +390,11 @@ class RiskEngine:
         last_ts = self._last_trade_by_symbol_side.get(cooldown_key)
         cooldown_ok = True
         elapsed_cd = None
-        if last_ts is not None and self.limits.duplicate_cooldown_seconds > 0:
+        if (
+            last_ts is not None
+            and self.limits.duplicate_cooldown_seconds > 0
+            and not (is_scalp_burst_leg and burst_leg_index > 1)
+        ):
             elapsed_cd = (ref_now - last_ts).total_seconds()
             cooldown_ok = elapsed_cd >= self.limits.duplicate_cooldown_seconds
         record(
@@ -431,16 +440,19 @@ class RiskEngine:
             threshold=self.limits.max_drawdown_pct,
         )
 
-        # 11. Max concurrent open positions
-        pos_ok = account.open_positions_count < self.limits.max_open_positions
+        # 11. Max concurrent open positions (A+ Scalp Burst allows up to 4 micro-slices of 1 risk unit)
+        eff_max_positions = (
+            max(self.limits.max_open_positions, 4) if is_scalp_burst_leg else self.limits.max_open_positions
+        )
+        pos_ok = account.open_positions_count < eff_max_positions
         record(
             "MAX_OPEN_POSITIONS_REACHED",
             pos_ok,
-            f"Open positions ({account.open_positions_count}) at limit ({self.limits.max_open_positions})."
+            f"Open positions ({account.open_positions_count}) at limit ({eff_max_positions})."
             if not pos_ok
             else f"Open positions ({account.open_positions_count}) below limit.",
             observed=account.open_positions_count,
-            threshold=self.limits.max_open_positions,
+            threshold=eff_max_positions,
         )
 
         # 11B. Environment-Isolated Loss-Streak Pause Check

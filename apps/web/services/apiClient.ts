@@ -599,4 +599,60 @@ export const cyrvantaApi = {
     }),
   resetLossStreak: (token: string, wsId: string) =>
     apiFetch<any>(`/api/v1/workspaces/${wsId}/risk/loss-streak/reset`, { method: "POST", token }),
+  requestPasswordReset: (email: string) =>
+    apiFetch<any>("/api/v1/auth/password-reset/request", {
+      method: "POST",
+      body: JSON.stringify({ email }),
+    }),
+  confirmPasswordReset: (tokenStr: string, newPassword: string) =>
+    apiFetch<any>("/api/v1/auth/password-reset/confirm", {
+      method: "POST",
+      body: JSON.stringify({ token: tokenStr, new_password: newPassword }),
+    }),
+  shadowPlaybook: (token: string, wsId: string) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/shadow-playbook`, { token }),
+  recordSkippedAPlus: (token: string, wsId: string, body: any) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/shadow-playbook/skipped-a-plus`, {
+      method: "POST",
+      token,
+      body: JSON.stringify(body),
+    }),
+  hybridCopilot: (token: string, wsId: string) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/hybrid-copilot`, { token }),
+  updateHybridCopilot: (token: string, wsId: string, patch: any) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/hybrid-copilot/config`, {
+      method: "PUT",
+      token,
+      body: JSON.stringify(patch),
+    }),
+  upsertPropFollower: (token: string, wsId: string, body: any) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/hybrid-copilot/followers`, {
+      method: "POST",
+      token,
+      body: JSON.stringify(body),
+    }),
+  deletePropFollower: (token: string, wsId: string, accountId: string) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/hybrid-copilot/followers/${encodeURIComponent(accountId)}`, {
+      method: "DELETE",
+      token,
+    }),
+  planPropCopy: (token: string, wsId: string, body: any) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/hybrid-copilot/plan-copy`, {
+      method: "POST",
+      token,
+      body: JSON.stringify(body),
+    }),
+  listScalpBursts: (token: string, wsId: string) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/scalp-bursts`, { token }),
+  executeScalpBurst: (token: string, wsId: string, body: any) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/scalp-burst/execute`, {
+      method: "POST",
+      token,
+      body: JSON.stringify(body),
+    }),
+  cutScalpBurstNow: (token: string, wsId: string, burstId: string) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/scalp-burst/${encodeURIComponent(burstId)}/cut-now`, {
+      method: "POST",
+      token,
+    }),
 };

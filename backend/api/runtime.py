@@ -13,11 +13,15 @@ from backend.database.runtime_store import (
     load_adaptive_learner_state,
     load_bot_config,
     load_guardrail_rows,
+    load_hybrid_copilot_state,
     load_price_alerts,
     load_proposals,
+    load_shadow_playbook_state,
     load_simulated_broker_state,
     load_specialist_desks_state,
     save_adaptive_learner_state,
+    save_hybrid_copilot_state,
+    save_shadow_playbook_state,
     save_simulated_broker_state,
     save_specialist_desks_state,
 )
@@ -25,6 +29,7 @@ from shared.constants.markets import ALL_GLOBAL_INSTRUMENTS, AutonomyMode
 from trading.analytics.journal import TradingIntelligenceJournal
 from trading.analytics.metrics import AnalyticsEngine
 from trading.analytics.passport import VerifiedPassportLedger
+from trading.analytics.shadow_playbook import ShadowPlaybookEngine
 from trading.analytics.trade_autopsy import TradeAutopsyEngine
 from trading.backtesting.monte_carlo import MonteCarloSurvivalSimulator
 from trading.backtesting.walk_forward import WalkForwardValidator
@@ -46,7 +51,9 @@ from trading.economic_calendar.service import EconomicCalendarService
 from trading.execution.audit import TradeAuditLedger
 from trading.execution.bot_runner import AutomationBotOrchestrator
 from trading.execution.engine import ExecutionEngine
+from trading.execution.hybrid_copilot import HybridCopilotEngine
 from trading.execution.position_manager import LivePositionManager
+from trading.execution.scalp_burst import SmartScalpBurstEngine
 from trading.intelligence.ai_analyst import AIMarketAnalyst
 from trading.intelligence.devils_advocate import DevilsAdvocateEngine
 from trading.intelligence.radar import CyrvantaRadar
@@ -115,6 +122,9 @@ class WorkspaceRuntime:
     adaptive_learner: AdaptiveStrategyLearner
     voting_engine: MultiTimeframeVotingEngine
     specialist_desks: SpecialistDesksCoordinator
+    shadow_playbook: ShadowPlaybookEngine
+    hybrid_copilot: HybridCopilotEngine
+    scalp_burst: SmartScalpBurstEngine
     active_prop_profile_id: str = "standard_desk"
     active_broker_connection_id: str | None = None
     hydrated_from_db: bool = False
@@ -198,6 +208,12 @@ class TradingRuntimeManager:
         saved_desks = load_specialist_desks_state(db, ws_id)
         if saved_desks:
             runtime.specialist_desks.import_state(saved_desks)
+        saved_shadow = load_shadow_playbook_state(db, ws_id)
+        if saved_shadow:
+            runtime.shadow_playbook.import_state(saved_shadow)
+        saved_copilot = load_hybrid_copilot_state(db, ws_id)
+        if saved_copilot:
+            runtime.hybrid_copilot.import_state(saved_copilot)
         runtime.hydrated_from_db = True
 
     def persist_broker_state(self, db: Session, runtime: WorkspaceRuntime) -> None:
@@ -206,9 +222,11 @@ class TradingRuntimeManager:
             save_simulated_broker_state(db, runtime.workspace_id, runtime.broker.export_state())
 
     def persist_intelligence_state(self, db: Session, runtime: WorkspaceRuntime) -> None:
-        """Persist Adaptive Learner & Specialist Desk states across restarts."""
+        """Persist Adaptive Learner, Specialist Desk, Shadow Playbook & Hybrid Copilot states."""
         save_adaptive_learner_state(db, runtime.workspace_id, runtime.adaptive_learner.export_state())
         save_specialist_desks_state(db, runtime.workspace_id, runtime.specialist_desks.export_state())
+        save_shadow_playbook_state(db, runtime.workspace_id, runtime.shadow_playbook.export_state())
+        save_hybrid_copilot_state(db, runtime.workspace_id, runtime.hybrid_copilot.export_state())
 
     def find_passport(self, passport_id: str):
         for rt in self._runtimes.values():
@@ -350,6 +368,9 @@ class TradingRuntimeManager:
             adaptive_learner=adaptive_learner,
             voting_engine=voting_engine,
             specialist_desks=specialist_desks,
+            shadow_playbook=ShadowPlaybookEngine(),
+            hybrid_copilot=HybridCopilotEngine(),
+            scalp_burst=SmartScalpBurstEngine(),
         )
         if db is not None:
             self.hydrate_runtime(db, runtime)

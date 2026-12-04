@@ -13,7 +13,9 @@ from backend.database.models import (
     AuditHashChainModel,
     BotStateModel,
     CustomGuardrailModel,
+    HybridCopilotStateModel,
     PriceAlertModel,
+    ShadowPlaybookStateModel,
     SimulatedBrokerStateModel,
     SpecialistDeskStateModel,
     TradeProposalModel,
@@ -286,6 +288,54 @@ def save_specialist_desks_state(db: Session, workspace_id: str, state: dict[str,
 def load_specialist_desks_state(db: Session, workspace_id: str) -> dict[str, Any] | None:
     row = db.scalar(
         select(SpecialistDeskStateModel).where(SpecialistDeskStateModel.workspace_id == workspace_id)
+    )
+    if row is None or not row.state_json:
+        return None
+    try:
+        return dict(json.loads(row.state_json))
+    except Exception:
+        return None
+
+
+def save_shadow_playbook_state(db: Session, workspace_id: str, state: dict[str, Any]) -> None:
+    row = db.scalar(
+        select(ShadowPlaybookStateModel).where(ShadowPlaybookStateModel.workspace_id == workspace_id)
+    )
+    payload = json.dumps(state, default=str)
+    if row is None:
+        db.add(ShadowPlaybookStateModel(workspace_id=workspace_id, state_json=payload))
+    else:
+        row.state_json = payload
+    db.commit()
+
+
+def load_shadow_playbook_state(db: Session, workspace_id: str) -> dict[str, Any] | None:
+    row = db.scalar(
+        select(ShadowPlaybookStateModel).where(ShadowPlaybookStateModel.workspace_id == workspace_id)
+    )
+    if row is None or not row.state_json:
+        return None
+    try:
+        return dict(json.loads(row.state_json))
+    except Exception:
+        return None
+
+
+def save_hybrid_copilot_state(db: Session, workspace_id: str, state: dict[str, Any]) -> None:
+    row = db.scalar(
+        select(HybridCopilotStateModel).where(HybridCopilotStateModel.workspace_id == workspace_id)
+    )
+    payload = json.dumps(state, default=str)
+    if row is None:
+        db.add(HybridCopilotStateModel(workspace_id=workspace_id, state_json=payload))
+    else:
+        row.state_json = payload
+    db.commit()
+
+
+def load_hybrid_copilot_state(db: Session, workspace_id: str) -> dict[str, Any] | None:
+    row = db.scalar(
+        select(HybridCopilotStateModel).where(HybridCopilotStateModel.workspace_id == workspace_id)
     )
     if row is None or not row.state_json:
         return None

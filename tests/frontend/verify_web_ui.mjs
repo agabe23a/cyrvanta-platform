@@ -173,3 +173,18 @@ test("Production Hardening #11: Error boundary, 404 route, Next.js security head
   assert.match(auth, /cyrvantaApi\.refreshToken/);
   assert.match(auth, /REFRESH_STORAGE_KEY/);
 });
+
+test("Innovations #1 & #5 + A+ Sound + Easy Broker Connect + Forgot Password wired", () => {
+  assert.equal(fs.existsSync(path.join(WEB_ROOT, "hooks/useAPlusSound.ts")), true);
+  assert.equal(fs.existsSync(path.join(WEB_ROOT, "app/auth/forgot-password/page.tsx")), true);
+  const radarWidget = readWeb("components/radar/CyrvantaRadarWidget.tsx");
+  assert.match(radarWidget, /useAPlusSound/);
+  assert.match(radarWidget, /4-Leg A\+ Scalp/);
+  const analytics = readWeb("app/analytics/page.tsx");
+  assert.match(analytics, /Shadow Playbook/);
+  const portfolio = readWeb("app/portfolio/page.tsx");
+  assert.match(portfolio, /Hybrid Copilot/);
+  assert.match(portfolio, /Prop-Shield Multi-Account Copier/);
+  const settings = readWeb("app/settings/page.tsx");
+  assert.match(settings, /showAdvancedBroker/);
+});

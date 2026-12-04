@@ -100,13 +100,42 @@ class BackgroundTradingDaemon:
                         pos_adjustments += rep.position_adjustments
                     else:
                         if rt.broker.health_check():
-                            for pos in rt.broker.get_open_positions():
+                            open_positions = rt.broker.get_open_positions()
+                            for pos in open_positions:
                                 try:
                                     t = rt.broker.get_latest_tick(pos.symbol)
                                     evts = rt.position_manager.evaluate_position(pos, t)
                                     pos_adjustments += len(evts)
+                                    cur_px = t.bid if pos.side.value == "buy" else t.ask
+                                    rt.shadow_playbook.update_excursion(
+                                        trade_id=pos.position_id,
+                                        current_price=cur_px,
+                                    )
                                 except Exception as exc:
                                     logger.debug("Daemon position adjust error on %s: %s", pos.symbol, exc)
+                            # Enforce server-side Immediate Cut guard on any active A+ 4-Leg Scalp Bursts
+                            for burst in rt.scalp_burst.list_bursts():
+                                if burst.get("status") != "ACTIVE":
+                                    continue
+                                try:
+                                    bt = rt.broker.get_latest_tick(burst["symbol"])
+                                    should_cut, cut_reason = rt.scalp_burst.check_immediate_cut(
+                                        burst_id=burst["burst_id"],
+                                        tick=bt,
+                                        open_positions=open_positions,
+                                    )
+                                    if should_cut and cut_reason:
+                                        for pid in burst.get("position_ids", []):
+                                            try:
+                                                rt.execution_engine.close_position(
+                                                    pid, reason="scalp_immediate_cut"
+                                                )
+                                                pos_adjustments += 1
+                                            except Exception as exc:
+                                                logger.debug("Scalp burst leg close skipped: %s", exc)
+                                        rt.scalp_burst.mark_cut(burst["burst_id"], cut_reason)
+                                except Exception as exc:
+                                    logger.debug("Daemon scalp burst cut check error: %s", exc)
 
                     # 3. Broadcast live snapshot to any subscribed WebSocket dashboard clients
                     if ws_hub is not None and ws_hub.has_clients(ws_id):

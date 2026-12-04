@@ -2,6 +2,21 @@
 
 All notable changes to the CYRVANTA platform are documented in this file.
 
+## [1.2.0] — 2026-12-05 — Rival Innovations #1 & #5, Smart A+ 4-Leg Scalp Burst, A+-Only Sound, Iconic Crest Logo, Easy Broker Connect & Forgot-Password Flow
+
+### Added — Veteran-Trader Rival Innovations #1 & #5
+- **Shadow Playbook Counterfactual Twin & Live Tick MAE/MFE Forensics** (`trading/analytics/shadow_playbook.py`, `ShadowPlaybookStateModel`, `/shadow-playbook`, `/analytics`): Spawns a Rule-Compliant Shadow Twin on every trade to quantify emotional leakage (early exits, widened stops, manual cuts) alongside automatic tick-level MAE/MFE, Exit Efficiency %, and Skipped A+ Setup Opportunity Cost — strictly Demo vs. Live isolated.
+- **Human-in-the-Loop Hybrid Copilot & Prop-Shield Multi-Account Copier** (`trading/execution/hybrid_copilot.py`, `HybridCopilotStateModel`, `/hybrid-copilot`, `/portfolio`): Automates 24/7 trade hygiene (ATR Break-Even, Trailing SL, 3-Stage Multi-TP, Pre-News 50% De-Risk before CPI/FOMC, Weekend Gap Guard) for manually opened trades, plus Prop-Shield multi-account copying that independently scales lots per follower's Drawdown Throttle and auto-skips accounts near daily prop-firm breach limits.
+
+### Added — Smart & Strict A+ 4-Leg Scalp Burst & A+-Only Sound
+- **Smart A+ 4-Leg Same-Pair Scalp Burst & Atomic Immediate-Cut Guard** (`trading/execution/scalp_burst.py`, `/scalp-burst/execute`, `/scalp-burst/{burst_id}/cut-now`, `CyrvantaRadarWidget.tsx`, `radar/page.tsx`): Strictly gated to verified Grade A+ (`>= 80%`) setups; splits `1×` Drawdown-Throttled risk budget cleanly across 4 staggered micro-scalp legs (`0.6R / 1.0R / 1.5R / 2.2R`) so combined risk NEVER exceeds `max_per_trade_pct`, with 1-click **Immediate Cut All Legs** and background daemon auto-cut on adverse snap (`-0.45R`), spread spike, or scalp hold-timer expiry.
+- **A+-Only Web Audio Chime** (`apps/web/hooks/useAPlusSound.ts`, `CyrvantaRadarWidget.tsx`): Zero-asset synthesized crystal chime firing strictly for newly detected Grade `A+` setups only (never `A`, `B`, or `Monitoring` noise), with persistent ON/OFF toggle.
+
+### Improved — Brand Mark, Easy Broker/MT5 Onboarding & Overlooked Gaps
+- **Redesigned CYRVANTA Institutional Crest Logo & Favicons** (`CyrvantaLogo.tsx`, `icon.svg`, `apple-icon.svg`): New octagonal shield crest + precision vector `C` quant pulse emblem.
+- **Easy 4-Field Broker / MT5 Quick Connect** (`apps/web/app/settings/page.tsx`): Simplified broker onboarding to **Broker Preset → Login → Password → Server**, tucking optional Bridge URL, Gateway Key, Lot Mode, Magic Number, and Max Slippage cleanly behind an expandable Advanced Options drawer.
+- **Forgot Password Frontend Flow** (`apps/web/app/auth/forgot-password/page.tsx`, `login/page.tsx`): Wired complete password-reset UI to existing `/auth/password-reset/request` & `/confirm` endpoints.
+
 ## [1.1.1] — 2026-12-04 — Final Audit, Production-Readiness Hardening & Cleanup
 
 ### Fixed — Critical Bugs Found in Full Codebase Audit

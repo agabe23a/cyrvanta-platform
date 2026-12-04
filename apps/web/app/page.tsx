@@ -58,7 +58,7 @@ const DOES_VS_NEVER = {
   does: [
     "Enforces 17 server-side deterministic risk rules before every order.",
     "Scales safely from $10 micro demo accounts up to institutional desks.",
-    "Scans 43 canonical Forex pairs with real broker symbol discovery & spread caps.",
+    "Scans 112+ global instruments across FX, Metals, Indices & Crypto with real spread caps.",
     "Records immutable 7-point trade decision audit trails & CSV/JSON exports.",
     "Protects credentials with bcrypt, RFC-6238 TOTP MFA, and Fernet encryption.",
     "Separates read-only AI research strictly from broker execution privileges.",

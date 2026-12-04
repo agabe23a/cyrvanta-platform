@@ -65,6 +65,7 @@ export default function SettingsHubPage() {
   const [magicNumber, setMagicNumber] = useState("202601");
   const [maxSlippage, setMaxSlippage] = useState("1.5");
   const [autoTradeEnabled, setAutoTradeEnabled] = useState(true);
+  const [showAdvancedBroker, setShowAdvancedBroker] = useState(false);
   const [testResults, setTestResults] = useState<Record<string, any>>({});
 
   // Real Data Providers & 24/7 Worker state
@@ -343,97 +344,115 @@ export default function SettingsHubPage() {
               </div>
 
               {brokerType !== "simulated_demo" && (
-                <>
-                  <div className="cy-grid-2" style={{ gap: 10 }}>
-                    <div>
-                      <label style={{ fontSize: 11.5, color: "var(--cy-text-secondary)", display: "block", marginBottom: 4 }}>
-                        {brokerType === "oanda_demo" ? "OANDA Practice Account ID" : "Account / MT5 Login ID"}
-                      </label>
-                      <input
-                        className="cy-input"
-                        value={mt5Login}
-                        onChange={(e) => setMt5Login(e.target.value)}
-                        placeholder={brokerType === "oanda_demo" ? "101-001-1234567-001" : "e.g. 50981234"}
-                      />
-                    </div>
-                    <div>
-                      <label style={{ fontSize: 11.5, color: "var(--cy-text-secondary)", display: "block", marginBottom: 4 }}>
-                        {brokerType === "oanda_demo" ? "OANDA API Token (Write-Only)" : "Password / Secret (Write-Only)"}
-                      </label>
-                      <input
-                        className="cy-input"
-                        type="password"
-                        value={mt5Password}
-                        onChange={(e) => setMt5Password(e.target.value)}
-                        placeholder="Fernet encrypted at rest"
-                      />
-                    </div>
+                <div className="cy-grid-2" style={{ gap: 10 }}>
+                  <div>
+                    <label style={{ fontSize: 11.5, color: "var(--cy-text-secondary)", display: "block", marginBottom: 4 }}>
+                      {brokerType === "oanda_demo" ? "OANDA Practice Account ID" : "Account / MT5 Login ID"}
+                    </label>
+                    <input
+                      className="cy-input"
+                      value={mt5Login}
+                      onChange={(e) => setMt5Login(e.target.value)}
+                      placeholder={brokerType === "oanda_demo" ? "101-001-1234567-001" : "e.g. 50981234"}
+                    />
                   </div>
-
-                  <div className="cy-grid-2" style={{ gap: 10 }}>
-                    <div>
-                      <label style={{ fontSize: 11.5, color: "var(--cy-text-secondary)", display: "block", marginBottom: 4 }}>
-                        Bridge / Gateway URL
-                      </label>
-                      <input
-                        className="cy-input"
-                        value={bridgeUrl}
-                        onChange={(e) => setBridgeUrl(e.target.value)}
-                        placeholder="http://127.0.0.1:8700"
-                      />
-                    </div>
-                    <div>
-                      <label style={{ fontSize: 11.5, color: "var(--cy-text-secondary)", display: "block", marginBottom: 4 }}>
-                        Gateway / OAuth Key (Write-Only)
-                      </label>
-                      <input
-                        className="cy-input"
-                        type="password"
-                        value={bridgeApiKey}
-                        onChange={(e) => setBridgeApiKey(e.target.value)}
-                        placeholder="Optional bridge/OAuth token"
-                      />
-                    </div>
+                  <div>
+                    <label style={{ fontSize: 11.5, color: "var(--cy-text-secondary)", display: "block", marginBottom: 4 }}>
+                      {brokerType === "oanda_demo" ? "OANDA API Token (Write-Only)" : "Password / Secret (Write-Only)"}
+                    </label>
+                    <input
+                      className="cy-input"
+                      type="password"
+                      value={mt5Password}
+                      onChange={(e) => setMt5Password(e.target.value)}
+                      placeholder="Fernet encrypted at rest"
+                    />
                   </div>
-                </>
+                </div>
               )}
 
-              <div className="cy-grid-3" style={{ gap: 10 }}>
-                <div>
-                  <label style={{ fontSize: 11.5, color: "var(--cy-text-secondary)", display: "block", marginBottom: 4 }}>
-                    Account Lot Mode
-                  </label>
-                  <select className="cy-select" value={lotMode} onChange={(e) => setLotMode(e.target.value)}>
-                    <option value="standard">Standard (0.01+)</option>
-                    <option value="mini">Mini (0.01+)</option>
-                    <option value="cent">Cent / Micro ($10+)</option>
-                    <option value="nano">Nano / 1-Unit ($10+)</option>
-                  </select>
-                </div>
-                <div>
-                  <label style={{ fontSize: 11.5, color: "var(--cy-text-secondary)", display: "block", marginBottom: 4 }}>
-                    Magic Number
-                  </label>
-                  <input
-                    className="cy-input cy-tabular"
-                    type="number"
-                    value={magicNumber}
-                    onChange={(e) => setMagicNumber(e.target.value)}
-                  />
-                </div>
-                <div>
-                  <label style={{ fontSize: 11.5, color: "var(--cy-text-secondary)", display: "block", marginBottom: 4 }}>
-                    Max Slippage (Pips)
-                  </label>
-                  <input
-                    className="cy-input cy-tabular"
-                    type="number"
-                    step="0.1"
-                    value={maxSlippage}
-                    onChange={(e) => setMaxSlippage(e.target.value)}
-                  />
-                </div>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 2 }}>
+                <span style={{ fontSize: 11.5, color: "var(--cy-text-secondary)" }}>
+                  Only <strong>Broker, Login, Password &amp; Server</strong> are required. Smart defaults handle the rest.
+                </span>
+                <button
+                  type="button"
+                  className="cy-btn cy-btn-secondary"
+                  style={{ padding: "4px 10px", fontSize: 11 }}
+                  onClick={() => setShowAdvancedBroker((v) => !v)}
+                >
+                  {showAdvancedBroker ? "Hide Advanced Options" : "Advanced Options (Optional)"}
+                </button>
               </div>
+
+              {showAdvancedBroker && (
+                <div style={{ display: "grid", gap: 10, padding: 10, borderRadius: 10, background: "rgba(7,20,38,0.65)", border: "1px solid var(--cy-border-subtle)" }}>
+                  {brokerType !== "simulated_demo" && (
+                    <div className="cy-grid-2" style={{ gap: 10 }}>
+                      <div>
+                        <label style={{ fontSize: 11.5, color: "var(--cy-text-secondary)", display: "block", marginBottom: 4 }}>
+                          Bridge / Gateway URL (Auto-Configured)
+                        </label>
+                        <input
+                          className="cy-input"
+                          value={bridgeUrl}
+                          onChange={(e) => setBridgeUrl(e.target.value)}
+                          placeholder="http://127.0.0.1:8700"
+                        />
+                      </div>
+                      <div>
+                        <label style={{ fontSize: 11.5, color: "var(--cy-text-secondary)", display: "block", marginBottom: 4 }}>
+                          Gateway / OAuth Key (Optional)
+                        </label>
+                        <input
+                          className="cy-input"
+                          type="password"
+                          value={bridgeApiKey}
+                          onChange={(e) => setBridgeApiKey(e.target.value)}
+                          placeholder="Optional bridge/OAuth token"
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="cy-grid-3" style={{ gap: 10 }}>
+                    <div>
+                      <label style={{ fontSize: 11.5, color: "var(--cy-text-secondary)", display: "block", marginBottom: 4 }}>
+                        Account Lot Mode
+                      </label>
+                      <select className="cy-select" value={lotMode} onChange={(e) => setLotMode(e.target.value)}>
+                        <option value="standard">Standard (0.01+)</option>
+                        <option value="mini">Mini (0.01+)</option>
+                        <option value="cent">Cent / Micro ($10+)</option>
+                        <option value="nano">Nano / 1-Unit ($10+)</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label style={{ fontSize: 11.5, color: "var(--cy-text-secondary)", display: "block", marginBottom: 4 }}>
+                        Magic Number
+                      </label>
+                      <input
+                        className="cy-input cy-tabular"
+                        type="number"
+                        value={magicNumber}
+                        onChange={(e) => setMagicNumber(e.target.value)}
+                      />
+                    </div>
+                    <div>
+                      <label style={{ fontSize: 11.5, color: "var(--cy-text-secondary)", display: "block", marginBottom: 4 }}>
+                        Max Slippage (Pips)
+                      </label>
+                      <input
+                        className="cy-input cy-tabular"
+                        type="number"
+                        step="0.1"
+                        value={maxSlippage}
+                        onChange={(e) => setMaxSlippage(e.target.value)}
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
 
               <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, cursor: "pointer" }}>
                 <input

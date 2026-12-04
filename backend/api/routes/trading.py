@@ -259,6 +259,20 @@ def submit_order(
     append_hash_chain_row(db, chain_entry)
     if approval.approved:
         rt.broker_xray.record_realized_fill(rt.broker.broker_name, report.slippage_pips)
+        if report.fill_price and order.stop_loss and order.take_profit:
+            open_pos = rt.broker.get_open_positions()
+            pos_key = open_pos[-1].position_id if open_pos else order.client_order_id
+            rt.shadow_playbook.register_entry(
+                trade_id=pos_key,
+                symbol=order.symbol,
+                side=order.side,
+                entry_price=report.fill_price,
+                stop_loss=order.stop_loss,
+                take_profit=order.take_profit,
+                lots=report.filled_lots,
+                environment=TradingEnvironment(workspace.trading_environment),
+            )
+            request.app.state.runtime_manager.persist_intelligence_state(db, rt)
         request.app.state.runtime_manager.persist_broker_state(db, rt)
 
     return {
@@ -319,6 +333,12 @@ def close_position(
             desk_id=resolve_desk_for_strategy(last_closed.strategy_id),
             net_pnl_usd=last_closed.net_pnl_usd,
             r_multiple=last_closed.r_multiple,
+            environment=env,
+        )
+        rt.shadow_playbook.close_trade(
+            trade_id=position_id,
+            actual_exit_price=last_closed.exit_price,
+            realized_pnl_usd=last_closed.net_pnl_usd,
             environment=env,
         )
         request.app.state.runtime_manager.persist_intelligence_state(db, rt)

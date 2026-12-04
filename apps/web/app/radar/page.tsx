@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
+import { Scissors, Layers } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
 import { CyrvantaRadarWidget } from "@/components/radar/CyrvantaRadarWidget";
 import { CyrvantaLoader } from "@/components/motion/CyrvantaLoader";
@@ -13,6 +14,7 @@ export default function RadarPage() {
   const { token, activeWorkspace } = useAuth();
   const [scan, setScan] = useState<any>(null);
   const [config, setConfig] = useState<any>(null);
+  const [bursts, setBursts] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [notice, setNotice] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
 
@@ -20,9 +22,13 @@ export default function RadarPage() {
     if (!token || !activeWorkspace) return;
     setLoading(true);
     try {
-      const res = await cyrvantaApi.radarScan(token, activeWorkspace.id);
+      const [res, bRes] = await Promise.all([
+        cyrvantaApi.radarScan(token, activeWorkspace.id),
+        cyrvantaApi.listScalpBursts(token, activeWorkspace.id).catch(() => ({ bursts: [] })),
+      ]);
       setScan(res.scan);
       setConfig(res.config);
+      setBursts(bRes?.bursts ?? []);
     } finally {
       setLoading(false);
     }
@@ -32,10 +38,12 @@ export default function RadarPage() {
     runScan().catch(() => {});
   }, [runScan]);
 
+  const activeBursts = bursts.filter((b) => b.status === "ACTIVE");
+
   return (
     <AppShell
       title="CYRVANTA RADAR"
-      subtitle="Multi-strategy weighted confluence scanner across 112 global instruments with one-click confirmed execution"
+      subtitle="Multi-strategy weighted confluence across 112 global instruments · A+-only sound alerts · Strict 4-Leg Scalp Burst"
     >
       {notice && (
         <div
@@ -50,9 +58,54 @@ export default function RadarPage() {
           {notice.text}
         </div>
       )}
+
+      {/* Active Smart 4-Leg A+ Scalp Bursts with 1-Click Immediate Cut */}
+      {activeBursts.length > 0 && (
+        <div className="cy-card" style={{ marginBottom: 14, borderColor: "rgba(239,68,68,0.5)" }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+            <h3 style={{ margin: 0, fontSize: 14.5, display: "flex", alignItems: "center", gap: 7 }}>
+              <Layers size={15} color="#00D5EB" /> Active A+ 4-Leg Scalp Bursts (Immediate-Cut Guard Armed)
+            </h3>
+            <span className="cy-badge cy-badge-cyan">{activeBursts.length} ACTIVE</span>
+          </div>
+          <div style={{ display: "grid", gap: 8 }}>
+            {activeBursts.map((b) => (
+              <div
+                key={b.burst_id}
+                className="cy-card-elevated"
+                style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8, fontSize: 12 }}
+              >
+                <div>
+                  <strong>
+                    {b.symbol} {String(b.side).toUpperCase()}
+                  </strong>{" "}
+                  · {b.legs?.length || 4} micro-legs ({b.total_lots} lots total · {b.total_risk_pct}% combined risk) · Auto-Cut Guard @ -{b.immediate_cut_adverse_r}R / {b.max_hold_seconds}s
+                </div>
+                <button
+                  type="button"
+                  className="cy-btn cy-btn-danger"
+                  style={{ padding: "6px 12px", fontSize: 12 }}
+                  onClick={async () => {
+                    if (!token || !activeWorkspace) return;
+                    const res = await cyrvantaApi.cutScalpBurstNow(token, activeWorkspace.id, b.burst_id);
+                    setNotice({
+                      kind: "ok",
+                      text: `Immediate Cut executed on ${b.symbol} burst (${res.legs_closed} leg(s) exited cleanly).`,
+                    });
+                    await runScan();
+                  }}
+                >
+                  <Scissors size={13} /> Immediate Cut All Legs
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {loading && !scan ? (
         <div className="cy-card">
-          <CyrvantaLoader label="Scanning global instruments across 6 institutional strategy engines & calculating weighted confluence..." />
+          <CyrvantaLoader label="Scanning global instruments across institutional strategy engines & calculating weighted confluence..." />
         </div>
       ) : (
         <CyrvantaRadarWidget
@@ -95,6 +148,26 @@ export default function RadarPage() {
               }
             } catch (e: any) {
               setNotice({ kind: "err", text: e?.message || "One-click confirmed order rejected." });
+            }
+          }}
+          onScalpBurst={async (payload) => {
+            if (!token || !activeWorkspace) return;
+            setNotice(null);
+            try {
+              const res = await cyrvantaApi.executeScalpBurst(token, activeWorkspace.id, {
+                ...payload,
+                legs_count: 4,
+                immediate_cut_adverse_r: 0.45,
+                max_hold_seconds: 600,
+                explicit_confirmed: true,
+              });
+              setNotice({
+                kind: "ok",
+                text: `Smart A+ 4-Leg Scalp Burst launched on ${payload.symbol}: ${res.legs_filled} leg(s) filled splitting 1× risk budget cleanly with Immediate-Cut Guard armed.`,
+              });
+              await runScan();
+            } catch (e: any) {
+              setNotice({ kind: "err", text: e?.message || "Smart A+ Scalp Burst rejected." });
             }
           }}
         />
