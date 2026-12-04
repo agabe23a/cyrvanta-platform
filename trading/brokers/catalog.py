@@ -173,8 +173,7 @@ TOP_BROKER_DIRECTORY: list[BrokerProfile] = [
         regulators=["CFTC/NFA", "FCA", "ASIC", "MAS"],
         default_endpoint_hint="https://api-fxpractice.oanda.com/v3",
         notes=(
-            "Native Linux-friendly REST execution supporting exact 1-unit sizing "
-            "(ideal for $10+ accounts)."
+            "Native Linux-friendly REST execution supporting exact 1-unit sizing (ideal for $10+ accounts)."
         ),
     ),
     BrokerProfile(

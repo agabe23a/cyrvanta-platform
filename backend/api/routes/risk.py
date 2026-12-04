@@ -56,7 +56,37 @@ def risk_status(
         },
         "currency_concentration_pct": rt.portfolio.currency_concentration_pct(account),
         "strategy_exposure_usd": rt.portfolio.exposure_by_strategy_usd(),
+        "guardrails_telemetry": rt.risk_engine.get_guardrail_telemetry(account),
         "limits": rt.risk_engine.limits.model_dump(),
+    }
+
+
+@router.post("/loss-streak/reset")
+def reset_loss_streak_pause(
+    request: Request,
+    workspace: WorkspaceModel = Depends(get_authorized_workspace),
+    user: UserModel = Depends(require_roles(UserRole.TRADER, UserRole.ADMIN)),
+    db: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Manually clear an active loss-streak pause strictly for this workspace's environment."""
+    from shared.constants.markets import TradingEnvironment
+
+    rt = _get_runtime(request, workspace)
+    env = TradingEnvironment(workspace.trading_environment)
+    rt.risk_engine.clear_loss_streak_pause(environment=env)
+    record_security_audit(
+        db,
+        action="risk.loss_streak.reset",
+        resource=f"workspace:{workspace.id}",
+        outcome="success",
+        user_id=user.id,
+        workspace_id=workspace.id,
+        details={"environment": env.value},
+    )
+    account = rt.broker.get_account_snapshot(workspace_id=workspace.id)
+    return {
+        "cleared": True,
+        "guardrails_telemetry": rt.risk_engine.get_guardrail_telemetry(account),
     }
 
 

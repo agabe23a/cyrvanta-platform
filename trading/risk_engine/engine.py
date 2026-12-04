@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from shared.constants.markets import (
     AutonomyMode,
@@ -20,6 +20,7 @@ from shared.models.trading import (
 )
 from shared.utilities.logging import get_logger
 from shared.utilities.time_utils import ensure_utc, utc_now
+from trading.risk_engine.drawdown_throttle import DrawdownThrottle, DrawdownThrottleSnapshot
 from trading.risk_engine.limits import KillSwitchState, RiskLimits
 from trading.risk_engine.sizer import PositionSizer
 
@@ -41,9 +42,96 @@ class RiskEngine:
         self.limits = limits or RiskLimits()
         self.state = kill_switch or KillSwitchState()
         self.sizer = PositionSizer()
+        self.drawdown_throttle = DrawdownThrottle(
+            enabled=self.limits.drawdown_throttle_enabled,
+            trigger_dd_pct=self.limits.drawdown_throttle_trigger_pct,
+            min_scale=self.limits.drawdown_throttle_min_scale_pct / 100.0,
+        )
+        # Environment-isolated loss streak trackers (Demo state NEVER contaminates Live state)
+        self._consecutive_losses_by_env: dict[str, int] = {
+            TradingEnvironment.DEMO.value: 0,
+            TradingEnvironment.LIVE.value: 0,
+        }
+        self._loss_pause_until_by_env: dict[str, datetime | None] = {
+            TradingEnvironment.DEMO.value: None,
+            TradingEnvironment.LIVE.value: None,
+        }
         self._seen_client_order_ids: set[str] = set()
         self._last_trade_by_symbol_side: dict[tuple[str, str], datetime] = {}
         self._issued_approvals: dict[str, RiskApproval] = {}
+
+    def record_trade_outcome(
+        self,
+        *,
+        is_win: bool,
+        current_drawdown_pct: float = 0.0,
+        environment: TradingEnvironment = TradingEnvironment.DEMO,
+        now: datetime | None = None,
+    ) -> dict[str, object]:
+        """Update environment-isolated loss-streak counter & advance drawdown throttle recovery on wins."""
+        ref_now = ensure_utc(now) if now is not None else utc_now()
+        env_key = environment.value
+        if is_win:
+            self._consecutive_losses_by_env[env_key] = 0
+            self._loss_pause_until_by_env[env_key] = None
+            throttle = self.drawdown_throttle.record_winning_recovery(
+                current_drawdown_pct, self.limits.max_per_trade_pct
+            )
+        else:
+            streak = self._consecutive_losses_by_env.get(env_key, 0) + 1
+            self._consecutive_losses_by_env[env_key] = streak
+            if streak >= self.limits.max_consecutive_losses and self.limits.loss_streak_pause_minutes > 0:
+                self._loss_pause_until_by_env[env_key] = ref_now + timedelta(
+                    minutes=self.limits.loss_streak_pause_minutes
+                )
+            throttle = self.drawdown_throttle.evaluate(
+                drawdown_pct=current_drawdown_pct,
+                configured_max_risk_pct=self.limits.max_per_trade_pct,
+            )
+        paused_dt = self._loss_pause_until_by_env.get(env_key)
+        return {
+            "environment": env_key,
+            "consecutive_losses": self._consecutive_losses_by_env[env_key],
+            "paused_until": paused_dt.isoformat() if paused_dt is not None else None,
+            "throttle": throttle.model_dump(mode="json"),
+        }
+
+    def clear_loss_streak_pause(
+        self,
+        environment: TradingEnvironment = TradingEnvironment.DEMO,
+    ) -> None:
+        self._consecutive_losses_by_env[environment.value] = 0
+        self._loss_pause_until_by_env[environment.value] = None
+
+    def get_guardrail_telemetry(
+        self,
+        account: AccountSnapshot,
+        *,
+        now: datetime | None = None,
+    ) -> dict[str, object]:
+        """Return live Drawdown Throttle + Loss-Streak status strictly for `account.environment`."""
+        ref_now = ensure_utc(now) if now is not None else utc_now()
+        env_key = account.environment.value
+        self.drawdown_throttle.enabled = self.limits.drawdown_throttle_enabled
+        self.drawdown_throttle.trigger_dd_pct = self.limits.drawdown_throttle_trigger_pct
+        self.drawdown_throttle.min_scale = self.limits.drawdown_throttle_min_scale_pct / 100.0
+        snap: DrawdownThrottleSnapshot = self.drawdown_throttle.evaluate(
+            drawdown_pct=account.drawdown_pct,
+            configured_max_risk_pct=self.limits.max_per_trade_pct,
+        )
+        pause_until = self._loss_pause_until_by_env.get(env_key)
+        pause_active = bool(pause_until is not None and ref_now < pause_until)
+        return {
+            "environment": env_key,
+            "drawdown_throttle": snap.model_dump(mode="json"),
+            "consecutive_losses": self._consecutive_losses_by_env.get(env_key, 0),
+            "max_consecutive_losses": self.limits.max_consecutive_losses,
+            "loss_streak_pause_active": pause_active,
+            "loss_streak_pause_until": pause_until.isoformat() if pause_active and pause_until else None,
+            "max_total_open_risk_pct": self.limits.max_total_open_risk_pct,
+            "max_currency_concentration_pct": self.limits.max_currency_concentration_pct,
+            "account_currency": self.limits.account_currency,
+        }
 
     def verify_approval(self, approval: RiskApproval) -> bool:
         """Verify that a RiskApproval was legitimately issued by this RiskEngine instance."""
@@ -119,6 +207,8 @@ class RiskEngine:
         active_blackout_events: list[str] | None = None,
         symbol_correlations: dict[str, float] | None = None,
         strategy_exposure_usd: float = 0.0,
+        current_open_risk_pct: float = 0.0,
+        account_to_usd_rate: float = 1.0,
     ) -> RiskApproval:
         """Run all deterministic risk checks and issue a RiskApproval verdict."""
         ref_now = ensure_utc(now) if now is not None else utc_now()
@@ -353,7 +443,43 @@ class RiskEngine:
             threshold=self.limits.max_open_positions,
         )
 
-        # 12. Position Sizing (Fixed Fractional Risk bounded by exposure headroom on auto-size)
+        # 11B. Environment-Isolated Loss-Streak Pause Check
+        env_key = order.environment.value
+        pause_until = self._loss_pause_until_by_env.get(env_key)
+        loss_streak_ok = pause_until is None or ref_now >= pause_until
+        if pause_until is not None and ref_now >= pause_until:
+            self._loss_pause_until_by_env[env_key] = None
+            self._consecutive_losses_by_env[env_key] = 0
+        record(
+            "LOSS_STREAK_PAUSE",
+            loss_streak_ok,
+            (
+                f"Loss-streak pause active ({self._consecutive_losses_by_env.get(env_key, 0)} "
+                f"consecutive losses in {env_key.upper()}) until {pause_until.isoformat()}."
+            )
+            if not loss_streak_ok and pause_until is not None
+            else "No loss-streak pause active.",
+            observed=self._consecutive_losses_by_env.get(env_key, 0),
+            threshold=self.limits.max_consecutive_losses,
+        )
+
+        # 12. Automatic Drawdown Throttle + Position Sizing (never increases risk above configured limit)
+        self.drawdown_throttle.enabled = self.limits.drawdown_throttle_enabled
+        self.drawdown_throttle.trigger_dd_pct = self.limits.drawdown_throttle_trigger_pct
+        self.drawdown_throttle.min_scale = self.limits.drawdown_throttle_min_scale_pct / 100.0
+        throttle_snap = self.drawdown_throttle.evaluate(
+            drawdown_pct=account.drawdown_pct,
+            configured_max_risk_pct=self.limits.max_per_trade_pct,
+        )
+        effective_per_trade_risk_pct = throttle_snap.effective_risk_pct
+        record(
+            "DRAWDOWN_THROTTLE",
+            True,
+            throttle_snap.explanation,
+            observed=throttle_snap.active_scale_pct,
+            threshold=100.0,
+        )
+
         if sl_valid and order.stop_loss is not None:
             rem_total_exp = max(
                 0.0,
@@ -394,15 +520,17 @@ class RiskEngine:
                 equity_usd=account.equity_usd,
                 entry_price=order.requested_price,
                 stop_loss=order.stop_loss,
-                risk_pct=self.limits.max_per_trade_pct,
+                risk_pct=effective_per_trade_risk_pct,
                 max_position_lots=self.limits.max_position_lots,
                 leverage=self.limits.leverage,
                 requested_lots=order.requested_lots,
                 max_additional_exposure_usd=max_add_exp if order.requested_lots is None else None,
                 account_lot_mode=self.limits.account_lot_mode,
                 adaptive_micro_sizing=self.limits.adaptive_micro_sizing,
+                account_currency=self.limits.account_currency,
+                account_to_usd_rate=account_to_usd_rate,
             )
-            # Also reject if user explicitly demanded lots that would violate per-trade risk limit
+            # Also reject if user explicitly demanded lots that would violate throttled per-trade risk limit
             if order.requested_lots is not None:
                 sl_pips = abs(order.requested_price - order.stop_loss) / spec.pip_size
                 req_risk_usd = (
@@ -412,23 +540,39 @@ class RiskEngine:
                     (req_risk_usd / account.equity_usd) * 100.0 if account.equity_usd > 0 else 100.0
                 )
                 req_within_risk = (
-                    req_risk_pct <= self.limits.max_per_trade_pct + 1e-6
+                    req_risk_pct <= effective_per_trade_risk_pct + 1e-6
                     and order.requested_lots <= self.limits.max_position_lots
                 )
                 record(
                     "EXCESSIVE_POSITION_SIZE",
                     req_within_risk,
                     f"Requested {order.requested_lots} lots risks {req_risk_pct:.2f}% "
-                    f"(limit {self.limits.max_per_trade_pct:.2f}%, max {self.limits.max_position_lots} lots)."
+                    f"(limit {effective_per_trade_risk_pct:.2f}%, max {self.limits.max_position_lots} lots)."
                     if not req_within_risk
                     else f"Requested {order.requested_lots} lots within risk bounds ({req_risk_pct:.2f}%).",
                     observed=round(req_risk_pct, 2),
-                    threshold=self.limits.max_per_trade_pct,
+                    threshold=effective_per_trade_risk_pct,
                 )
         else:
             from trading.risk_engine.sizer import PositionSizeResult
 
             size = PositionSizeResult(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, self.limits.account_lot_mode)
+
+        # 12B. Total Open Risk Cap across concurrent stop-loss distances
+        projected_open_risk_pct = round(max(0.0, float(current_open_risk_pct)) + size.risk_pct, 3)
+        open_risk_ok = projected_open_risk_pct <= self.limits.max_total_open_risk_pct + 1e-6
+        record(
+            "MAX_TOTAL_OPEN_RISK_EXCEEDED",
+            open_risk_ok,
+            (
+                f"Projected total open SL risk {projected_open_risk_pct:.2f}% exceeds cap "
+                f"{self.limits.max_total_open_risk_pct:.2f}%."
+            )
+            if not open_risk_ok
+            else f"Total open SL risk {projected_open_risk_pct:.2f}% within cap.",
+            observed=projected_open_risk_pct,
+            threshold=self.limits.max_total_open_risk_pct,
+        )
 
         effective_min_lot = min(spec.min_lot, size.effective_lot_mode.min_standard_lot_equivalent)
         size_ok = size.lots >= effective_min_lot

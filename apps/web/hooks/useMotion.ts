@@ -1,20 +1,81 @@
 "use client";
 
-import { useEffect, useState, type RefObject } from "react";
+import { useCallback, useEffect, useState, type RefObject } from "react";
 
-export function useReducedMotion(): boolean {
-  const [reduced, setReduced] = useState(false);
+export type MotionMode = "full" | "lite" | "off";
+
+const STORAGE_KEY = "cyrvanta_motion_mode";
+const MOTION_EVENT = "cyrvanta-motion-change";
+
+function readInitialMode(): MotionMode {
+  if (typeof window === "undefined") return "full";
+  const stored = window.localStorage.getItem(STORAGE_KEY);
+  if (stored === "full" || stored === "lite" || stored === "off") return stored;
+  if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    return "off";
+  }
+  return "full";
+}
+
+function applyMotionAttr(mode: MotionMode) {
+  if (typeof document !== "undefined") {
+    document.documentElement.dataset.cyMotion = mode;
+  }
+}
+
+export function useMotionPreference() {
+  const [mode, setModeState] = useState<MotionMode>("full");
 
   useEffect(() => {
-    if (typeof window === "undefined" || !window.matchMedia) return;
-    const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
-    setReduced(mq.matches);
-    const listener = (e: MediaQueryListEvent) => setReduced(e.matches);
-    mq.addEventListener("change", listener);
-    return () => mq.removeEventListener("change", listener);
+    const initial = readInitialMode();
+    setModeState(initial);
+    applyMotionAttr(initial);
+
+    const onSync = () => {
+      const next = readInitialMode();
+      setModeState(next);
+      applyMotionAttr(next);
+    };
+    window.addEventListener(MOTION_EVENT, onSync);
+
+    let mq: MediaQueryList | null = null;
+    const onSystemChange = (e: MediaQueryListEvent) => {
+      if (e.matches && !window.localStorage.getItem(STORAGE_KEY)) {
+        setModeState("off");
+        applyMotionAttr("off");
+      }
+    };
+    if (window.matchMedia) {
+      mq = window.matchMedia("(prefers-reduced-motion: reduce)");
+      mq.addEventListener("change", onSystemChange);
+    }
+    return () => {
+      window.removeEventListener(MOTION_EVENT, onSync);
+      mq?.removeEventListener("change", onSystemChange);
+    };
   }, []);
 
-  return reduced;
+  const setMode = useCallback((next: MotionMode) => {
+    setModeState(next);
+    if (typeof window !== "undefined") {
+      window.localStorage.setItem(STORAGE_KEY, next);
+      applyMotionAttr(next);
+      window.dispatchEvent(new Event(MOTION_EVENT));
+    }
+  }, []);
+
+  const cycleMode = useCallback(() => {
+    const order: MotionMode[] = ["full", "lite", "off"];
+    const next = order[(order.indexOf(mode) + 1) % order.length];
+    setMode(next);
+  }, [mode, setMode]);
+
+  return { mode, setMode, cycleMode };
+}
+
+export function useReducedMotion(): boolean {
+  const { mode } = useMotionPreference();
+  return mode === "off";
 }
 
 export function useInView(ref: RefObject<Element | null>): boolean {

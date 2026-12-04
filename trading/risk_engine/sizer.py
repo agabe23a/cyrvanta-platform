@@ -46,9 +46,15 @@ class PositionSizer:
         max_additional_exposure_usd: float | None = None,
         account_lot_mode: AccountLotMode = AccountLotMode.STANDARD,
         adaptive_micro_sizing: bool = True,
+        account_currency: str = "USD",
+        account_to_usd_rate: float = 1.0,
     ) -> PositionSizeResult:
         if equity_usd <= 0:
             return PositionSizeResult(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, account_lot_mode)
+
+        # Normalize non-USD account balances cleanly into USD risk budget via account_to_usd_rate
+        fx_rate = float(account_to_usd_rate) if account_to_usd_rate > 0 else 1.0
+        eff_equity_usd = equity_usd if account_currency.upper() == "USD" else (equity_usd * fx_rate)
 
         spec = get_instrument_spec(symbol)
         sl_distance = abs(entry_price - stop_loss)
@@ -57,7 +63,7 @@ class PositionSizer:
             return PositionSizeResult(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, account_lot_mode)
 
         pip_val_per_lot = spec.pip_value_per_standard_lot(entry_price)
-        max_risk_usd = equity_usd * (risk_pct / 100.0)
+        max_risk_usd = eff_equity_usd * (risk_pct / 100.0)
         risk_per_lot = sl_pips * pip_val_per_lot
         if risk_per_lot <= 0:
             return PositionSizeResult(0.0, 0.0, 0.0, 0.0, round(sl_pips, 2), 0.0, account_lot_mode)
@@ -96,7 +102,7 @@ class PositionSizer:
                     )
                     break
 
-        stepped_lots = math.floor(capped_lots / eff_step) * eff_step
+        stepped_lots = math.floor((capped_lots / eff_step) + 1e-9) * eff_step
         stepped_lots = round(stepped_lots, 5)
 
         if stepped_lots < eff_min_lot:
@@ -117,7 +123,7 @@ class PositionSizer:
 
         units = round(stepped_lots * spec.contract_size, 2)
         actual_risk_usd = round(stepped_lots * risk_per_lot, 4)
-        actual_risk_pct = round((actual_risk_usd / equity_usd) * 100.0, 4)
+        actual_risk_pct = round((actual_risk_usd / eff_equity_usd) * 100.0, 4)
         notional_exposure_usd = round((stepped_lots * spec.contract_size * entry_price) / leverage, 4)
 
         return PositionSizeResult(

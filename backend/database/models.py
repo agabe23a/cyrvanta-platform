@@ -226,6 +226,8 @@ class TradeOrderModel(Base):
     status: Mapped[str] = mapped_column(String(32), nullable=False)
     strategy_id: Mapped[str] = mapped_column(String(64), nullable=False)
     strategy_version: Mapped[str] = mapped_column(String(32), nullable=False)
+    desk_id: Mapped[str | None] = mapped_column(String(64), index=True, nullable=True)
+    environment: Mapped[str] = mapped_column(String(16), default="demo", index=True, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
 
 
@@ -387,6 +389,36 @@ class SimulatedBrokerStateModel(Base):
     """Persists Simulated Demo Broker balance, open positions & closed trades across restarts."""
 
     __tablename__ = "simulated_broker_states"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    workspace_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("workspaces.id", ondelete="CASCADE"), unique=True, index=True, nullable=False
+    )
+    state_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False
+    )
+
+
+class AdaptiveLearnerStateModel(Base):
+    """Persists opt-in Adaptive Learner weights & benching state (environment-isolated JSON)."""
+
+    __tablename__ = "adaptive_learner_states"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    workspace_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("workspaces.id", ondelete="CASCADE"), unique=True, index=True, nullable=False
+    )
+    state_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False
+    )
+
+
+class SpecialistDeskStateModel(Base):
+    """Persists per-desk P&L, streaks & auto-rest state (strictly isolated by Demo vs Live)."""
+
+    __tablename__ = "specialist_desk_states"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
     workspace_id: Mapped[str] = mapped_column(

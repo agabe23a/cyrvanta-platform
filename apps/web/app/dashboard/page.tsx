@@ -8,6 +8,7 @@ import { AppShell } from "@/components/layout/AppShell";
 import { TradingViewChart } from "@/components/charts/TradingViewChart";
 import { EmergencyStopPanel } from "@/components/risk/EmergencyStopPanel";
 import { CyrvantaLoader } from "@/components/motion/CyrvantaLoader";
+import { KpiCountUp } from "@/components/motion/KpiCountUp";
 import { cyrvantaApi } from "@/services/apiClient";
 import { useAuth } from "@/hooks/useAuth";
 import { useUrlParam } from "@/hooks/useUrlParam";
@@ -98,7 +99,7 @@ export default function DashboardPage() {
         <div className="cy-card">
           <div style={{ fontSize: 11.5, color: "var(--cy-text-secondary)" }}>ACCOUNT EQUITY (DEMO)</div>
           <div style={{ fontSize: 26, fontWeight: 800, marginTop: 4 }}>
-            ${(acct?.equity_usd ?? 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+            <KpiCountUp value={acct?.equity_usd ?? 0} prefix="$" decimals={2} />
           </div>
           <div style={{ fontSize: 12, color: "var(--cy-text-secondary)", marginTop: 2 }}>
             Balance: ${(acct?.balance_usd ?? 0).toFixed(2)}
@@ -106,7 +107,18 @@ export default function DashboardPage() {
         </div>
 
         <div className="cy-card">
-          <div style={{ fontSize: 11.5, color: "var(--cy-text-secondary)" }}>TODAY&apos;S P/L</div>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+            <span style={{ fontSize: 11.5, color: "var(--cy-text-secondary)" }}>TODAY&apos;S P/L</span>
+            <span
+              className="cy-pnl-dot"
+              style={{
+                background:
+                  (acct?.daily_realized_pnl_usd ?? 0) + (acct?.daily_unrealized_pnl_usd ?? 0) >= 0
+                    ? "#4ade80"
+                    : "#f87171",
+              }}
+            />
+          </div>
           <div
             style={{
               fontSize: 26,
@@ -115,8 +127,12 @@ export default function DashboardPage() {
               color: (acct?.daily_realized_pnl_usd ?? 0) + (acct?.daily_unrealized_pnl_usd ?? 0) >= 0 ? "#4ade80" : "#f87171",
             }}
           >
-            {((acct?.daily_realized_pnl_usd ?? 0) + (acct?.daily_unrealized_pnl_usd ?? 0)) >= 0 ? "+" : ""}$
-            {((acct?.daily_realized_pnl_usd ?? 0) + (acct?.daily_unrealized_pnl_usd ?? 0)).toFixed(2)}
+            <KpiCountUp
+              value={(acct?.daily_realized_pnl_usd ?? 0) + (acct?.daily_unrealized_pnl_usd ?? 0)}
+              prefix="$"
+              decimals={2}
+              showSign
+            />
           </div>
           <div style={{ fontSize: 12, color: "var(--cy-text-secondary)", marginTop: 2 }}>
             Open Positions: {status?.open_positions?.length ?? 0}
@@ -129,9 +145,20 @@ export default function DashboardPage() {
             <span className={`cy-badge ${riskClass}`}>{riskBadge}</span>
           </div>
           <div style={{ fontSize: 26, fontWeight: 800, marginTop: 4 }}>
-            {acct
-              ? `${Math.max(0, ((acct.high_water_mark_equity_usd - acct.equity_usd) / Math.max(1, acct.high_water_mark_equity_usd)) * 100).toFixed(2)}%`
-              : "0.00%"}
+            <KpiCountUp
+              value={
+                acct
+                  ? Math.max(
+                      0,
+                      ((acct.high_water_mark_equity_usd - acct.equity_usd) /
+                        Math.max(1, acct.high_water_mark_equity_usd)) *
+                        100,
+                    )
+                  : 0
+              }
+              suffix="%"
+              decimals={2}
+            />
           </div>
           <div style={{ fontSize: 12, color: "var(--cy-text-secondary)", marginTop: 2 }}>Current Drawdown</div>
         </div>

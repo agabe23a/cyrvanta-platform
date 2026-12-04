@@ -542,7 +542,35 @@ textarea {
   }
 }
 
-/* Respect prefers-reduced-motion globally */
+/* Respect prefers-reduced-motion globally & user Full / Lite / Off Motion preference */
+[data-cy-motion="off"] .cy-animate-in,
+[data-cy-motion="off"] .cy-radar-sweep,
+[data-cy-motion="off"] .cy-ring-expand,
+[data-cy-motion="off"] .cy-blip-pulse,
+[data-cy-motion="off"] .cy-ai-flow,
+[data-cy-motion="off"] .cy-orbit-spin,
+[data-cy-motion="off"] .cy-orbit-reverse,
+[data-cy-motion="off"] .cy-shimmer,
+[data-cy-motion="off"] .cy-card,
+[data-cy-motion="off"] .cy-btn {
+  animation: none !important;
+  transition: none !important;
+}
+
+[data-cy-motion="lite"] .cy-ring-expand,
+[data-cy-motion="lite"] .cy-blip-pulse,
+[data-cy-motion="lite"] .cy-ai-flow,
+[data-cy-motion="lite"] .cy-shimmer {
+  animation: none !important;
+}
+
+.cy-pnl-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 9999px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .cy-animate-in,
   .cy-radar-sweep,

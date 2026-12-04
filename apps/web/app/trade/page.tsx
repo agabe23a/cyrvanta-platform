@@ -1,10 +1,11 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import { Bell, Calculator, Trash2, RefreshCw, ShieldAlert, ArrowLeftRight } from "lucide-react";
+import { Bell, Calculator, Trash2, RefreshCw, ShieldAlert, ArrowLeftRight, Zap } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
 import { TradingViewChart } from "@/components/charts/TradingViewChart";
 import { CyrvantaLoader } from "@/components/motion/CyrvantaLoader";
+import { TapToTradeModal } from "@/components/trade/TapToTradeModal";
 import { cyrvantaApi } from "@/services/apiClient";
 import { useAuth } from "@/hooks/useAuth";
 import { useUrlParam } from "@/hooks/useUrlParam";
@@ -12,6 +13,17 @@ import { useUrlParam } from "@/hooks/useUrlParam";
 export default function TradePage() {
   const { token, activeWorkspace } = useAuth();
   const [symbol, setSymbol] = useUrlParam<string>("symbol", "EURUSD");
+  const [tapModalOpen, setTapModalOpen] = useState(false);
+  const [tapInitialInput, setTapInitialInput] = useState("");
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const tapParam = new URLSearchParams(window.location.search).get("tap");
+    if (tapParam) {
+      setTapInitialInput(tapParam);
+      setTapModalOpen(true);
+    }
+  }, []);
   const [instruments, setInstruments] = useState<any[]>([]);
   const [orderType, setOrderType] = useState<"market" | "limit" | "stop">("market");
   const [side, setSide] = useState<"buy" | "sell">("buy");
@@ -155,8 +167,23 @@ export default function TradePage() {
         <div className="cy-card" style={{ display: "flex", flexDirection: "column", gap: 11 }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
             <h3 style={{ margin: 0, fontSize: 15.5 }}>Risk-Gated Demo Ticket</h3>
-            <span className="cy-badge cy-badge-cyan">Feed: {quoteSource}</span>
+            <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+              <button
+                type="button"
+                className="cy-btn cy-btn-secondary"
+                style={{ padding: "4px 9px", fontSize: 11.5 }}
+                onClick={() => setTapModalOpen(true)}
+              >
+                <Zap size={12} color="#00D5EB" /> Tap-to-Trade
+              </button>
+              <span className="cy-badge cy-badge-cyan">Feed: {quoteSource}</span>
+            </div>
           </div>
+          <TapToTradeModal
+            open={tapModalOpen}
+            onClose={() => setTapModalOpen(false)}
+            initialInput={tapInitialInput}
+          />
 
           <div>
             <label style={{ fontSize: 11.5, color: "var(--cy-text-secondary)", display: "block", marginBottom: 4 }}>

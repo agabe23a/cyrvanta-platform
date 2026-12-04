@@ -87,6 +87,95 @@ export default function RiskCentrePage() {
         <div className="cy-card"><CyrvantaLoader label="Evaluating 17 server-side risk rules, prop-firm shield & correlation matrix..." /></div>
       ) : (
         <>
+      {/* Automatic Drawdown Throttle (100% -> 40%) & Enhanced Guardrails Telemetry */}
+      {risk?.guardrails_telemetry && (
+        <div className="cy-card" style={{ marginBottom: 16, borderColor: "rgba(0,213,235,0.35)" }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, marginBottom: 10 }}>
+            <div>
+              <h3 style={{ margin: 0, fontSize: 15.5 }}>
+                Automatic Drawdown Throttle (100% → 40%) &amp; Enhanced Guardrails
+              </h3>
+              <div style={{ fontSize: 12, color: "var(--cy-text-secondary)", marginTop: 2 }}>
+                {risk.guardrails_telemetry.drawdown_throttle?.explanation}
+              </div>
+            </div>
+            <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+              <span
+                className={`cy-badge ${
+                  risk.guardrails_telemetry.drawdown_throttle?.status === "FULL_RISK"
+                    ? "cy-badge-green"
+                    : risk.guardrails_telemetry.drawdown_throttle?.status === "FLOOR_40PCT"
+                      ? "cy-badge-red"
+                      : "cy-badge-amber"
+                }`}
+              >
+                SCALE: {risk.guardrails_telemetry.drawdown_throttle?.active_scale_pct ?? 100}%
+              </span>
+              {risk.guardrails_telemetry.loss_streak_pause_active && (
+                <button
+                  type="button"
+                  className="cy-btn cy-btn-secondary"
+                  style={{ padding: "5px 10px", fontSize: 11.5 }}
+                  onClick={async () => {
+                    if (!token || !activeWorkspace) return;
+                    await cyrvantaApi.resetLossStreak(token, activeWorkspace.id);
+                    setMsg("Loss-streak pause cleared for current environment.");
+                    await load();
+                  }}
+                >
+                  Clear Loss-Streak Pause
+                </button>
+              )}
+            </div>
+          </div>
+          <div className="cy-grid-4 cy-tabular">
+            <div className="cy-card-elevated">
+              <div style={{ fontSize: 10.5, color: "var(--cy-text-secondary)" }}>EFFECTIVE RISK / TRADE</div>
+              <div style={{ fontSize: 20, fontWeight: 800, color: "#00D5EB", marginTop: 3 }}>
+                {risk.guardrails_telemetry.drawdown_throttle?.effective_risk_pct}%
+              </div>
+              <div style={{ fontSize: 11, color: "var(--cy-text-secondary)" }}>
+                Base cap: {risk.guardrails_telemetry.drawdown_throttle?.configured_max_risk_pct}% (never exceeded)
+              </div>
+            </div>
+            <div className="cy-card-elevated">
+              <div style={{ fontSize: 10.5, color: "var(--cy-text-secondary)" }}>TOTAL OPEN SL RISK CAP</div>
+              <div style={{ fontSize: 20, fontWeight: 800, marginTop: 3 }}>
+                {risk.guardrails_telemetry.max_total_open_risk_pct}%
+              </div>
+              <div style={{ fontSize: 11, color: "var(--cy-text-secondary)" }}>
+                Account CCY: {risk.guardrails_telemetry.account_currency}
+              </div>
+            </div>
+            <div className="cy-card-elevated">
+              <div style={{ fontSize: 10.5, color: "var(--cy-text-secondary)" }}>PER-CURRENCY CAP</div>
+              <div style={{ fontSize: 20, fontWeight: 800, marginTop: 3 }}>
+                {risk.guardrails_telemetry.max_currency_concentration_pct}%
+              </div>
+              <div style={{ fontSize: 11, color: "var(--cy-text-secondary)" }}>
+                Base &amp; quote legs enforced
+              </div>
+            </div>
+            <div className="cy-card-elevated">
+              <div style={{ fontSize: 10.5, color: "var(--cy-text-secondary)" }}>LOSS-STREAK PAUSE</div>
+              <div
+                style={{
+                  fontSize: 20,
+                  fontWeight: 800,
+                  marginTop: 3,
+                  color: risk.guardrails_telemetry.loss_streak_pause_active ? "#F87171" : "#4ADE80",
+                }}
+              >
+                {risk.guardrails_telemetry.consecutive_losses} / {risk.guardrails_telemetry.max_consecutive_losses}
+              </div>
+              <div style={{ fontSize: 11, color: "var(--cy-text-secondary)" }}>
+                {risk.guardrails_telemetry.loss_streak_pause_active ? "PAUSED (Demo/Live isolated)" : "Active & Ready"}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Rival Innovation #3B: One-Click Prop-Firm Compliance Shield */}
       {propData?.profiles && (
         <div className="cy-card" style={{ marginBottom: 16, borderColor: "rgba(0,213,235,0.35)" }}>

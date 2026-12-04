@@ -148,3 +148,16 @@ test("Institutional Copy #9: Zero internal dev/version jargon (V2.1, v1.0.0 Draf
     }
   }
 });
+
+test("UX #10: Performance-aware Motion (Full/Lite/Off) & Tap-to-Trade explicit confirmation wired", () => {
+  const motion = readWeb("hooks/useMotion.ts");
+  const css = readWeb("styles/globals.css");
+  const tapModal = readWeb("components/trade/TapToTradeModal.tsx");
+  assert.match(motion, /"full" \| "lite" \| "off"/);
+  assert.match(motion, /prefers-reduced-motion/);
+  assert.match(motion, /dataset\.cyMotion/);
+  assert.match(css, /\[data-cy-motion="off"\]/);
+  assert.match(css, /\[data-cy-motion="lite"\]/);
+  assert.match(tapModal, /explicit_confirmed:\s*true/);
+  assert.match(tapModal, /explicitConfirm/);
+});

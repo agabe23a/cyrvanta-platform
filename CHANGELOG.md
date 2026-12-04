@@ -2,6 +2,23 @@
 
 All notable changes to the CYRVANTA platform are documented in this file.
 
+## [1.1.0] — 2026-12-04 — Additive Target-Spec Intelligence Upgrade: Multi-Strategy Voting, Adaptive Learner, Drawdown Throttle, Tap-to-Trade, 6 Specialist Desks & Motion Modes
+
+### Added — Multi-Strategy Voting Engine, Expanded SMC/News Strategies & Adaptive Learner
+- **Expanded Strategy Library**: Added `SmartMoneyOrderBlockLiquidityStrategy` (`trading/strategies/smc_orderblocks.py` — Order Blocks, Liquidity Sweeps & PDH/PDL across all 112 instruments) and `NewsFundamentalCatalystStrategy` (`trading/strategies/news_fundamental.py`) alongside the existing 6 core strategies.
+- **Multi-Timeframe Weighted Voting Engine & Hard Pre-Trade Gates** (`trading/strategies/voting_engine.py`, `GET /api/v1/workspaces/{id}/voting/evaluate`): Combines M15/H1/H4 alignment and strategy votes into `BUY / SELL / WAIT` with `0–100` confidence, visible spread/slippage/drawdown limits, plain-English decision-support rationale, and deterministic hard blocks for **rollover window (`21:45–22:15 UTC`)**, **spread-to-ATR ratio (`> 0.25`)**, **high-impact news blackouts**, **weekend closed markets (24/7 crypto exempt)**, and **minimum confidence**.
+- **Optional Adaptive Strategy Learner** (`trading/strategies/adaptive_learner.py`, `/learner`, `/learner/toggle`, `/learner/unbench`): Opt-in per-market performance tracker isolated by `(environment, symbol, strategy_id)` with bounded `0.40×–1.35×` weights, automatic benching of underperforming strategies, and SQLAlchemy persistence (`AdaptiveLearnerStateModel`).
+
+### Added — Automatic Drawdown Throttle (`100% → 40%`) & Enhanced Risk Guardrails
+- **Automatic Drawdown Throttle** (`trading/risk_engine/drawdown_throttle.py`): Scales per-trade risk smoothly from `100%` (`DD <= 2%`) down to a `40%` floor (`DD >= 6%`) and restores gradually (`+15%` per winning recovery step with hysteresis), strictly never exceeding `100%` of the configured risk limit.
+- **Enhanced Risk Engine & Non-USD Account Sizer** (`trading/risk_engine/sizer.py`, `limits.py`, `engine.py`, `/risk/status`, `POST /risk/loss-streak/reset`): Added non-USD `account_currency` + `account_to_usd_rate` sizing conversion, floating-point precision fix on lot stepping, total open stop-loss risk cap (`max_total_open_risk_pct`), and environment-isolated **Loss-Streak Pause** surfaced in `/risk`.
+
+### Added — Tap-to-Trade Signal Parser/Builder, 6 Specialist Desks & Performance-Aware Motion
+- **Tap-to-Trade Signal Parser & Shareable Link Builder** (`trading/intelligence/signal_parser.py`, `/tap-to-trade/parse`, `/build`, `/execute`, `TapToTradeModal.tsx`, `/trade?tap=...`): Parses free-text signals (`"BUY GOLD 2350 SL 2340 TP 2370"`) and encoded links with symbol alias resolution (`GOLD → XAUUSD`, `NAS100 → US100`, `GU → GBPUSD`, `OIL → USOIL`, etc.), Drawdown-Throttle-aware lot sizing, spread/drift warnings, and mandatory explicit confirmation.
+- **6 Specialist Desks Arena** (`trading/strategies/specialist_desks.py`, `/desks`, `/desks/evaluate`, `/desks/{desk_id}/resume`, `SpecialistDeskStateModel`, additive `TradeOrderModel.desk_id` & `environment`): Live orchestration for **Trend, Reversal, Smart-Money, Institutional Macro, Breakout, and House Fallback** desks under shared risk rules, strict Demo vs. Live P&L isolation, and automatic resting after losing streaks.
+- **Performance-Aware Motion (`Full / Lite / Off`)** (`hooks/useMotion.ts`, `KpiCountUp.tsx`, `globals.css`, `AppShell.tsx`): User-toggleable topbar motion preference honoring `prefers-reduced-motion`, plus lightweight rAF KPI count-up and subtle P&L status indicators.
+- **Deterministic Test Coverage**: Added `tests/trading/test_v24_voting_throttle_tap_desks_isolation.py` (**58/58 pytest** passing) and UX motion/confirmation guard #10 (`tests/frontend/verify_web_ui.mjs`, **11/11** passing).
+
 ## [1.0.0] — 2026-12-04 — Institutional Launch-Readiness Release: 112 Global Instruments, A+/A/B One-Click Radar, Top Brokers, 3 Innovative Rivals, Google OAuth & 6 Production Readiness Upgrades
 
 ### Added — 3 Must-Have Innovative Rivals

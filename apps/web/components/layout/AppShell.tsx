@@ -27,11 +27,15 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Radio,
+  Zap,
+  Gauge,
 } from "lucide-react";
 import { CyrvantaLogo } from "@/components/common/CyrvantaLogo";
 import { CyrvantaLoader } from "@/components/motion/CyrvantaLoader";
 import { StartupSequence } from "@/components/motion/StartupSequence";
+import { TapToTradeModal } from "@/components/trade/TapToTradeModal";
 import { useAuth } from "@/hooks/useAuth";
+import { useMotionPreference } from "@/hooks/useMotion";
 import { useWorkspaceStream } from "@/hooks/useWorkspaceStream";
 
 interface NavItem {
@@ -136,7 +140,9 @@ export function AppShell({
     provisionQuickDemo,
   } = useAuth();
   const stream = useWorkspaceStream(token, activeWorkspace?.id ?? null);
+  const { mode: motionMode, cycleMode: cycleMotionMode } = useMotionPreference();
   const [searchOpen, setSearchOpen] = useState(false);
+  const [tapOpen, setTapOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -449,6 +455,27 @@ export function AppShell({
             <button
               type="button"
               className="cy-btn cy-btn-secondary"
+              style={{ padding: "7px 10px", fontSize: 12 }}
+              title="Open Tap-to-Trade Signal Parser & Builder"
+              onClick={() => setTapOpen(true)}
+            >
+              <Zap size={13} color="#00D5EB" />
+              <span className="cy-desktop-only">Tap-to-Trade</span>
+            </button>
+            <button
+              type="button"
+              className="cy-btn cy-btn-secondary cy-desktop-only"
+              style={{ padding: "7px 9px", fontSize: 11.5 }}
+              title={`Motion preference: ${motionMode.toUpperCase()} (click to cycle Full / Lite / Off)`}
+              aria-label={`Motion preference ${motionMode}`}
+              onClick={cycleMotionMode}
+            >
+              <Gauge size={13} />
+              <span>{motionMode.toUpperCase()}</span>
+            </button>
+            <button
+              type="button"
+              className="cy-btn cy-btn-secondary"
               style={{ padding: "7px 11px", fontSize: 12 }}
               onClick={() => setSearchOpen(true)}
             >
@@ -621,6 +648,8 @@ export function AppShell({
           </div>
         </div>
       )}
+
+      <TapToTradeModal open={tapOpen} onClose={() => setTapOpen(false)} />
     </div>
   );
 }

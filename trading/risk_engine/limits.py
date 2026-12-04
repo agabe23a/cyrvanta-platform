@@ -30,6 +30,14 @@ class RiskLimits(BaseModel):
     # Adaptive micro-capital support (allows safe percentage risk down to $10 equity)
     account_lot_mode: AccountLotMode = AccountLotMode.STANDARD
     adaptive_micro_sizing: bool = True
+    account_currency: str = Field(default="USD", min_length=3, max_length=3)
+    # Enhanced Risk Guardrails & Automatic Drawdown Throttle (Additive)
+    drawdown_throttle_enabled: bool = True
+    drawdown_throttle_trigger_pct: float = Field(default=2.0, gt=0.2, le=10.0)
+    drawdown_throttle_min_scale_pct: float = Field(default=40.0, ge=20.0, le=100.0)
+    max_total_open_risk_pct: float = Field(default=4.0, gt=0.5, le=20.0)
+    max_consecutive_losses: int = Field(default=3, ge=2, le=15)
+    loss_streak_pause_minutes: int = Field(default=60, ge=0, le=1440)
     # Economic calendar blackout gates
     economic_blackout_enabled: bool = True
     economic_pre_event_minutes: int = Field(default=15, ge=0, le=120)

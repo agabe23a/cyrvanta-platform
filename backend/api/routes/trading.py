@@ -42,6 +42,7 @@ from shared.schemas.trading import (
 from shared.utilities.logging import get_logger
 from trading.brokers.simulated_demo import SimulatedDemoBrokerAdapter
 from trading.market_data.alerts import AlertCondition
+from trading.strategies.specialist_desks import resolve_desk_for_strategy
 
 logger = get_logger(__name__)
 router = APIRouter(prefix="/api/v1/workspaces/{workspace_id}/trading", tags=["Trading"])
@@ -222,6 +223,8 @@ def submit_order(
             status=report.status.value,
             strategy_id=order.strategy_id,
             strategy_version=order.strategy_version,
+            desk_id=resolve_desk_for_strategy(order.strategy_id),
+            environment=workspace.trading_environment,
         )
     )
     db.add(
@@ -295,6 +298,30 @@ def close_position(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
     request.app.state.runtime_manager.persist_broker_state(db, rt)
+    # Feed closed trade outcome into environment-isolated Throttle, Adaptive Learner & Desks
+    if isinstance(rt.broker, SimulatedDemoBrokerAdapter) and rt.broker.closed_trades:
+        last_closed = rt.broker.closed_trades[-1]
+        env = TradingEnvironment(workspace.trading_environment)
+        acct = rt.broker.get_account_snapshot(workspace_id=workspace.id)
+        rt.risk_engine.record_trade_outcome(
+            is_win=last_closed.net_pnl_usd > 0,
+            current_drawdown_pct=acct.drawdown_pct,
+            environment=env,
+        )
+        rt.adaptive_learner.record_trade_outcome(
+            symbol=last_closed.symbol,
+            strategy_id=last_closed.strategy_id,
+            r_multiple=last_closed.r_multiple,
+            net_pnl_usd=last_closed.net_pnl_usd,
+            environment=env,
+        )
+        rt.specialist_desks.record_trade_outcome(
+            desk_id=resolve_desk_for_strategy(last_closed.strategy_id),
+            net_pnl_usd=last_closed.net_pnl_usd,
+            r_multiple=last_closed.r_multiple,
+            environment=env,
+        )
+        request.app.state.runtime_manager.persist_intelligence_state(db, rt)
     record_security_audit(
         db,
         action="trading.position.close",

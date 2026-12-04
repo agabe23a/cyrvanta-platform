@@ -13,6 +13,8 @@ from trading.strategies.ema_scalping import EMAScalpingStrategy
 from trading.strategies.eurusd_trend_following import EURUSDTrendFollowingStrategy
 from trading.strategies.macd_momentum import MACDMomentumStrategy
 from trading.strategies.mean_reversion import MeanReversionStrategy
+from trading.strategies.news_fundamental import NewsFundamentalCatalystStrategy
+from trading.strategies.smc_orderblocks import SmartMoneyOrderBlockLiquidityStrategy
 from trading.strategies.smc_structure import SmartMoneyStructureStrategy
 
 
@@ -109,6 +111,30 @@ class StrategyRegistry:
             enabled=True,
             description=(
                 "Swing Break-of-Structure followed by 35%–70% discount/premium retracement rejection."
+            ),
+            status="active",
+        )
+        # 7. Smart-Money Order Blocks, Liquidity Sweeps & PDH/PDL (Additive)
+        self.register(
+            SmartMoneyOrderBlockLiquidityStrategy(),
+            display_name="Smart-Money Order Blocks & Liquidity Sweeps",
+            category="smart_money",
+            enabled=True,
+            description=(
+                "Institutional Order Blocks, buy/sell-side Liquidity Sweeps & Previous-Day High/Low "
+                "(PDH/PDL) reclaims across all global instruments."
+            ),
+            status="active",
+        )
+        # 8. News & Fundamental Catalyst Drift (Additive)
+        self.register(
+            NewsFundamentalCatalystStrategy(),
+            display_name="News & Fundamental Catalyst Drift",
+            category="fundamental",
+            enabled=True,
+            description=(
+                "Post-event macro drift aligned with H4 regime & ATR expansion while enforcing "
+                "pre-event high-impact news blackouts."
             ),
             status="active",
         )

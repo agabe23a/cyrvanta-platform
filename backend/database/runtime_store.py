@@ -9,11 +9,13 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from backend.database.models import (
+    AdaptiveLearnerStateModel,
     AuditHashChainModel,
     BotStateModel,
     CustomGuardrailModel,
     PriceAlertModel,
     SimulatedBrokerStateModel,
+    SpecialistDeskStateModel,
     TradeProposalModel,
 )
 from shared.constants.markets import OrderSide
@@ -236,6 +238,54 @@ def save_simulated_broker_state(db: Session, workspace_id: str, state: dict[str,
 def load_simulated_broker_state(db: Session, workspace_id: str) -> dict[str, Any] | None:
     row = db.scalar(
         select(SimulatedBrokerStateModel).where(SimulatedBrokerStateModel.workspace_id == workspace_id)
+    )
+    if row is None or not row.state_json:
+        return None
+    try:
+        return dict(json.loads(row.state_json))
+    except Exception:
+        return None
+
+
+def save_adaptive_learner_state(db: Session, workspace_id: str, state: dict[str, Any]) -> None:
+    row = db.scalar(
+        select(AdaptiveLearnerStateModel).where(AdaptiveLearnerStateModel.workspace_id == workspace_id)
+    )
+    payload = json.dumps(state, default=str)
+    if row is None:
+        db.add(AdaptiveLearnerStateModel(workspace_id=workspace_id, state_json=payload))
+    else:
+        row.state_json = payload
+    db.commit()
+
+
+def load_adaptive_learner_state(db: Session, workspace_id: str) -> dict[str, Any] | None:
+    row = db.scalar(
+        select(AdaptiveLearnerStateModel).where(AdaptiveLearnerStateModel.workspace_id == workspace_id)
+    )
+    if row is None or not row.state_json:
+        return None
+    try:
+        return dict(json.loads(row.state_json))
+    except Exception:
+        return None
+
+
+def save_specialist_desks_state(db: Session, workspace_id: str, state: dict[str, Any]) -> None:
+    row = db.scalar(
+        select(SpecialistDeskStateModel).where(SpecialistDeskStateModel.workspace_id == workspace_id)
+    )
+    payload = json.dumps(state, default=str)
+    if row is None:
+        db.add(SpecialistDeskStateModel(workspace_id=workspace_id, state_json=payload))
+    else:
+        row.state_json = payload
+    db.commit()
+
+
+def load_specialist_desks_state(db: Session, workspace_id: str) -> dict[str, Any] | None:
+    row = db.scalar(
+        select(SpecialistDeskStateModel).where(SpecialistDeskStateModel.workspace_id == workspace_id)
     )
     if row is None or not row.state_json:
         return None

@@ -548,4 +548,55 @@ export const cyrvantaApi = {
       body: JSON.stringify(body),
     }),
   systemReadiness: () => apiFetch<any>("/api/v1/system/readiness"),
+
+  // Multi-Timeframe Voting, Adaptive Learner, Tap-to-Trade, Specialist Desks & Loss-Streak Reset
+  votingEvaluate: (token: string, wsId: string, symbol = "EURUSD", enforceMarketHours = false) =>
+    apiFetch<any>(
+      `/api/v1/workspaces/${wsId}/voting/evaluate?symbol=${encodeURIComponent(symbol)}&enforce_market_hours=${enforceMarketHours}`,
+      { token },
+    ),
+  learnerStatus: (token: string, wsId: string) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/learner`, { token }),
+  learnerToggle: (token: string, wsId: string, enabled: boolean) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/learner/toggle`, {
+      method: "PUT",
+      token,
+      body: JSON.stringify({ enabled }),
+    }),
+  learnerUnbench: (token: string, wsId: string, symbol: string, strategyId: string) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/learner/unbench`, {
+      method: "POST",
+      token,
+      body: JSON.stringify({ symbol, strategy_id: strategyId }),
+    }),
+  tapParse: (token: string, wsId: string, textOrLink: string) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/tap-to-trade/parse`, {
+      method: "POST",
+      token,
+      body: JSON.stringify({ text_or_link: textOrLink }),
+    }),
+  tapBuild: (token: string, wsId: string, body: any) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/tap-to-trade/build`, {
+      method: "POST",
+      token,
+      body: JSON.stringify(body),
+    }),
+  tapExecute: (token: string, wsId: string, body: any) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/tap-to-trade/execute`, {
+      method: "POST",
+      token,
+      body: JSON.stringify(body),
+    }),
+  desksEvaluate: (token: string, wsId: string, symbol = "EURUSD") =>
+    apiFetch<any>(
+      `/api/v1/workspaces/${wsId}/desks/evaluate?symbol=${encodeURIComponent(symbol)}`,
+      { token },
+    ),
+  deskResume: (token: string, wsId: string, deskId: string) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/desks/${encodeURIComponent(deskId)}/resume`, {
+      method: "POST",
+      token,
+    }),
+  resetLossStreak: (token: string, wsId: string) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/risk/loss-streak/reset`, { method: "POST", token }),
 };

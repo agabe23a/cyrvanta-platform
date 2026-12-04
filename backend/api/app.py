@@ -24,6 +24,7 @@ from backend.api.routes import (
     trading,
     v22_intelligence,
     v23_institutional,
+    v24_upgrades,
     ws,
 )
 from backend.api.runtime import TradingRuntimeManager
@@ -140,5 +141,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(ws.router)
     app.include_router(v22_intelligence.router)
     app.include_router(v23_institutional.router)
+    app.include_router(v24_upgrades.router)
 
     return app

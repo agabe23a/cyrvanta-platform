@@ -10,12 +10,16 @@ from backend.config import Settings
 from backend.database.models import RiskConfigModel, WorkspaceModel
 from backend.database.runtime_store import (
     hydrate_passport_ledger,
+    load_adaptive_learner_state,
     load_bot_config,
     load_guardrail_rows,
     load_price_alerts,
     load_proposals,
     load_simulated_broker_state,
+    load_specialist_desks_state,
+    save_adaptive_learner_state,
     save_simulated_broker_state,
+    save_specialist_desks_state,
 )
 from shared.constants.markets import ALL_GLOBAL_INSTRUMENTS, AutonomyMode
 from trading.analytics.journal import TradingIntelligenceJournal
@@ -68,8 +72,11 @@ from trading.risk_engine.correlation_shield import CrossAssetCorrelationShield
 from trading.risk_engine.custom_guardrails import CustomGuardrailEvaluator
 from trading.risk_engine.engine import RiskEngine
 from trading.risk_engine.limits import KillSwitchState, RiskLimits
+from trading.strategies.adaptive_learner import AdaptiveStrategyLearner
 from trading.strategies.meta_allocator import RegimeAdaptiveMetaAllocator
 from trading.strategies.registry import StrategyCoordinator, StrategyRegistry
+from trading.strategies.specialist_desks import SpecialistDesksCoordinator
+from trading.strategies.voting_engine import MultiTimeframeVotingEngine
 
 
 @dataclass
@@ -105,6 +112,9 @@ class WorkspaceRuntime:
     broker_xray: SmartBrokerXRayRouter
     correlation_shield: CrossAssetCorrelationShield
     trade_autopsy: TradeAutopsyEngine
+    adaptive_learner: AdaptiveStrategyLearner
+    voting_engine: MultiTimeframeVotingEngine
+    specialist_desks: SpecialistDesksCoordinator
     active_prop_profile_id: str = "standard_desk"
     active_broker_connection_id: str | None = None
     hydrated_from_db: bool = False
@@ -182,12 +192,23 @@ class TradingRuntimeManager:
             saved_broker = load_simulated_broker_state(db, ws_id)
             if saved_broker:
                 runtime.broker.import_state(saved_broker)
+        saved_learner = load_adaptive_learner_state(db, ws_id)
+        if saved_learner:
+            runtime.adaptive_learner.import_state(saved_learner)
+        saved_desks = load_specialist_desks_state(db, ws_id)
+        if saved_desks:
+            runtime.specialist_desks.import_state(saved_desks)
         runtime.hydrated_from_db = True
 
     def persist_broker_state(self, db: Session, runtime: WorkspaceRuntime) -> None:
         """Persist simulated demo open positions, balance & closed trades to SQLAlchemy."""
         if isinstance(runtime.broker, SimulatedDemoBrokerAdapter):
             save_simulated_broker_state(db, runtime.workspace_id, runtime.broker.export_state())
+
+    def persist_intelligence_state(self, db: Session, runtime: WorkspaceRuntime) -> None:
+        """Persist Adaptive Learner & Specialist Desk states across restarts."""
+        save_adaptive_learner_state(db, runtime.workspace_id, runtime.adaptive_learner.export_state())
+        save_specialist_desks_state(db, runtime.workspace_id, runtime.specialist_desks.export_state())
 
     def find_passport(self, passport_id: str):
         for rt in self._runtimes.values():
@@ -287,6 +308,13 @@ class TradingRuntimeManager:
             position_manager=position_manager,
         )
         alert_engine = PriceAlertEngine()
+        adaptive_learner = AdaptiveStrategyLearner()
+        voting_engine = MultiTimeframeVotingEngine(
+            coordinator=coordinator,
+            intelligence=intelligence,
+            learner=adaptive_learner,
+        )
+        specialist_desks = SpecialistDesksCoordinator()
 
         runtime = WorkspaceRuntime(
             workspace_id=workspace.id,
@@ -319,6 +347,9 @@ class TradingRuntimeManager:
             broker_xray=SmartBrokerXRayRouter(),
             correlation_shield=CrossAssetCorrelationShield(),
             trade_autopsy=TradeAutopsyEngine(),
+            adaptive_learner=adaptive_learner,
+            voting_engine=voting_engine,
+            specialist_desks=specialist_desks,
         )
         if db is not None:
             self.hydrate_runtime(db, runtime)
