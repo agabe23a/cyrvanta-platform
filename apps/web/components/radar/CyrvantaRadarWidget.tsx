@@ -622,7 +622,7 @@ export function CyrvantaRadarWidget({
                   >
                     <Zap size={14} />
                     {orderBusy
-                      ? "Validating 17 Risk Rules & Executing..."
+                      ? "Validating 20 Risk Rules & Executing..."
                       : !canExecuteActive && strictOnly
                         ? `Grade ${activeGrade} — Unlock Strict A+ to Trade`
                         : `One-Click ${activeSide.toUpperCase()} ${activeItem.symbol} (${activeGrade} Demo)`}

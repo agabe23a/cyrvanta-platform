@@ -1,4 +1,4 @@
-"""Innovative Feature #4A: Pre-Trade 'Devil's Advocate' Factual Risk Copilot (Strictly Advisory)."""
+"""Pre-Trade 'Devil's Advocate' Factual Risk Copilot (Strictly Advisory)."""
 
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ class DevilsAdvocateReport(BaseModel):
     advisory_only: bool = True
     disclaimer: str = (
         "Devil's Advocate challenges trade assumptions using verified live telemetry. "
-        "It cannot execute trades or override the 17-Rule server-side Risk Engine."
+        "It cannot execute trades or override the 20-Rule server-side Risk Engine."
     )
 
 

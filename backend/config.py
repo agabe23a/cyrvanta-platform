@@ -70,11 +70,14 @@ class Settings(BaseSettings):
     risk_max_data_age_seconds: int = Field(default=60, ge=5, le=600)
     risk_duplicate_cooldown_seconds: int = Field(default=300, ge=0, le=86400)
 
-    # Isolated Windows MT5 Execution Bridge
+    # Isolated Windows MT5 Execution Bridge & Cloud MT5 Gateway
     mt5_bridge_url: str = Field(default="http://127.0.0.1:8700")
     mt5_bridge_api_key: str = Field(default="")
     mt5_bridge_timeout_seconds: float = Field(default=10.0, gt=0.5, le=60.0)
     mt5_demo_only_enforced: bool = Field(default=True)
+    cloud_mt5_gateway_url: str = Field(default="https://mt-client-api-v1.new-york.agiliumtrade.ai")
+    cloud_mt5_account_id: str = Field(default="")
+    cloud_mt5_auth_token: str = Field(default="")
 
     # External Market Data, FX Rate, Calendar, News & Macro Providers (Backend-only secrets)
     twelve_data_api_key: str = Field(default="")

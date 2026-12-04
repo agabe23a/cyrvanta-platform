@@ -415,7 +415,7 @@ export const cyrvantaApi = {
     URL.revokeObjectURL(url);
   },
 
-  // V2.2 Real Multi-Provider Data, FX Converter, FRED, 4 Innovative Engines & Worker
+  // Real Multi-Provider Data, FX Converter, FRED, Quant Engines & Background Worker
   refreshToken: (refreshToken: string) =>
     apiFetch<{ access_token: string; refresh_token: string; session_id?: string }>("/api/v1/auth/refresh", {
       method: "POST",

@@ -175,6 +175,13 @@ class RiskConfigModel(Base):
     min_risk_reward: Mapped[float] = mapped_column(Float, default=1.5, nullable=False)
     max_spread_pips: Mapped[float] = mapped_column(Float, default=3.0, nullable=False)
     max_data_age_seconds: Mapped[int] = mapped_column(Integer, default=60, nullable=False)
+    account_currency: Mapped[str] = mapped_column(String(8), default="USD", nullable=False)
+    drawdown_throttle_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    drawdown_throttle_trigger_pct: Mapped[float] = mapped_column(Float, default=2.0, nullable=False)
+    drawdown_throttle_min_scale_pct: Mapped[float] = mapped_column(Float, default=40.0, nullable=False)
+    max_total_open_risk_pct: Mapped[float] = mapped_column(Float, default=4.0, nullable=False)
+    max_consecutive_losses: Mapped[int] = mapped_column(Integer, default=3, nullable=False)
+    loss_streak_pause_minutes: Mapped[int] = mapped_column(Integer, default=60, nullable=False)
     emergency_stop_active: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     emergency_stop_reason: Mapped[str | None] = mapped_column(String(255), nullable=True)
     new_trades_disabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
@@ -449,6 +456,21 @@ class HybridCopilotStateModel(Base):
     """Persists Hybrid Copilot hygiene config & Prop-Shield Multi-Account Copier followers."""
 
     __tablename__ = "hybrid_copilot_states"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    workspace_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("workspaces.id", ondelete="CASCADE"), unique=True, index=True, nullable=False
+    )
+    state_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False
+    )
+
+
+class ScalpBurstStateModel(Base):
+    """Persists active & historical A+ 4-Leg Scalp Bursts for Immediate-Cut safety across restarts."""
+
+    __tablename__ = "scalp_burst_states"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
     workspace_id: Mapped[str] = mapped_column(

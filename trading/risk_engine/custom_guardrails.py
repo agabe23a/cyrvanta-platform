@@ -1,4 +1,4 @@
-"""Innovative Feature #4B: Plain-English Custom Risk Guardrails Compiler & Deterministic Evaluator."""
+"""Plain-English Custom Risk Guardrails Compiler & Deterministic Evaluator."""
 
 from __future__ import annotations
 

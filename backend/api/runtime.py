@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
 from sqlalchemy.orm import Session
 
 from backend.config import Settings
-from backend.database.models import RiskConfigModel, WorkspaceModel
+from backend.database.models import RiskConfigModel, TradeAuditLogModel, TradeOrderModel, WorkspaceModel
 from backend.database.runtime_store import (
+    append_hash_chain_row,
     hydrate_passport_ledger,
     load_adaptive_learner_state,
     load_bot_config,
@@ -16,16 +18,18 @@ from backend.database.runtime_store import (
     load_hybrid_copilot_state,
     load_price_alerts,
     load_proposals,
+    load_scalp_burst_state,
     load_shadow_playbook_state,
     load_simulated_broker_state,
     load_specialist_desks_state,
     save_adaptive_learner_state,
     save_hybrid_copilot_state,
+    save_scalp_burst_state,
     save_shadow_playbook_state,
     save_simulated_broker_state,
     save_specialist_desks_state,
 )
-from shared.constants.markets import ALL_GLOBAL_INSTRUMENTS, AutonomyMode
+from shared.constants.markets import ALL_GLOBAL_INSTRUMENTS, AutonomyMode, TradingEnvironment
 from trading.analytics.journal import TradingIntelligenceJournal
 from trading.analytics.metrics import AnalyticsEngine
 from trading.analytics.passport import VerifiedPassportLedger
@@ -36,6 +40,7 @@ from trading.backtesting.walk_forward import WalkForwardValidator
 from trading.brokers.base import BrokerAdapter
 from trading.brokers.execution_router import SmartBrokerXRayRouter
 from trading.brokers.mt5.bridge_client import MT5BridgeClient
+from trading.brokers.mt5.cloud_mt5_adapter import CloudMT5BridgeAdapter
 from trading.brokers.simulated_demo import SimulatedDemoBrokerAdapter
 from trading.economic_calendar.providers import (
     DemoReferenceCalendarProvider,
@@ -106,7 +111,7 @@ class WorkspaceRuntime:
     ai_analyst: AIMarketAnalyst
     analytics: AnalyticsEngine
     journal: TradingIntelligenceJournal
-    # V2.2 Multi-Provider Data & Innovative Quant Engines
+    # Multi-Provider Data, Governance & Quantitative Engines
     market_data_router: MarketDataFailoverRouter
     fx_converter: FXConverterRouter
     fred_adapter: FREDMacroAdapter
@@ -161,6 +166,14 @@ class TradingRuntimeManager:
                 timeout_seconds=self._settings.mt5_bridge_timeout_seconds,
                 demo_only_enforced=self._settings.mt5_demo_only_enforced,
             )
+        if self._settings.broker_adapter == "cloud_mt5_demo":
+            return CloudMT5BridgeAdapter(
+                gateway_url=self._settings.cloud_mt5_gateway_url,
+                account_id=self._settings.cloud_mt5_account_id,
+                auth_token=self._settings.cloud_mt5_auth_token,
+                demo_only_enforced=self._settings.mt5_demo_only_enforced,
+                timeout_seconds=self._settings.mt5_bridge_timeout_seconds,
+            )
         return SimulatedDemoBrokerAdapter()
 
     def _create_calendar_provider(self) -> EconomicCalendarProvider:
@@ -214,6 +227,9 @@ class TradingRuntimeManager:
         saved_copilot = load_hybrid_copilot_state(db, ws_id)
         if saved_copilot:
             runtime.hybrid_copilot.import_state(saved_copilot)
+        saved_bursts = load_scalp_burst_state(db, ws_id)
+        if saved_bursts:
+            runtime.scalp_burst.import_state(saved_bursts)
         runtime.hydrated_from_db = True
 
     def persist_broker_state(self, db: Session, runtime: WorkspaceRuntime) -> None:
@@ -222,11 +238,154 @@ class TradingRuntimeManager:
             save_simulated_broker_state(db, runtime.workspace_id, runtime.broker.export_state())
 
     def persist_intelligence_state(self, db: Session, runtime: WorkspaceRuntime) -> None:
-        """Persist Adaptive Learner, Specialist Desk, Shadow Playbook & Hybrid Copilot states."""
+        """Persist Adaptive Learner, Specialist Desk, Shadow Playbook, Hybrid Copilot & Scalp Bursts."""
         save_adaptive_learner_state(db, runtime.workspace_id, runtime.adaptive_learner.export_state())
         save_specialist_desks_state(db, runtime.workspace_id, runtime.specialist_desks.export_state())
         save_shadow_playbook_state(db, runtime.workspace_id, runtime.shadow_playbook.export_state())
         save_hybrid_copilot_state(db, runtime.workspace_id, runtime.hybrid_copilot.export_state())
+        save_scalp_burst_state(db, runtime.workspace_id, runtime.scalp_burst.export_state())
+
+    def record_order_outcome(
+        self,
+        db: Session,
+        rt: WorkspaceRuntime,
+        workspace: WorkspaceModel,
+        *,
+        order: Any,
+        approval: Any,
+        report: Any,
+        audit: Any,
+        event_type: str = "order_executed",
+        desk_id: str | None = None,
+        summary: str | None = None,
+        position_id_hint: str | None = None,
+        extra_passport_payload: dict[str, Any] | None = None,
+    ) -> str:
+        """Single authoritative persistence + Passport + Shadow Playbook hook for any order path."""
+        from trading.strategies.specialist_desks import resolve_desk_for_strategy
+
+        resolved_desk = desk_id or resolve_desk_for_strategy(order.strategy_id)
+        db.add(
+            TradeOrderModel(
+                workspace_id=workspace.id,
+                client_order_id=order.client_order_id,
+                broker_order_id=report.broker_order_id,
+                risk_approval_id=approval.approval_id,
+                symbol=order.symbol,
+                side=order.side.value,
+                order_type=order.order_type.value,
+                requested_lots=report.requested_lots,
+                filled_lots=report.filled_lots,
+                requested_price=report.requested_price,
+                fill_price=report.fill_price,
+                stop_loss=order.stop_loss,
+                take_profit=order.take_profit,
+                slippage_pips=report.slippage_pips,
+                commission_usd=report.commission_usd,
+                status=report.status.value,
+                strategy_id=order.strategy_id,
+                strategy_version=order.strategy_version,
+                desk_id=resolved_desk,
+                environment=workspace.trading_environment,
+            )
+        )
+        db.add(
+            TradeAuditLogModel(
+                workspace_id=workspace.id,
+                client_order_id=order.client_order_id,
+                strategy_id=order.strategy_id,
+                strategy_version=order.strategy_version,
+                accepted=approval.approved,
+                record_json=audit.model_dump_json(),
+            )
+        )
+        db.commit()
+
+        payload: dict[str, Any] = {
+            "client_order_id": order.client_order_id,
+            "symbol": order.symbol,
+            "side": order.side.value,
+            "desk_id": resolved_desk,
+            "approved": approval.approved,
+            "filled_lots": report.filled_lots,
+            "fill_price": report.fill_price,
+            "audit_id": audit.audit_id,
+        }
+        if extra_passport_payload:
+            payload.update(extra_passport_payload)
+
+        status_label = "APPROVED" if approval.approved else "REJECTED"
+        chain_entry = rt.passport_ledger.append(
+            workspace_id=workspace.id,
+            event_type=event_type if approval.approved else "order_rejected",
+            payload=payload,
+            summary=summary or f"{order.symbol} {order.side.value.upper()} ({status_label})",
+        )
+        append_hash_chain_row(db, chain_entry)
+
+        if approval.approved:
+            rt.broker_xray.record_realized_fill(rt.broker.broker_name, report.slippage_pips)
+            if report.fill_price and order.stop_loss and order.take_profit:
+                open_pos = rt.broker.get_open_positions()
+                pos_key = position_id_hint or (
+                    open_pos[-1].position_id if open_pos else order.client_order_id
+                )
+                rt.shadow_playbook.register_entry(
+                    trade_id=pos_key,
+                    symbol=order.symbol,
+                    side=order.side,
+                    entry_price=report.fill_price,
+                    stop_loss=order.stop_loss,
+                    take_profit=order.take_profit,
+                    lots=report.filled_lots,
+                    environment=TradingEnvironment(workspace.trading_environment),
+                )
+            self.persist_broker_state(db, rt)
+            self.persist_intelligence_state(db, rt)
+
+        return str(chain_entry.entry_hash)
+
+    def record_close_outcome(
+        self,
+        db: Session,
+        rt: WorkspaceRuntime,
+        workspace: WorkspaceModel,
+        *,
+        position_id: str,
+    ) -> None:
+        """Feed closed trade outcome into Throttle, Adaptive Learner, Desks, Shadow Playbook & DB."""
+        from trading.strategies.specialist_desks import resolve_desk_for_strategy
+
+        self.persist_broker_state(db, rt)
+        if isinstance(rt.broker, SimulatedDemoBrokerAdapter) and rt.broker.closed_trades:
+            last_closed = rt.broker.closed_trades[-1]
+            env = TradingEnvironment(workspace.trading_environment)
+            acct = rt.broker.get_account_snapshot(workspace_id=workspace.id)
+            rt.risk_engine.record_trade_outcome(
+                is_win=last_closed.net_pnl_usd > 0,
+                current_drawdown_pct=acct.drawdown_pct,
+                environment=env,
+            )
+            rt.adaptive_learner.record_trade_outcome(
+                symbol=last_closed.symbol,
+                strategy_id=last_closed.strategy_id,
+                r_multiple=last_closed.r_multiple,
+                net_pnl_usd=last_closed.net_pnl_usd,
+                environment=env,
+            )
+            rt.specialist_desks.record_trade_outcome(
+                desk_id=resolve_desk_for_strategy(last_closed.strategy_id),
+                net_pnl_usd=last_closed.net_pnl_usd,
+                r_multiple=last_closed.r_multiple,
+                environment=env,
+            )
+            rt.shadow_playbook.close_trade(
+                trade_id=position_id,
+                actual_exit_price=last_closed.exit_price,
+                realized_pnl_usd=last_closed.net_pnl_usd,
+                environment=env,
+            )
+            self.persist_intelligence_state(db, rt)
 
     def find_passport(self, passport_id: str):
         for rt in self._runtimes.values():
@@ -259,6 +418,13 @@ class TradingRuntimeManager:
                 min_risk_reward=risk_config.min_risk_reward,
                 max_spread_pips=risk_config.max_spread_pips,
                 max_data_age_seconds=risk_config.max_data_age_seconds,
+                account_currency=risk_config.account_currency,
+                drawdown_throttle_enabled=risk_config.drawdown_throttle_enabled,
+                drawdown_throttle_trigger_pct=risk_config.drawdown_throttle_trigger_pct,
+                drawdown_throttle_min_scale_pct=risk_config.drawdown_throttle_min_scale_pct,
+                max_total_open_risk_pct=risk_config.max_total_open_risk_pct,
+                max_consecutive_losses=risk_config.max_consecutive_losses,
+                loss_streak_pause_minutes=risk_config.loss_streak_pause_minutes,
                 allow_live_trading=self._settings.allow_live_trading,
             )
             if risk_config is not None

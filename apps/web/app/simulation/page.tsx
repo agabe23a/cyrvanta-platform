@@ -18,12 +18,30 @@ const STRATEGIES = [
   { id: "macd_momentum", label: "4. MACD + EMA50 Momentum" },
   { id: "ema_scalping", label: "5. EMA 5/13/34 Ribbon Scalping" },
   { id: "smc_structure_pullback", label: "6. Smart-Money Structure (BOS + Fib)" },
+  { id: "smc_orderblock_liquidity", label: "7. Smart-Money Order Blocks & Liquidity" },
+  { id: "news_fundamental_catalyst", label: "8. Macro News & Central-Bank Catalyst" },
+];
+
+const SIM_SYMBOLS = [
+  "EURUSD",
+  "GBPUSD",
+  "USDJPY",
+  "AUDUSD",
+  "EURJPY",
+  "GBPJPY",
+  "XAUUSD",
+  "US100",
+  "US500",
+  "USOIL",
+  "BTCUSD",
+  "ETHUSD",
 ];
 
 export default function SimulationLabPage() {
   const { token, activeWorkspace } = useAuth();
   const [mode, setMode] = useUrlParam<LabMode>("mode", "monte_carlo", LAB_MODES);
   const [strategyId, setStrategyId] = useState("eurusd_trend_following");
+  const [simSymbol, setSimSymbol] = useState("EURUSD");
   const [capital, setCapital] = useState(10000);
   const [riskPct, setRiskPct] = useState(1.0);
   const [busy, setBusy] = useState(false);
@@ -69,7 +87,7 @@ export default function SimulationLabPage() {
     setError(null);
     try {
       const res = await cyrvantaApi.runTickReplay(token, activeWorkspace.id, {
-        symbol: "EURUSD",
+        symbol: simSymbol,
         timeframe: "M15",
         csv_content: tickCsv,
       });
@@ -89,7 +107,7 @@ export default function SimulationLabPage() {
       setMcReport(
         await cyrvantaApi.runMonteCarlo(token, activeWorkspace.id, {
           strategy_id: strategyId,
-          symbol: "EURUSD",
+          symbol: simSymbol,
           initial_capital_usd: Number(capital),
           daily_loss_limit_pct: Number(dailyLossLimit),
           max_drawdown_limit_pct: Number(maxDdLimit),
@@ -114,7 +132,7 @@ export default function SimulationLabPage() {
       setWfReport(
         await cyrvantaApi.runWalkForward(token, activeWorkspace.id, {
           strategy_id: strategyId,
-          symbol: "EURUSD",
+          symbol: simSymbol,
           folds: Number(wfFolds),
           initial_capital_usd: Number(capital),
           csv_content: csvText.trim() || null,
@@ -135,7 +153,7 @@ export default function SimulationLabPage() {
       setStressReport(
         await cyrvantaApi.runSimulation(token, activeWorkspace.id, {
           strategy_id: strategyId,
-          symbol: "EURUSD",
+          symbol: simSymbol,
           num_bars: 1800,
           initial_capital_usd: Number(capital),
           base_risk_pct: Number(riskPct),
@@ -208,6 +226,12 @@ export default function SimulationLabPage() {
                 <label style={{ fontSize: 11, color: "var(--cy-text-secondary)" }}>Strategy</label>
                 <select className="cy-select" value={strategyId} onChange={(e) => setStrategyId(e.target.value)}>
                   {STRATEGIES.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
+                </select>
+              </div>
+              <div>
+                <label style={{ fontSize: 11, color: "var(--cy-text-secondary)" }}>Instrument</label>
+                <select className="cy-select" value={simSymbol} onChange={(e) => setSimSymbol(e.target.value)}>
+                  {SIM_SYMBOLS.map((sym) => <option key={sym} value={sym}>{sym}</option>)}
                 </select>
               </div>
               <div>
@@ -317,6 +341,12 @@ export default function SimulationLabPage() {
                 </select>
               </div>
               <div>
+                <label style={{ fontSize: 11, color: "var(--cy-text-secondary)" }}>Instrument</label>
+                <select className="cy-select" value={simSymbol} onChange={(e) => setSimSymbol(e.target.value)}>
+                  {SIM_SYMBOLS.map((sym) => <option key={sym} value={sym}>{sym}</option>)}
+                </select>
+              </div>
+              <div>
                 <label style={{ fontSize: 11, color: "var(--cy-text-secondary)" }}>Walk-Forward Folds (2–6)</label>
                 <input className="cy-input" type="number" min={2} max={6} value={wfFolds} onChange={(e) => setWfFolds(Number(e.target.value))} />
               </div>
@@ -394,6 +424,12 @@ export default function SimulationLabPage() {
                 <label style={{ fontSize: 11.5, color: "var(--cy-text-secondary)" }}>Strategy</label>
                 <select className="cy-select" value={strategyId} onChange={(e) => setStrategyId(e.target.value)}>
                   {STRATEGIES.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
+                </select>
+              </div>
+              <div>
+                <label style={{ fontSize: 11.5, color: "var(--cy-text-secondary)" }}>Instrument</label>
+                <select className="cy-select" value={simSymbol} onChange={(e) => setSimSymbol(e.target.value)}>
+                  {SIM_SYMBOLS.map((sym) => <option key={sym} value={sym}>{sym}</option>)}
                 </select>
               </div>
               <div>
@@ -488,9 +524,14 @@ export default function SimulationLabPage() {
                   Paste raw Dukascopy, MetaTrader 5, or TrueFX tick CSV (<code>timestamp,bid,ask</code>) to measure true P95 spread, spike frequency &amp; causal bar reconstruction.
                 </div>
               </div>
-              <button type="button" className="cy-btn cy-btn-secondary" style={{ fontSize: 12 }} onClick={loadSampleTickCsv}>
-                Load Sample Tick CSV (60 Ticks)
-              </button>
+              <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                <select className="cy-select" style={{ width: 125 }} value={simSymbol} onChange={(e) => setSimSymbol(e.target.value)}>
+                  {SIM_SYMBOLS.map((sym) => <option key={sym} value={sym}>{sym}</option>)}
+                </select>
+                <button type="button" className="cy-btn cy-btn-secondary" style={{ fontSize: 12 }} onClick={loadSampleTickCsv}>
+                  Load Sample Tick CSV (60 Ticks)
+                </button>
+              </div>
             </div>
             <textarea
               className="cy-input"

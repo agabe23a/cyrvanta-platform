@@ -94,10 +94,18 @@ class BackgroundTradingDaemon:
                             logger.debug("Daemon alert tick error on %s: %s", sym, exc)
 
                     # 2. Run armed bot cycles OR stand-alone open-position BE/Trailing management
+                    ws_dirty = False
+                    cut_closed_ids: list[str] = []
                     if rt.bot_orchestrator.config.enabled:
                         rep = rt.bot_orchestrator.run_cycle()
                         bot_cycles += 1
                         pos_adjustments += rep.position_adjustments
+                        if (
+                            rep.autonomous_orders_submitted > 0
+                            or rep.position_adjustments > 0
+                            or rep.proposals_staged > 0
+                        ):
+                            ws_dirty = True
                     else:
                         if rt.broker.health_check():
                             open_positions = rt.broker.get_open_positions()
@@ -105,7 +113,9 @@ class BackgroundTradingDaemon:
                                 try:
                                     t = rt.broker.get_latest_tick(pos.symbol)
                                     evts = rt.position_manager.evaluate_position(pos, t)
-                                    pos_adjustments += len(evts)
+                                    if evts:
+                                        pos_adjustments += len(evts)
+                                        ws_dirty = True
                                     cur_px = t.bid if pos.side.value == "buy" else t.ask
                                     rt.shadow_playbook.update_excursion(
                                         trade_id=pos.position_id,
@@ -131,11 +141,29 @@ class BackgroundTradingDaemon:
                                                     pid, reason="scalp_immediate_cut"
                                                 )
                                                 pos_adjustments += 1
+                                                cut_closed_ids.append(pid)
+                                                ws_dirty = True
                                             except Exception as exc:
                                                 logger.debug("Scalp burst leg close skipped: %s", exc)
                                         rt.scalp_burst.mark_cut(burst["burst_id"], cut_reason)
+                                        ws_dirty = True
                                 except Exception as exc:
                                     logger.debug("Daemon scalp burst cut check error: %s", exc)
+
+                    if ws_dirty:
+                        factory = getattr(self._app.state, "session_factory", None)
+                        if factory is not None:
+                            from backend.database.models import WorkspaceModel
+
+                            with factory() as db:
+                                ws_row = db.get(WorkspaceModel, ws_id)
+                                if ws_row is not None and cut_closed_ids:
+                                    for pid in cut_closed_ids:
+                                        runtime_mgr.record_close_outcome(
+                                            db, rt, ws_row, position_id=pid
+                                        )
+                                runtime_mgr.persist_broker_state(db, rt)
+                                runtime_mgr.persist_intelligence_state(db, rt)
 
                     # 3. Broadcast live snapshot to any subscribed WebSocket dashboard clients
                     if ws_hub is not None and ws_hub.has_clients(ws_id):

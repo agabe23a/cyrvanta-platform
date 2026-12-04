@@ -24,12 +24,10 @@ from backend.authentication.dependencies import (
 from backend.config import _DEFAULT_DEV_JWT, Settings
 from backend.database.models import (
     BrokerConnectionModel,
-    TradeAuditLogModel,
     TradeOrderModel,
     UserModel,
     WorkspaceModel,
 )
-from backend.database.runtime_store import append_hash_chain_row
 from shared.constants.markets import (
     OrderSide,
     OrderType,
@@ -222,7 +220,7 @@ def import_broker_symbols(
     }
 
 
-# --- 2. RIVAL INNOVATION #1: BROKER X-RAY & SMART EXECUTION ROUTER ---
+# --- 2. BROKER X-RAY & SMART EXECUTION ROUTER ---
 
 
 @router.get("/workspaces/{workspace_id}/brokers/xray")
@@ -264,7 +262,7 @@ def get_broker_xray(
     return report.model_dump(mode="json")
 
 
-# --- 3. RIVAL INNOVATION #2: CROSS-ASSET CORRELATION & HIDDEN EXPOSURE SHIELD ---
+# --- 3. CROSS-ASSET CORRELATION & HIDDEN EXPOSURE SHIELD ---
 
 
 @router.post("/workspaces/{workspace_id}/risk/correlation-shield")
@@ -302,7 +300,7 @@ def evaluate_correlation_shield(
     return report.model_dump(mode="json")
 
 
-# --- 4. RIVAL INNOVATION #3A: TRADE AUTOPSY FORENSICS ---
+# --- 4. TRADE AUTOPSY FORENSICS ---
 
 
 @router.get("/workspaces/{workspace_id}/analytics/autopsy")
@@ -318,7 +316,7 @@ def get_trade_autopsy(
     return report.model_dump(mode="json")
 
 
-# --- 5. RIVAL INNOVATION #3B: ONE-CLICK PROP-FIRM COMPLIANCE SHIELD ---
+# --- 5. ONE-CLICK PROP-FIRM COMPLIANCE SHIELD ---
 
 
 @router.get("/workspaces/{workspace_id}/risk/prop-shield")
@@ -443,71 +441,37 @@ def radar_one_click_order(
         approved_by_user_id=user.id,
         environment=TradingEnvironment(workspace.trading_environment),
     )
+    before_ids = {p.position_id for p in rt.broker.get_open_positions()}
     approval, report, audit = rt.execution_engine.submit_with_risk_check(order)
-
-    db.add(
-        TradeOrderModel(
-            workspace_id=workspace.id,
-            client_order_id=order.client_order_id,
-            broker_order_id=report.broker_order_id,
-            risk_approval_id=approval.approval_id,
-            symbol=order.symbol,
-            side=order.side.value,
-            order_type=order.order_type.value,
-            requested_lots=report.requested_lots,
-            filled_lots=report.filled_lots,
-            requested_price=report.requested_price,
-            fill_price=report.fill_price,
-            stop_loss=order.stop_loss,
-            take_profit=order.take_profit,
-            slippage_pips=report.slippage_pips,
-            commission_usd=report.commission_usd,
-            status=report.status.value,
-            strategy_id=order.strategy_id,
-            strategy_version=order.strategy_version,
-        )
-    )
-    db.add(
-        TradeAuditLogModel(
-            workspace_id=workspace.id,
-            client_order_id=order.client_order_id,
-            strategy_id=order.strategy_id,
-            strategy_version=order.strategy_version,
-            accepted=approval.approved,
-            record_json=audit.model_dump_json(),
-        )
-    )
-    db.commit()
-
-    chain_entry = rt.passport_ledger.append(
-        workspace_id=workspace.id,
+    after_pos = rt.broker.get_open_positions()
+    new_pos = [p for p in after_pos if p.position_id not in before_ids]
+    passport_hash = request.app.state.runtime_manager.record_order_outcome(
+        db,
+        rt,
+        workspace,
+        order=order,
+        approval=approval,
+        report=report,
+        audit=audit,
         event_type="radar_one_click_order",
-        payload={
-            "client_order_id": order.client_order_id,
-            "symbol": sym,
-            "side": body.side.value,
+        summary=f"Radar {body.setup_grade} {body.side.value.upper()} {sym} ({body.confluence_pct:.0f}%)",
+        position_id_hint=new_pos[0].position_id if new_pos else None,
+        extra_passport_payload={
             "grade": body.setup_grade,
             "confluence_pct": body.confluence_pct,
-            "approved": approval.approved,
-            "fill_price": report.fill_price,
         },
-        summary=f"Radar {body.setup_grade} {body.side.value.upper()} {sym} ({body.confluence_pct:.0f}%)",
     )
-    append_hash_chain_row(db, chain_entry)
-    if approval.approved:
-        rt.broker_xray.record_realized_fill(rt.broker.broker_name, report.slippage_pips)
-        request.app.state.runtime_manager.persist_broker_state(db, rt)
 
     return {
         "risk_approval": approval.model_dump(mode="json"),
         "execution": report.model_dump(mode="json"),
         "setup_grade": body.setup_grade,
         "confluence_pct": body.confluence_pct,
-        "passport_entry_hash": chain_entry.entry_hash,
+        "passport_entry_hash": passport_hash,
     }
 
 
-# --- 7. TRADINGVIEW PINE SCRIPT WEBHOOK RECEIVER (TOP COMPETITIVE BOT FEATURE) ---
+# --- 7. TRADINGVIEW PINE SCRIPT WEBHOOK RECEIVER ---
 
 
 @router.get("/workspaces/{workspace_id}/webhooks/tradingview/config")
@@ -526,7 +490,7 @@ def get_tradingview_webhook_config(
         "secret_token": tok,
         "environment": workspace.trading_environment,
         "safety_note": (
-            "Every incoming TradingView alert is routed strictly through CYRVANTA's 17-Rule Risk Engine, "
+            "Every incoming TradingView alert is routed strictly through CYRVANTA's 20-Rule Risk Engine, "
             "Custom Guardrails & Demo-Only lock. Alerts can never bypass stop-loss or drawdown caps."
         ),
         "sample_pine_alert_json": {
@@ -597,9 +561,23 @@ def receive_tradingview_webhook(
         approved_by_user_id=workspace.owner_id,
         environment=TradingEnvironment(workspace.trading_environment),
     )
+    before_ids = {p.position_id for p in rt.broker.get_open_positions()}
     approval, report, audit = rt.execution_engine.submit_with_risk_check(order)
-    if approval.approved:
-        request.app.state.runtime_manager.persist_broker_state(db, rt)
+    after_pos = rt.broker.get_open_positions()
+    new_pos = [p for p in after_pos if p.position_id not in before_ids]
+    passport_hash = request.app.state.runtime_manager.record_order_outcome(
+        db,
+        rt,
+        workspace,
+        order=order,
+        approval=approval,
+        report=report,
+        audit=audit,
+        event_type="tradingview_webhook_order",
+        summary=f"TradingView {body.strategy_name} {side.value.upper()} {sym}",
+        position_id_hint=new_pos[0].position_id if new_pos else None,
+        extra_passport_payload={"strategy_name": body.strategy_name},
+    )
 
     return {
         "accepted": approval.approved,
@@ -607,10 +585,11 @@ def receive_tradingview_webhook(
         "risk_approval": approval.model_dump(mode="json"),
         "execution": report.model_dump(mode="json"),
         "audit_id": audit.audit_id,
+        "passport_entry_hash": passport_hash,
     }
 
 
-# --- 8. TICK-LEVEL VARIABLE-SPREAD CSV REPLAY (PRODUCTION READINESS #1) ---
+# --- 8. TICK-LEVEL VARIABLE-SPREAD CSV REPLAY ---
 
 
 @router.post("/workspaces/{workspace_id}/backtests/tick-replay")
@@ -630,7 +609,7 @@ def run_tick_level_replay(
     }
 
 
-# --- 9. LIVE PRODUCTION GO-LIVE READINESS GATE (PRODUCTION READINESS #6) ---
+# --- 9. LIVE PRODUCTION GO-LIVE READINESS GATE ---
 
 
 @router.get("/system/readiness")
@@ -670,7 +649,7 @@ def get_production_readiness_gate(
         {
             "id": "demo_safety_lock",
             "category": "Engineering",
-            "title": "Demo-Only Safety Lock & 17-Rule Deterministic Risk Engine",
+            "title": "Demo-Only Safety Lock & 20-Rule Deterministic Risk Engine",
             "passed": settings.trading_environment == TradingEnvironment.DEMO
             and not settings.allow_live_trading,
             "severity": "critical",

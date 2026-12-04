@@ -172,3 +172,109 @@ def test_websocket_rejects_revoked_session_token(tmp_path: Path) -> None:
         with client.websocket_connect(f"/api/v1/ws/{ws_id}?token={access_token}"):
             pass
     assert exc_info.value.code == 4401
+
+    # Revoked refresh_token must also be rejected with 401
+    refresh_token = login.json()["refresh_token"]
+    r_ref = client.post("/api/v1/auth/refresh", json={"refresh_token": refresh_token})
+    assert r_ref.status_code == 401
+
+
+def test_risk_guardrails_persist_across_restart_and_cloud_mt5_preview(tmp_path: Path) -> None:
+    db_file = tmp_path / "hardening_persist.db"
+    settings = Settings(
+        app_env="test",
+        database_url=f"sqlite:///{db_file}",
+        enable_background_worker=False,
+    )
+    app = create_app(settings)
+    client = TestClient(app)
+
+    client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": "guardrail_persist@cyrvanta.demo",
+            "full_name": "Guardrail Tester",
+            "password": "StrongPassword!2026",
+            "workspace_name": "Persist Desk",
+            "age": 30,
+            "country_code": "US",
+            "accept_required_policies": True,
+        },
+    )
+    tok = client.post(
+        "/api/v1/auth/login",
+        json={"email": "guardrail_persist@cyrvanta.demo", "password": "StrongPassword!2026"},
+    ).json()["access_token"]
+    headers = {"Authorization": f"Bearer {tok}"}
+    ws_id = client.get("/api/v1/workspaces", headers=headers).json()[0]["id"]
+
+    # Update extended guardrail limits
+    upd = client.put(
+        f"/api/v1/workspaces/{ws_id}/risk/limits",
+        headers=headers,
+        json={
+            "account_currency": "EUR",
+            "drawdown_throttle_enabled": True,
+            "drawdown_throttle_trigger_pct": 1.5,
+            "drawdown_throttle_min_scale_pct": 35.0,
+            "max_total_open_risk_pct": 4.0,
+            "max_consecutive_losses": 2,
+            "loss_streak_pause_minutes": 45,
+        },
+    )
+    assert upd.status_code == 200, upd.text
+
+    # Add & probe Cloud MT5 Demo connector + one-click symbol import
+    b_res = client.post(
+        f"/api/v1/workspaces/{ws_id}/brokers",
+        headers=headers,
+        json={
+            "broker_type": "cloud_mt5_demo",
+            "account_label": "Cloud MT5 Zero-Install",
+            "server_name": "CloudMT5-Demo",
+            "environment": "demo",
+            "credentials": {
+                "mt5_login": "cloud-acct-001",
+                "mt5_password": "cloud-token-xyz",
+                "bridge_url": "https://cloud-mt5.invalid/bridge",
+            },
+        },
+    )
+    assert b_res.status_code == 201, b_res.text
+    broker_id = b_res.json()["id"]
+    probe = client.post(f"/api/v1/workspaces/{ws_id}/brokers/{broker_id}/test", headers=headers)
+    assert probe.status_code == 200
+    assert probe.json()["reachable"] is False
+    imp = client.post(
+        f"/api/v1/workspaces/{ws_id}/brokers/{broker_id}/import-symbols",
+        headers=headers,
+        json={"enable_all": True},
+    )
+    assert imp.status_code == 200
+    assert imp.json()["imported_count"] >= 100
+
+    # Verify preview_order applies drawdown throttle + non-USD account currency
+    rt = app.state.runtime_manager._runtimes[ws_id]
+    acct = rt.broker.get_account_snapshot(workspace_id=ws_id)
+    prev_normal = client.post(
+        f"/api/v1/workspaces/{ws_id}/trading/orders/preview",
+        headers=headers,
+        json={"symbol": "EURUSD", "side": "buy", "stop_loss": 1.0830, "take_profit": 1.0900},
+    )
+    assert prev_normal.status_code == 200
+    assert prev_normal.json()["account_currency"] == "EUR"
+    assert prev_normal.json()["drawdown_throttle_scale_pct"] == 100.0
+
+    # Restart app cleanly on same DB and confirm RiskConfigModel guardrails persisted
+    app2 = create_app(settings)
+    client2 = TestClient(app2)
+    r_stat = client2.get(f"/api/v1/workspaces/{ws_id}/risk/status", headers=headers)
+    assert r_stat.status_code == 200
+    limits2 = r_stat.json()["limits"]
+    assert limits2["account_currency"] == "EUR"
+    assert limits2["drawdown_throttle_trigger_pct"] == 1.5
+    assert limits2["drawdown_throttle_min_scale_pct"] == 35.0
+    assert limits2["max_total_open_risk_pct"] == 4.0
+    assert limits2["max_consecutive_losses"] == 2
+    assert limits2["loss_streak_pause_minutes"] == 45
+    assert acct.equity_usd > 0

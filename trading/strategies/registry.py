@@ -1,4 +1,4 @@
-"""Strategy registry containing all 6 core trading strategies and multi-strategy coordinator."""
+"""Strategy registry containing all 8 core trading strategies and multi-strategy coordinator."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from trading.strategies.smc_structure import SmartMoneyStructureStrategy
 
 
 class MultiPairTrendFollowingStrategy(EURUSDTrendFollowingStrategy):
-    """Multi-pair extension of the validated M15/H4 Trend Following strategy across all 43 FX pairs."""
+    """Multi-pair extension of the validated M15/H4 Trend Following strategy across global FX pairs."""
 
     strategy_id = "multi_pair_trend_following"
     version = "2.0.0"
@@ -38,7 +38,7 @@ class StrategyRegistration:
 
 
 class StrategyRegistry:
-    """Central registry of all 6 core versioned strategy families in CYRVANTA."""
+    """Central registry of all 8 core versioned strategy families in CYRVANTA."""
 
     def __init__(self) -> None:
         self._strategies: dict[str, StrategyRegistration] = {}

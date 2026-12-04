@@ -1,4 +1,4 @@
-"""RIVAL INNOVATION #3B: One-Click Institutional Prop-Firm Compliance Shield.
+"""One-Click Institutional Prop-Firm Compliance Shield.
 
 Instantly applies & enforces real-time prop-firm challenge rules (FTMO, FundedNext, The5ers,
 Institutional Conservative, or Standard Personal) directly onto the workspace's deterministic

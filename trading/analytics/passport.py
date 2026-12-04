@@ -1,4 +1,4 @@
-"""Innovative Feature #1: Cryptographically Verified Strategy Passport (SHA-256 Hash-Chained Ledger)."""
+"""Cryptographically Verified Strategy Passport (SHA-256 Hash-Chained Ledger)."""
 
 from __future__ import annotations
 

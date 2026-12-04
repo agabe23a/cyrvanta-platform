@@ -1,4 +1,4 @@
-"""RIVAL INNOVATION #1: Smart Multi-Broker Execution Router & Execution Truth Audit ("Broker X-Ray").
+"""Smart Multi-Broker Execution Router & Execution Truth Audit ("Broker X-Ray").
 
 Compares true all-in execution cost (live spread + commission-in-pips + observed fill slippage
 + overnight swap drag) across top global brokers (IC Markets, Pepperstone, FP Markets, Tickmill,

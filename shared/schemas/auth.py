@@ -120,7 +120,7 @@ class GoogleIdTokenLoginRequest(BaseModel):
 class BrokerConnectionCreateRequest(BaseModel):
     broker_type: str = Field(
         pattern=(
-            "^(simulated_demo|mt5_bridge|xm_mt5_demo|hfm_mt5_demo|pepperstone_demo|"
+            "^(simulated_demo|mt5_bridge|cloud_mt5_demo|xm_mt5_demo|hfm_mt5_demo|pepperstone_demo|"
             "ic_markets_demo|fp_markets_demo|tickmill_demo|oanda_demo|ctrader_demo|ibkr_paper)$"
         )
     )

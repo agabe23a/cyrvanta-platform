@@ -15,6 +15,7 @@ from backend.database.models import (
     CustomGuardrailModel,
     HybridCopilotStateModel,
     PriceAlertModel,
+    ScalpBurstStateModel,
     ShadowPlaybookStateModel,
     SimulatedBrokerStateModel,
     SpecialistDeskStateModel,
@@ -337,6 +338,26 @@ def load_hybrid_copilot_state(db: Session, workspace_id: str) -> dict[str, Any] 
     row = db.scalar(
         select(HybridCopilotStateModel).where(HybridCopilotStateModel.workspace_id == workspace_id)
     )
+    if row is None or not row.state_json:
+        return None
+    try:
+        return dict(json.loads(row.state_json))
+    except Exception:
+        return None
+
+
+def save_scalp_burst_state(db: Session, workspace_id: str, state: dict[str, Any]) -> None:
+    row = db.scalar(select(ScalpBurstStateModel).where(ScalpBurstStateModel.workspace_id == workspace_id))
+    payload = json.dumps(state, default=str)
+    if row is None:
+        db.add(ScalpBurstStateModel(workspace_id=workspace_id, state_json=payload))
+    else:
+        row.state_json = payload
+    db.commit()
+
+
+def load_scalp_burst_state(db: Session, workspace_id: str) -> dict[str, Any] | None:
+    row = db.scalar(select(ScalpBurstStateModel).where(ScalpBurstStateModel.workspace_id == workspace_id))
     if row is None or not row.state_json:
         return None
     try:

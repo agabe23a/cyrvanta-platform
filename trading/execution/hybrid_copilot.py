@@ -1,4 +1,4 @@
-"""Rival Innovation #5: Human-in-the-Loop Hybrid Copilot & Prop-Shield Multi-Account Copier.
+"""Human-in-the-Loop Hybrid Copilot & Prop-Shield Multi-Account Copier.
 
 Designed specifically for veteran manual & prop-firm traders who trust their own eyes for entry
 but want 24/7 institutional execution hygiene (ATR Break-Even, Trailing Stop, 3-Stage Multi-TP,

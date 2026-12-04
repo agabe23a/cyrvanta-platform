@@ -1,4 +1,4 @@
-"""RIVAL INNOVATION #3A: Trade Autopsy — Behavioral Edge Forensics & Rule Adherence Attribution.
+"""Trade Autopsy — Behavioral Edge Forensics & Rule Adherence Attribution.
 
 Analyzes actual closed demo trades by execution source (Radar A+ Confirmed vs Strategy Engine
 vs Manual Override), trading session (Asia / London / New York / Overlap), and asset class to

@@ -17,12 +17,9 @@ from backend.authentication.dependencies import (
     require_roles,
 )
 from backend.database.models import (
-    TradeAuditLogModel,
-    TradeOrderModel,
     UserModel,
     WorkspaceModel,
 )
-from backend.database.runtime_store import append_hash_chain_row
 from shared.constants.markets import (
     OrderSide,
     OrderType,
@@ -33,7 +30,6 @@ from shared.constants.markets import (
 )
 from shared.models.trading import OrderRequest
 from shared.utilities.logging import get_logger
-from trading.brokers.simulated_demo import SimulatedDemoBrokerAdapter
 from trading.intelligence.signal_parser import (
     SYMBOL_ALIAS_MAP,
     encode_signal_payload,
@@ -343,68 +339,30 @@ def execute_tap_to_trade_signal(
         approved_by_user_id=user.id,
         environment=TradingEnvironment(workspace.trading_environment),
     )
+    before_ids = {p.position_id for p in rt.broker.get_open_positions()}
     approval, report, audit = rt.execution_engine.submit_with_risk_check(order)
-
-    db.add(
-        TradeOrderModel(
-            workspace_id=workspace.id,
-            client_order_id=order.client_order_id,
-            broker_order_id=report.broker_order_id,
-            risk_approval_id=approval.approval_id,
-            symbol=order.symbol,
-            side=order.side.value,
-            order_type=order.order_type.value,
-            requested_lots=report.requested_lots,
-            filled_lots=report.filled_lots,
-            requested_price=report.requested_price,
-            fill_price=report.fill_price,
-            stop_loss=order.stop_loss,
-            take_profit=order.take_profit,
-            slippage_pips=report.slippage_pips,
-            commission_usd=report.commission_usd,
-            status=report.status.value,
-            strategy_id=order.strategy_id,
-            strategy_version=order.strategy_version,
-            desk_id=desk_id,
-            environment=workspace.trading_environment,
-        )
-    )
-    db.add(
-        TradeAuditLogModel(
-            workspace_id=workspace.id,
-            client_order_id=order.client_order_id,
-            strategy_id=order.strategy_id,
-            strategy_version=order.strategy_version,
-            accepted=approval.approved,
-            record_json=audit.model_dump_json(),
-        )
-    )
-    db.commit()
-
-    chain_entry = rt.passport_ledger.append(
-        workspace_id=workspace.id,
+    after_pos = rt.broker.get_open_positions()
+    new_pos = [p for p in after_pos if p.position_id not in before_ids]
+    passport_hash = request.app.state.runtime_manager.record_order_outcome(
+        db,
+        rt,
+        workspace,
+        order=order,
+        approval=approval,
+        report=report,
+        audit=audit,
         event_type="tap_to_trade_order",
-        payload={
-            "client_order_id": order.client_order_id,
-            "symbol": sym,
-            "side": body.side.value,
-            "desk_id": desk_id,
-            "approved": approval.approved,
-            "fill_price": report.fill_price,
-        },
+        desk_id=desk_id,
         summary=f"Tap-to-Trade {body.side.value.upper()} {sym} [{desk_id}]",
+        position_id_hint=new_pos[0].position_id if new_pos else None,
     )
-    append_hash_chain_row(db, chain_entry)
-    if approval.approved:
-        rt.broker_xray.record_realized_fill(rt.broker.broker_name, report.slippage_pips)
-        request.app.state.runtime_manager.persist_broker_state(db, rt)
 
     return {
         "desk_id": desk_id,
         "environment": workspace.trading_environment,
         "risk_approval": approval.model_dump(mode="json"),
         "execution": report.model_dump(mode="json"),
-        "passport_entry_hash": chain_entry.entry_hash,
+        "passport_entry_hash": passport_hash,
     }
 
 
@@ -481,7 +439,7 @@ def resolve_desk_tag(strategy_id: str) -> str:
     return resolve_desk_for_strategy(strategy_id)
 
 
-# --- 5. RIVAL INNOVATION #1: SHADOW PLAYBOOK TWIN & MAE/MFE FORENSICS ---
+# --- 5. SHADOW PLAYBOOK TWIN & MAE/MFE FORENSICS ---
 
 
 class SkippedAPlusRequest(BaseModel):
@@ -536,7 +494,7 @@ def record_skipped_a_plus_setup(
     return {"recorded": True, "item": rec.model_dump(mode="json")}
 
 
-# --- 6. RIVAL INNOVATION #5: HYBRID COPILOT & PROP-SHIELD MULTI-ACCOUNT COPIER ---
+# --- 6. HYBRID COPILOT & PROP-SHIELD MULTI-ACCOUNT COPIER ---
 
 
 class HybridCopilotConfigPatch(BaseModel):
@@ -811,57 +769,32 @@ def execute_a_plus_scalp_burst(
                 "scalp_burst_grade": "A+",
                 "scalp_burst_leg_index": leg.leg_index,
                 "scalp_burst_role": leg.role,
+                "scalp_burst_existing_legs": len(opened_ids),
             },
         )
         approval, report, audit = rt.execution_engine.submit_with_risk_check(order)
-        if approval.approved:
-            after_pos = rt.broker.get_open_positions()
-            new_pos = [p for p in after_pos if p.position_id not in before_ids]
-            if new_pos:
-                opened_ids.append(new_pos[0].position_id)
-                rt.shadow_playbook.register_entry(
-                    trade_id=new_pos[0].position_id,
-                    symbol=sym,
-                    side=body.side,
-                    entry_price=report.fill_price or entry_px,
-                    stop_loss=leg.stop_loss,
-                    take_profit=leg.take_profit,
-                    lots=report.filled_lots,
-                    environment=env,
-                )
-        db.add(
-            TradeOrderModel(
-                workspace_id=workspace.id,
-                client_order_id=order.client_order_id,
-                broker_order_id=report.broker_order_id,
-                risk_approval_id=approval.approval_id,
-                symbol=sym,
-                side=body.side.value,
-                order_type=order.order_type.value,
-                requested_lots=report.requested_lots,
-                filled_lots=report.filled_lots,
-                requested_price=report.requested_price,
-                fill_price=report.fill_price,
-                stop_loss=leg.stop_loss,
-                take_profit=leg.take_profit,
-                slippage_pips=report.slippage_pips,
-                commission_usd=report.commission_usd,
-                status=report.status.value,
-                strategy_id=order.strategy_id,
-                strategy_version=order.strategy_version,
-                desk_id="desk_breakout",
-                environment=workspace.trading_environment,
-            )
-        )
-        db.add(
-            TradeAuditLogModel(
-                workspace_id=workspace.id,
-                client_order_id=order.client_order_id,
-                strategy_id=order.strategy_id,
-                strategy_version=order.strategy_version,
-                accepted=approval.approved,
-                record_json=audit.model_dump_json(),
-            )
+        after_pos = rt.broker.get_open_positions()
+        new_pos = [p for p in after_pos if p.position_id not in before_ids]
+        pos_id = new_pos[0].position_id if new_pos else None
+        if approval.approved and pos_id:
+            opened_ids.append(pos_id)
+        request.app.state.runtime_manager.record_order_outcome(
+            db,
+            rt,
+            workspace,
+            order=order,
+            approval=approval,
+            report=report,
+            audit=audit,
+            event_type="scalp_burst_leg",
+            desk_id="desk_breakout",
+            summary=f"Scalp Burst {sym} {body.side.value.upper()} Leg {leg.leg_index} ({leg.role})",
+            position_id_hint=pos_id,
+            extra_passport_payload={
+                "burst_id": plan.burst_id,
+                "leg_index": leg.leg_index,
+                "role": leg.role,
+            },
         )
         leg_reports.append(
             {
@@ -874,7 +807,6 @@ def execute_a_plus_scalp_burst(
                 "rejections": approval.rejection_reasons,
             }
         )
-    db.commit()
     active_burst = rt.scalp_burst.register_active(plan, opened_ids)
     request.app.state.runtime_manager.persist_broker_state(db, rt)
     request.app.state.runtime_manager.persist_intelligence_state(db, rt)
@@ -895,7 +827,6 @@ def immediate_cut_scalp_burst(
 ) -> dict[str, Any]:
     """Atomically cut ALL open legs in a live Scalp Burst immediately (1-click scalp exit)."""
     rt = _get_runtime(request, workspace, db=db)
-    env = TradingEnvironment(workspace.trading_environment)
     burst = rt.scalp_burst._bursts.get(burst_id)
     if burst is None:
         raise HTTPException(
@@ -909,22 +840,19 @@ def immediate_cut_scalp_burst(
             continue
         try:
             rt.execution_engine.close_position(pid, reason=f"scalp_immediate_cut:{user.id}")
+            request.app.state.runtime_manager.record_close_outcome(
+                db,
+                rt,
+                workspace,
+                position_id=pid,
+            )
             closed_count += 1
-            if isinstance(rt.broker, SimulatedDemoBrokerAdapter) and rt.broker.closed_trades:
-                lc = rt.broker.closed_trades[-1]
-                rt.shadow_playbook.close_trade(
-                    trade_id=pid,
-                    actual_exit_price=lc.exit_price,
-                    realized_pnl_usd=lc.net_pnl_usd,
-                    environment=env,
-                )
         except Exception as exc:
             logger.debug("Non-fatal tick/position item skipped: %s", exc)
 
     updated = rt.scalp_burst.mark_cut(
         burst_id, f"Manual immediate cut by user ({closed_count} leg(s) exited)."
     )
-    request.app.state.runtime_manager.persist_broker_state(db, rt)
     request.app.state.runtime_manager.persist_intelligence_state(db, rt)
     return {
         "burst_id": burst_id,

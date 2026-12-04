@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Launch CYRVANTA V2.0 Backend (FastAPI :8000) and Frontend (Next.js :3000) in DEMO mode.
+# Launch CYRVANTA Backend (FastAPI :8000) and Frontend (Next.js :3000) in DEMO mode.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

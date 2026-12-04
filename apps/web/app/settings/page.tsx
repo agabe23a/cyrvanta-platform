@@ -313,7 +313,8 @@ export default function SettingsHubPage() {
                   <option value="oanda_demo">OANDA v20 fxTrade Practice (Native REST API)</option>
                   <option value="ctrader_demo">cTrader Open API Demo (OAuth Gateway)</option>
                   <option value="ibkr_paper">Interactive Brokers Client Portal Paper</option>
-                  <option value="mt5_bridge">Custom MetaTrader 5 Bridge (Any MT5 Broker)</option>
+                  <option value="mt5_bridge">Custom MetaTrader 5 Bridge (Any Windows MT5 Broker)</option>
+                  <option value="cloud_mt5_demo">Cloud MT5 Gateway (Zero Local Worker — MetaAPI Demo)</option>
                   <option value="simulated_demo">CYRVANTA Institutional Demo Engine (112 Global Instruments)</option>
                 </select>
               </div>
@@ -347,18 +348,32 @@ export default function SettingsHubPage() {
                 <div className="cy-grid-2" style={{ gap: 10 }}>
                   <div>
                     <label style={{ fontSize: 11.5, color: "var(--cy-text-secondary)", display: "block", marginBottom: 4 }}>
-                      {brokerType === "oanda_demo" ? "OANDA Practice Account ID" : "Account / MT5 Login ID"}
+                      {brokerType === "oanda_demo"
+                        ? "OANDA Practice Account ID"
+                        : brokerType === "cloud_mt5_demo"
+                          ? "Cloud MT5 Account ID"
+                          : "Account / MT5 Login ID"}
                     </label>
                     <input
                       className="cy-input"
                       value={mt5Login}
                       onChange={(e) => setMt5Login(e.target.value)}
-                      placeholder={brokerType === "oanda_demo" ? "101-001-1234567-001" : "e.g. 50981234"}
+                      placeholder={
+                        brokerType === "oanda_demo"
+                          ? "101-001-1234567-001"
+                          : brokerType === "cloud_mt5_demo"
+                            ? "metaapi-acct-id"
+                            : "e.g. 50981234"
+                      }
                     />
                   </div>
                   <div>
                     <label style={{ fontSize: 11.5, color: "var(--cy-text-secondary)", display: "block", marginBottom: 4 }}>
-                      {brokerType === "oanda_demo" ? "OANDA API Token (Write-Only)" : "Password / Secret (Write-Only)"}
+                      {brokerType === "oanda_demo"
+                        ? "OANDA API Token (Write-Only)"
+                        : brokerType === "cloud_mt5_demo"
+                          ? "Cloud MT5 Auth Token (Write-Only)"
+                          : "Password / Secret (Write-Only)"}
                     </label>
                     <input
                       className="cy-input"

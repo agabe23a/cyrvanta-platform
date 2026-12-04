@@ -15,13 +15,10 @@ from backend.authentication.dependencies import (
     require_roles,
 )
 from backend.database.models import (
-    TradeAuditLogModel,
-    TradeOrderModel,
     UserModel,
     WorkspaceModel,
 )
 from backend.database.runtime_store import (
-    append_hash_chain_row,
     delete_price_alert_row,
     save_bot_config,
     upsert_price_alert,
@@ -42,7 +39,6 @@ from shared.schemas.trading import (
 from shared.utilities.logging import get_logger
 from trading.brokers.simulated_demo import SimulatedDemoBrokerAdapter
 from trading.market_data.alerts import AlertCondition
-from trading.strategies.specialist_desks import resolve_desk_for_strategy
 
 logger = get_logger(__name__)
 router = APIRouter(prefix="/api/v1/workspaces/{workspace_id}/trading", tags=["Trading"])
@@ -200,86 +196,26 @@ def submit_order(
         order_kwargs["client_order_id"] = body.client_order_id
 
     order = OrderRequest(**order_kwargs)
+    before_ids = {p.position_id for p in rt.broker.get_open_positions()}
     approval, report, audit = rt.execution_engine.submit_with_risk_check(order)
-
-    # Persist order & 7-point audit record to database
-    db.add(
-        TradeOrderModel(
-            workspace_id=workspace.id,
-            client_order_id=order.client_order_id,
-            broker_order_id=report.broker_order_id,
-            risk_approval_id=approval.approval_id,
-            symbol=order.symbol,
-            side=order.side.value,
-            order_type=order.order_type.value,
-            requested_lots=report.requested_lots,
-            filled_lots=report.filled_lots,
-            requested_price=report.requested_price,
-            fill_price=report.fill_price,
-            stop_loss=order.stop_loss,
-            take_profit=order.take_profit,
-            slippage_pips=report.slippage_pips,
-            commission_usd=report.commission_usd,
-            status=report.status.value,
-            strategy_id=order.strategy_id,
-            strategy_version=order.strategy_version,
-            desk_id=resolve_desk_for_strategy(order.strategy_id),
-            environment=workspace.trading_environment,
-        )
+    after_pos = rt.broker.get_open_positions()
+    new_pos = [p for p in after_pos if p.position_id not in before_ids]
+    passport_hash = request.app.state.runtime_manager.record_order_outcome(
+        db,
+        rt,
+        workspace,
+        order=order,
+        approval=approval,
+        report=report,
+        audit=audit,
+        position_id_hint=new_pos[0].position_id if new_pos else None,
     )
-    db.add(
-        TradeAuditLogModel(
-            workspace_id=workspace.id,
-            client_order_id=order.client_order_id,
-            strategy_id=order.strategy_id,
-            strategy_version=order.strategy_version,
-            accepted=approval.approved,
-            record_json=audit.model_dump_json(),
-        )
-    )
-    db.commit()
-
-    # Append immutable SHA-256 hash-chain link for Strategy Passport proof
-    chain_entry = rt.passport_ledger.append(
-        workspace_id=workspace.id,
-        event_type="order_executed" if approval.approved else "order_rejected",
-        payload={
-            "client_order_id": order.client_order_id,
-            "symbol": order.symbol,
-            "side": order.side.value,
-            "approved": approval.approved,
-            "filled_lots": report.filled_lots,
-            "fill_price": report.fill_price,
-            "audit_id": audit.audit_id,
-        },
-        summary=(
-            f"{order.symbol} {order.side.value.upper()} ({'APPROVED' if approval.approved else 'REJECTED'})"
-        ),
-    )
-    append_hash_chain_row(db, chain_entry)
-    if approval.approved:
-        rt.broker_xray.record_realized_fill(rt.broker.broker_name, report.slippage_pips)
-        if report.fill_price and order.stop_loss and order.take_profit:
-            open_pos = rt.broker.get_open_positions()
-            pos_key = open_pos[-1].position_id if open_pos else order.client_order_id
-            rt.shadow_playbook.register_entry(
-                trade_id=pos_key,
-                symbol=order.symbol,
-                side=order.side,
-                entry_price=report.fill_price,
-                stop_loss=order.stop_loss,
-                take_profit=order.take_profit,
-                lots=report.filled_lots,
-                environment=TradingEnvironment(workspace.trading_environment),
-            )
-            request.app.state.runtime_manager.persist_intelligence_state(db, rt)
-        request.app.state.runtime_manager.persist_broker_state(db, rt)
 
     return {
         "risk_approval": approval.model_dump(mode="json"),
         "execution": report.model_dump(mode="json"),
         "audit_id": audit.audit_id,
-        "passport_entry_hash": chain_entry.entry_hash,
+        "passport_entry_hash": passport_hash,
     }
 
 
@@ -311,37 +247,12 @@ def close_position(
     except Exception as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
-    request.app.state.runtime_manager.persist_broker_state(db, rt)
-    # Feed closed trade outcome into environment-isolated Throttle, Adaptive Learner & Desks
-    if isinstance(rt.broker, SimulatedDemoBrokerAdapter) and rt.broker.closed_trades:
-        last_closed = rt.broker.closed_trades[-1]
-        env = TradingEnvironment(workspace.trading_environment)
-        acct = rt.broker.get_account_snapshot(workspace_id=workspace.id)
-        rt.risk_engine.record_trade_outcome(
-            is_win=last_closed.net_pnl_usd > 0,
-            current_drawdown_pct=acct.drawdown_pct,
-            environment=env,
-        )
-        rt.adaptive_learner.record_trade_outcome(
-            symbol=last_closed.symbol,
-            strategy_id=last_closed.strategy_id,
-            r_multiple=last_closed.r_multiple,
-            net_pnl_usd=last_closed.net_pnl_usd,
-            environment=env,
-        )
-        rt.specialist_desks.record_trade_outcome(
-            desk_id=resolve_desk_for_strategy(last_closed.strategy_id),
-            net_pnl_usd=last_closed.net_pnl_usd,
-            r_multiple=last_closed.r_multiple,
-            environment=env,
-        )
-        rt.shadow_playbook.close_trade(
-            trade_id=position_id,
-            actual_exit_price=last_closed.exit_price,
-            realized_pnl_usd=last_closed.net_pnl_usd,
-            environment=env,
-        )
-        request.app.state.runtime_manager.persist_intelligence_state(db, rt)
+    request.app.state.runtime_manager.record_close_outcome(
+        db,
+        rt,
+        workspace,
+        position_id=position_id,
+    )
     record_security_audit(
         db,
         action="trading.position.close",
@@ -418,18 +329,36 @@ def preview_order_risk(
         (account.equity_usd * (rt.risk_engine.limits.max_single_instrument_exposure_pct / 100.0))
         - account.exposure_by_symbol_usd.get(body.symbol.upper(), 0.0),
     )
+    throttle = rt.risk_engine.drawdown_throttle.evaluate(
+        drawdown_pct=account.drawdown_pct,
+        configured_max_risk_pct=rt.risk_engine.limits.max_per_trade_pct,
+    )
+    acct_ccy = rt.risk_engine.limits.account_currency.upper()
+    fx_rate = 1.0
+    if acct_ccy != "USD":
+        for pair, invert in ((f"{acct_ccy}USD", False), (f"USD{acct_ccy}", True)):
+            try:
+                t_fx = rt.broker.get_latest_tick(pair)
+                if t_fx.mid > 0:
+                    fx_rate = (1.0 / t_fx.mid) if invert else t_fx.mid
+                    break
+            except Exception as exc:
+                logger.debug("FX conversion tick unavailable for %s: %s", pair, exc)
+
     size = rt.risk_engine.sizer.calculate(
         symbol=body.symbol,
         equity_usd=account.equity_usd,
         entry_price=ref_price,
         stop_loss=body.stop_loss,
-        risk_pct=rt.risk_engine.limits.max_per_trade_pct,
+        risk_pct=throttle.effective_risk_pct,
         max_position_lots=rt.risk_engine.limits.max_position_lots,
         leverage=rt.risk_engine.limits.leverage,
         requested_lots=body.requested_lots,
         max_additional_exposure_usd=min(rem_total, rem_sym) if body.requested_lots is None else None,
         account_lot_mode=rt.risk_engine.limits.account_lot_mode,
         adaptive_micro_sizing=rt.risk_engine.limits.adaptive_micro_sizing,
+        account_currency=acct_ccy,
+        account_to_usd_rate=fx_rate,
     )
     sl_dist = abs(ref_price - body.stop_loss)
     tp_dist = abs(body.take_profit - ref_price)
@@ -441,6 +370,9 @@ def preview_order_risk(
         "reference_price": ref_price,
         "spread_pips": round(tick.spread_pips, 2),
         "equity_usd": account.equity_usd,
+        "account_currency": acct_ccy,
+        "drawdown_throttle_scale_pct": throttle.active_scale_pct,
+        "drawdown_throttle_status": throttle.status,
         "recommended_lots": size.lots,
         "recommended_units": size.units,
         "effective_lot_mode": size.effective_lot_mode.value,
@@ -554,6 +486,9 @@ def run_bot_cycle(
     report = rt.bot_orchestrator.run_cycle()
     for p in rt.bot_orchestrator.list_proposals(only_pending=True):
         upsert_proposal(db, p)
+    if report.autonomous_orders_submitted > 0 or report.position_adjustments > 0:
+        request.app.state.runtime_manager.persist_broker_state(db, rt)
+        request.app.state.runtime_manager.persist_intelligence_state(db, rt)
     record_security_audit(
         db,
         action="trading.bot.cycle",
@@ -599,13 +534,36 @@ def approve_trade_proposal(
     user: UserModel = Depends(require_roles(UserRole.TRADER, UserRole.ADMIN)),
     db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
-    rt = _get_runtime(request, workspace)
+    rt = _get_runtime(request, workspace, db=db)
+    before_ids = {p.position_id for p in rt.broker.get_open_positions()}
     try:
         result = rt.bot_orchestrator.approve_proposal(proposal_id, user_id=user.id)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    approved_prop = next(
+        (p for p in rt.bot_orchestrator.list_proposals(only_pending=False) if p.proposal_id == proposal_id),
+        None,
+    )
+    if approved_prop is not None:
+        upsert_proposal(db, approved_prop)
+    env = TradingEnvironment(workspace.trading_environment)
+    for pos in rt.broker.get_open_positions():
+        if pos.position_id not in before_ids:
+            rt.shadow_playbook.register_entry(
+                trade_id=pos.position_id,
+                symbol=pos.symbol,
+                side=pos.side,
+                entry_price=pos.entry_price,
+                stop_loss=pos.stop_loss,
+                take_profit=pos.take_profit,
+                lots=pos.lots,
+                environment=env,
+            )
+    request.app.state.runtime_manager.persist_broker_state(db, rt)
+    request.app.state.runtime_manager.persist_intelligence_state(db, rt)
 
     record_security_audit(
         db,

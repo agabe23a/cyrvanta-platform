@@ -236,6 +236,57 @@ def test_smart_a_plus_4_leg_scalp_burst_strict_gate_and_immediate_cut(tmp_path: 
     pos_after = client.get(f"/api/v1/workspaces/{ws_id}/trading/positions", headers=headers).json()
     assert pos_after["count"] == 0
 
-    # Shadow Playbook now shows 4 closed twins with MAE/MFE computed
+    # Shadow Playbook now shows 4 closed twins with MAE/MFE computed, and 4 consecutive losing fills activated Loss-Streak Pause
     sh_after = client.get(f"/api/v1/workspaces/{ws_id}/shadow-playbook", headers=headers).json()
     assert sh_after["closed_shadow_twins"] == 4
+    r_stat = client.get(f"/api/v1/workspaces/{ws_id}/risk/status", headers=headers).json()
+    if r_stat["guardrails_telemetry"]["loss_streak_pause_active"]:
+        clr = client.post(f"/api/v1/workspaces/{ws_id}/risk/loss-streak/reset", headers=headers)
+        assert clr.status_code == 200
+
+    # Radar one-click order (on non-USD/non-EUR AUDJPY) must register in Shadow Playbook & occupy 1 open slot
+    audjpy_bid = float(rt.broker.get_latest_tick("AUDJPY").bid)
+    r_click = client.post(
+        f"/api/v1/workspaces/{ws_id}/radar/one-click-order",
+        headers=headers,
+        json={
+            "symbol": "AUDJPY",
+            "side": "buy",
+            "stop_loss": round(audjpy_bid - 0.25, 3),
+            "take_profit": round(audjpy_bid + 0.55, 3),
+            "setup_grade": "A+",
+            "confluence_pct": 85.0,
+            "strict_a_plus_only": True,
+        },
+    )
+    assert r_click.status_code == 200, r_click.text
+    assert r_click.json()["risk_approval"]["approved"] is True, r_click.json()["risk_approval"]
+    sh_after_click = client.get(f"/api/v1/workspaces/{ws_id}/shadow-playbook", headers=headers).json()
+    assert sh_after_click["open_shadow_twins"] == 1
+
+    # Launching a 4-leg A+ burst with 1 pre-existing open position (AUDJPY) must still fill all 4 legs!
+    gbp_ask = float(rt.broker.get_latest_tick("GBPUSD").ask)
+    res2 = client.post(
+        f"/api/v1/workspaces/{ws_id}/scalp-burst/execute",
+        headers=headers,
+        json={
+            "symbol": "GBPUSD",
+            "side": "buy",
+            "stop_loss": round(gbp_ask - 0.0020, 5),
+            "setup_grade": "A+",
+            "confluence_pct": 90.0,
+            "legs_count": 4,
+            "immediate_cut_adverse_r": 0.45,
+            "max_hold_seconds": 300,
+            "explicit_confirmed": True,
+        },
+    )
+    assert res2.status_code == 200, res2.text
+    assert res2.json()["legs_filled"] == 4, res2.json()["leg_reports"]
+
+    # Verify ScalpBurstStateModel persists across full app restart
+    app2 = create_app(settings)
+    client2 = TestClient(app2)
+    bursts2 = client2.get(f"/api/v1/workspaces/{ws_id}/scalp-bursts", headers=headers)
+    assert bursts2.status_code == 200
+    assert len(bursts2.json()["bursts"]) >= 2

@@ -1,4 +1,4 @@
-"""Innovative Feature #2: Regime-Adaptive Meta-Allocator across all 6 Core CYRVANTA Strategies."""
+"""Regime-Adaptive Meta-Allocator across CYRVANTA's multi-strategy library."""
 
 from __future__ import annotations
 
@@ -31,11 +31,11 @@ class MetaAllocationReport(BaseModel):
     allocations: list[StrategyAllocationSlice] = Field(default_factory=list)
     governance_note: str = (
         "Meta-Allocator dynamically adjusts strategy risk budgets by market regime; "
-        "every resulting trade still requires independent 17-Rule Risk Engine approval."
+        "every resulting trade still requires independent 20-Rule Risk Engine approval."
     )
 
 
-# Base regime affinity matrix across the 6 core strategy families
+# Base regime affinity matrix across strategy families
 _REGIME_WEIGHTS: dict[str, dict[str, tuple[float, str]]] = {
     "trending_bullish": {
         "eurusd_trend_following": (28.0, "optimal"),

@@ -75,6 +75,7 @@ from shared.utilities.crypto import CredentialCipher
 from shared.utilities.logging import get_logger
 from shared.utilities.time_utils import ensure_utc, utc_now
 from trading.brokers.mt5.bridge_client import MT5BridgeClient
+from trading.brokers.mt5.cloud_mt5_adapter import CloudMT5BridgeAdapter
 from trading.brokers.multi_broker import (
     CTraderOpenApiAdapter,
     InteractiveBrokersClientPortalAdapter,
@@ -510,7 +511,7 @@ def refresh_access_token(
     """Rotate JWT access & refresh tokens while strictly verifying server-side session revocation."""
     payload = decode_jwt_token(body.refresh_token, settings=settings, expected_type="refresh")
     user_id = str(payload.get("sub", ""))
-    session_id = payload.get("sid")
+    session_id = payload.get("jti") or payload.get("sid")
     user = db.get(UserModel, user_id)
     if user is None or not user.is_active or user.account_status != "active":
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid refresh account.")
@@ -960,10 +961,32 @@ def test_broker_connection(
         reachable = rt.broker.health_check()
         symbols_detected = len(rt.symbol_mapper.list_instruments(only_available=True))
         message = (
-            f"Simulated Demo Broker verified ({symbols_detected} Forex pairs available, demo-only enforced)."
+            f"Simulated Demo Broker verified ({symbols_detected} instruments, demo-only enforced)."
             if reachable
             else "Simulated Demo Broker reported unhealthy."
         )
+    elif conn.broker_type == "cloud_mt5_demo":
+        cipher = CredentialCipher(settings.encryption_key)
+        creds = cipher.decrypt_dict(conn.encrypted_credentials)
+        gateway_url = str(
+            creds.get("bridge_url") or settings.cloud_mt5_gateway_url
+        ).strip()
+        account_id = str(
+            creds.get("mt5_login") or creds.get("account_id") or settings.cloud_mt5_account_id
+        ).strip()
+        auth_tok = str(
+            creds.get("bridge_api_key") or creds.get("mt5_password") or settings.cloud_mt5_auth_token
+        ).strip()
+        cloud = CloudMT5BridgeAdapter(
+            gateway_url=gateway_url,
+            account_id=account_id,
+            auth_token=auth_tok,
+            demo_only_enforced=settings.mt5_demo_only_enforced,
+        )
+        probe = cloud.verify_connection()
+        reachable = bool(probe.get("reachable"))
+        demo_verified = bool(probe.get("demo_verified"))
+        message = str(probe.get("detail") or "Cloud MT5 Gateway probe finished.")
     elif conn.broker_type in {
         "mt5_bridge",
         "xm_mt5_demo",

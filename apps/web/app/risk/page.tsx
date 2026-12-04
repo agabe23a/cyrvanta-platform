@@ -22,6 +22,12 @@ export default function RiskCentrePage() {
   const [maxTradePct, setMaxTradePct] = useState(1.0);
   const [maxDailyPct, setMaxDailyPct] = useState(3.0);
   const [maxDdPct, setMaxDdPct] = useState(10.0);
+  const [maxOpenRiskPct, setMaxOpenRiskPct] = useState(5.0);
+  const [throttleTriggerPct, setThrottleTriggerPct] = useState(2.0);
+  const [throttleMinScalePct, setThrottleMinScalePct] = useState(40.0);
+  const [maxConsecLosses, setMaxConsecLosses] = useState(3);
+  const [lossPauseMinutes, setLossPauseMinutes] = useState(60);
+  const [accountCurrency, setAccountCurrency] = useState("USD");
   const [msg, setMsg] = useState<string | null>(null);
 
   const load = useCallback(async () => {
@@ -44,6 +50,24 @@ export default function RiskCentrePage() {
         setMaxTradePct(r.limits.max_per_trade_pct);
         setMaxDailyPct(r.limits.max_daily_loss_pct);
         setMaxDdPct(r.limits.max_drawdown_pct);
+        if (typeof r.limits.max_total_open_risk_pct === "number") {
+          setMaxOpenRiskPct(r.limits.max_total_open_risk_pct);
+        }
+        if (typeof r.limits.drawdown_throttle_trigger_pct === "number") {
+          setThrottleTriggerPct(r.limits.drawdown_throttle_trigger_pct);
+        }
+        if (typeof r.limits.drawdown_throttle_min_scale_pct === "number") {
+          setThrottleMinScalePct(r.limits.drawdown_throttle_min_scale_pct);
+        }
+        if (typeof r.limits.max_consecutive_losses === "number") {
+          setMaxConsecLosses(r.limits.max_consecutive_losses);
+        }
+        if (typeof r.limits.loss_streak_pause_minutes === "number") {
+          setLossPauseMinutes(r.limits.loss_streak_pause_minutes);
+        }
+        if (typeof r.limits.account_currency === "string") {
+          setAccountCurrency(r.limits.account_currency);
+        }
       }
     } finally {
       setLoading(false);
@@ -80,11 +104,11 @@ export default function RiskCentrePage() {
   );
 
   return (
-    <AppShell title="Risk Centre" subtitle="Independent server-side 17-rule capital protection & Emergency Stop">
+    <AppShell title="Risk Centre" subtitle="Independent server-side 20-rule capital protection & Emergency Stop">
       {msg && <div className="cy-card-elevated" style={{ marginBottom: 14, borderColor: "#00D5EB", fontSize: 13 }}>{msg}</div>}
 
       {loading && !risk ? (
-        <div className="cy-card"><CyrvantaLoader label="Evaluating 17 server-side risk rules, prop-firm shield & correlation matrix..." /></div>
+        <div className="cy-card"><CyrvantaLoader label="Evaluating 20 server-side risk rules, prop-firm shield & correlation matrix..." /></div>
       ) : (
         <>
       {/* Automatic Drawdown Throttle (100% -> 40%) & Enhanced Guardrails Telemetry */}
@@ -357,7 +381,7 @@ export default function RiskCentrePage() {
 
         <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
           <div className="cy-card">
-            <h3 style={{ margin: "0 0 12px", fontSize: 15 }}>Adjust Bounded Risk Limits</h3>
+            <h3 style={{ margin: "0 0 12px", fontSize: 15 }}>Adjust Bounded Risk Limits & Guardrails</h3>
             <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 10 }}>
               <div>
                 <label style={{ fontSize: 11.5, color: "var(--cy-text-secondary)" }}>Per-Trade %</label>
@@ -371,6 +395,34 @@ export default function RiskCentrePage() {
                 <label style={{ fontSize: 11.5, color: "var(--cy-text-secondary)" }}>Max DD %</label>
                 <input className="cy-input" type="number" step={1} min={2} max={30} value={maxDdPct} onChange={(e) => setMaxDdPct(Number(e.target.value))} />
               </div>
+              <div>
+                <label style={{ fontSize: 11.5, color: "var(--cy-text-secondary)" }}>Total Open SL %</label>
+                <input className="cy-input" type="number" step={0.5} min={1} max={25} value={maxOpenRiskPct} onChange={(e) => setMaxOpenRiskPct(Number(e.target.value))} />
+              </div>
+              <div>
+                <label style={{ fontSize: 11.5, color: "var(--cy-text-secondary)" }}>Throttle DD Trigger %</label>
+                <input className="cy-input" type="number" step={0.5} min={0.5} max={15} value={throttleTriggerPct} onChange={(e) => setThrottleTriggerPct(Number(e.target.value))} />
+              </div>
+              <div>
+                <label style={{ fontSize: 11.5, color: "var(--cy-text-secondary)" }}>Throttle Floor %</label>
+                <input className="cy-input" type="number" step={5} min={10} max={100} value={throttleMinScalePct} onChange={(e) => setThrottleMinScalePct(Number(e.target.value))} />
+              </div>
+              <div>
+                <label style={{ fontSize: 11.5, color: "var(--cy-text-secondary)" }}>Loss-Streak Limit</label>
+                <input className="cy-input" type="number" step={1} min={1} max={10} value={maxConsecLosses} onChange={(e) => setMaxConsecLosses(Number(e.target.value))} />
+              </div>
+              <div>
+                <label style={{ fontSize: 11.5, color: "var(--cy-text-secondary)" }}>Cooldown (min)</label>
+                <input className="cy-input" type="number" step={15} min={5} max={1440} value={lossPauseMinutes} onChange={(e) => setLossPauseMinutes(Number(e.target.value))} />
+              </div>
+              <div>
+                <label style={{ fontSize: 11.5, color: "var(--cy-text-secondary)" }}>Account CCY</label>
+                <select className="cy-select" value={accountCurrency} onChange={(e) => setAccountCurrency(e.target.value)}>
+                  {["USD", "EUR", "GBP", "AUD", "CAD", "CHF", "JPY"].map((ccy) => (
+                    <option key={ccy} value={ccy}>{ccy}</option>
+                  ))}
+                </select>
+              </div>
             </div>
             <button
               type="button"
@@ -382,8 +434,14 @@ export default function RiskCentrePage() {
                   max_per_trade_pct: maxTradePct,
                   max_daily_loss_pct: maxDailyPct,
                   max_drawdown_pct: maxDdPct,
+                  max_total_open_risk_pct: maxOpenRiskPct,
+                  drawdown_throttle_trigger_pct: throttleTriggerPct,
+                  drawdown_throttle_min_scale_pct: throttleMinScalePct,
+                  max_consecutive_losses: maxConsecLosses,
+                  loss_streak_pause_minutes: lossPauseMinutes,
+                  account_currency: accountCurrency,
                 });
-                setMsg("Server-side risk limits updated and audited.");
+                setMsg("Server-side risk limits & guardrails updated and audited.");
                 await load();
               }}
             >

@@ -225,3 +225,13 @@ class SmartScalpBurstEngine:
         return [
             b.model_dump(mode="json") for b in self._bursts.values() if b.environment == environment.value
         ][-12:][::-1]
+
+    def export_state(self) -> dict[str, Any]:
+        return {"bursts": [b.model_dump(mode="json") for b in self._bursts.values()][-40:]}
+
+    def import_state(self, state: dict[str, Any]) -> None:
+        if not state:
+            return
+        for raw in state.get("bursts") or []:
+            plan = ScalpBurstPlan.model_validate(raw)
+            self._bursts[plan.burst_id] = plan

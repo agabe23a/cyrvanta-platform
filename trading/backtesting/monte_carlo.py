@@ -1,4 +1,4 @@
-"""Innovative Feature #3: Prop-Firm & Personal Drawdown Survival Monte Carlo Simulator."""
+"""Prop-Firm & Personal Drawdown Survival Monte Carlo Simulator."""
 
 from __future__ import annotations
 

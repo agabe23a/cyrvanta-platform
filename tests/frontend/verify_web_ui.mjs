@@ -202,8 +202,19 @@ test("Blind-Spot Closure #13: Overlay Chart, Multi-Symbol WS, A+ Push/PWA, Email
   for (const p of ["app/trade/page.tsx", "app/markets/page.tsx", "app/radar/page.tsx"]) {
     assert.match(readWeb(p), /useWorkspaceStream/, `${p} must stream live multi-symbol ticks`);
   }
-  // Ensure zero unprofessional / internal milestone jargon remains in UI source
-  const forbidden = ["Rival Innovation #", "Innovative Feature #", "V2.2 Intelligence"];
+  assert.match(readWeb("app/account/page.tsx"), /CyrvantaLoader/, "/account must use CyrvantaLoader");
+  assert.match(readWeb("app/account/page.tsx"), /href="\/settings"/, "/account must link to Settings Hub");
+  assert.match(readWeb("app/settings/page.tsx"), /cloud_mt5_demo/, "/settings must expose Cloud MT5 Demo");
+  // Ensure zero unprofessional / internal milestone or stale rule-count jargon remains in UI source
+  const forbidden = [
+    "Rival Innovation #",
+    "Innovative Feature #",
+    "V2.2 Intelligence",
+    "17-rule",
+    "17-Rule",
+    "17 Risk Rules",
+    "17 server-side",
+  ];
   for (const file of walkFiles(path.join(WEB_ROOT, "app")).concat(walkFiles(path.join(WEB_ROOT, "components")))) {
     const txt = fs.readFileSync(file, "utf8");
     for (const bad of forbidden) {

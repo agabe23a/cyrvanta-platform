@@ -354,7 +354,7 @@ export default function TradePage() {
             disabled={busy}
             onClick={handleExecute}
           >
-            {busy ? "Evaluating 17 Risk Rules & Guardrails..." : `Submit Risk-Checked DEMO ${side.toUpperCase()} Order`}
+            {busy ? "Evaluating 20 Risk Rules & Guardrails..." : `Submit Risk-Checked DEMO ${side.toUpperCase()} Order`}
           </button>
 
           {result && (

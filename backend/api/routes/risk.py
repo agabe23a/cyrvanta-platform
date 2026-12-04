@@ -26,16 +26,17 @@ from trading.risk_engine.limits import RiskLimits
 router = APIRouter(prefix="/api/v1/workspaces/{workspace_id}/risk", tags=["Risk Centre"])
 
 
-def _get_runtime(request: Request, workspace: WorkspaceModel):
-    return request.app.state.runtime_manager.get_or_create(workspace, workspace.risk_config)
+def _get_runtime(request: Request, workspace: WorkspaceModel, db: Session | None = None):
+    return request.app.state.runtime_manager.get_or_create(workspace, workspace.risk_config, db=db)
 
 
 @router.get("/status")
 def risk_status(
     request: Request,
     workspace: WorkspaceModel = Depends(get_authorized_workspace),
+    db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
-    rt = _get_runtime(request, workspace)
+    rt = _get_runtime(request, workspace, db=db)
     account = rt.broker.get_account_snapshot(workspace_id=workspace.id)
     badge = rt.risk_engine.compute_risk_status(account)
     return {
@@ -71,7 +72,7 @@ def reset_loss_streak_pause(
     """Manually clear an active loss-streak pause strictly for this workspace's environment."""
     from shared.constants.markets import TradingEnvironment
 
-    rt = _get_runtime(request, workspace)
+    rt = _get_runtime(request, workspace, db=db)
     env = TradingEnvironment(workspace.trading_environment)
     rt.risk_engine.clear_loss_streak_pause(environment=env)
     record_security_audit(
@@ -98,7 +99,7 @@ def update_risk_limits(
     user: UserModel = Depends(require_roles(UserRole.TRADER, UserRole.ADMIN)),
     db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
-    rt = _get_runtime(request, workspace)
+    rt = _get_runtime(request, workspace, db=db)
     current_data = rt.risk_engine.limits.model_dump()
     updates = body.model_dump(exclude_none=True)
     current_data.update(updates)
@@ -134,7 +135,7 @@ def emergency_stop(
     user: UserModel = Depends(require_roles(UserRole.TRADER, UserRole.ADMIN)),
     db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
-    rt = _get_runtime(request, workspace)
+    rt = _get_runtime(request, workspace, db=db)
     result = rt.execution_engine.trigger_emergency_stop(
         reason=body.reason,
         actor=user.email,
@@ -174,7 +175,7 @@ def reset_halt(
     user: UserModel = Depends(require_roles(UserRole.TRADER, UserRole.ADMIN)),
     db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
-    rt = _get_runtime(request, workspace)
+    rt = _get_runtime(request, workspace, db=db)
     state = rt.risk_engine.reset_emergency_stop(
         actor=user.email,
         reenable_new_trades=body.reenable_new_trades,
@@ -211,7 +212,7 @@ def disable_new_trades(
     user: UserModel = Depends(require_roles(UserRole.TRADER, UserRole.ADMIN)),
     db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
-    rt = _get_runtime(request, workspace)
+    rt = _get_runtime(request, workspace, db=db)
     state = rt.risk_engine.set_new_trades_disabled(body.disabled, actor=user.email)
     if workspace.risk_config is not None:
         workspace.risk_config.new_trades_disabled = body.disabled

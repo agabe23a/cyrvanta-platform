@@ -66,6 +66,13 @@ class RiskLimitsUpdateRequest(BaseModel):
     economic_blackout_enabled: bool | None = None
     economic_pre_event_minutes: int | None = Field(default=None, ge=0, le=120)
     economic_post_event_minutes: int | None = Field(default=None, ge=0, le=120)
+    account_currency: str | None = Field(default=None, min_length=3, max_length=3)
+    drawdown_throttle_enabled: bool | None = None
+    drawdown_throttle_trigger_pct: float | None = Field(default=None, gt=0.2, le=10.0)
+    drawdown_throttle_min_scale_pct: float | None = Field(default=None, ge=20.0, le=100.0)
+    max_total_open_risk_pct: float | None = Field(default=None, gt=0.5, le=20.0)
+    max_consecutive_losses: int | None = Field(default=None, ge=2, le=15)
+    loss_streak_pause_minutes: int | None = Field(default=None, ge=0, le=1440)
 
 
 class StrategyToggleRequest(BaseModel):

@@ -44,7 +44,7 @@ export default function AnalystPage() {
               <ShieldCheck size={12} /> READ-ONLY · ZERO EXECUTION OR RISK-EDIT ACCESS
             </span>
             <select className="cy-select" style={{ width: 140 }} value={symbol} onChange={(e) => setSymbol(e.target.value)}>
-              {["EURUSD", "GBPUSD", "USDJPY", "AUDUSD", "EURJPY", "GBPJPY"].map((s) => (
+              {["EURUSD", "GBPUSD", "USDJPY", "AUDUSD", "EURJPY", "GBPJPY", "XAUUSD", "US100", "US500", "USOIL", "BTCUSD", "ETHUSD"].map((s) => (
                 <option key={s} value={s}>{s}</option>
               ))}
             </select>

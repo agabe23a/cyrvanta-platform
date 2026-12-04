@@ -440,19 +440,22 @@ class RiskEngine:
             threshold=self.limits.max_drawdown_pct,
         )
 
-        # 11. Max concurrent open positions (A+ Scalp Burst allows up to 4 micro-slices of 1 risk unit)
-        eff_max_positions = (
-            max(self.limits.max_open_positions, 4) if is_scalp_burst_leg else self.limits.max_open_positions
+        # 11. Max concurrent open positions (A+ Scalp Burst legs share 1 logical risk unit slot)
+        burst_existing_legs = int(order.metadata.get("scalp_burst_existing_legs", 0))
+        effective_open_slots = (
+            max(0, account.open_positions_count - burst_existing_legs)
+            if is_scalp_burst_leg
+            else account.open_positions_count
         )
-        pos_ok = account.open_positions_count < eff_max_positions
+        pos_ok = effective_open_slots < self.limits.max_open_positions
         record(
             "MAX_OPEN_POSITIONS_REACHED",
             pos_ok,
-            f"Open positions ({account.open_positions_count}) at limit ({eff_max_positions})."
+            f"Open risk slots ({effective_open_slots}) at limit ({self.limits.max_open_positions})."
             if not pos_ok
             else f"Open positions ({account.open_positions_count}) below limit.",
-            observed=account.open_positions_count,
-            threshold=eff_max_positions,
+            observed=effective_open_slots,
+            threshold=self.limits.max_open_positions,
         )
 
         # 11B. Environment-Isolated Loss-Streak Pause Check
@@ -544,12 +547,18 @@ class RiskEngine:
             )
             # Also reject if user explicitly demanded lots that would violate throttled per-trade risk limit
             if order.requested_lots is not None:
+                fx_rate = float(account_to_usd_rate) if account_to_usd_rate > 0 else 1.0
+                eff_equity_usd = (
+                    account.equity_usd
+                    if self.limits.account_currency.upper() == "USD"
+                    else (account.equity_usd * fx_rate)
+                )
                 sl_pips = abs(order.requested_price - order.stop_loss) / spec.pip_size
                 req_risk_usd = (
                     order.requested_lots * sl_pips * spec.pip_value_per_standard_lot(order.requested_price)
                 )
                 req_risk_pct = (
-                    (req_risk_usd / account.equity_usd) * 100.0 if account.equity_usd > 0 else 100.0
+                    (req_risk_usd / eff_equity_usd) * 100.0 if eff_equity_usd > 0 else 100.0
                 )
                 req_within_risk = (
                     req_risk_pct <= effective_per_trade_risk_pct + 1e-6

@@ -8,7 +8,7 @@
 CYRVANTA separates signal generation from capital authorization across three explicit operational modes:
 - **Manual Mode**: Automated bots do not submit orders; only explicit trader-initiated tickets pass through the Risk Engine.
 - **Assisted Mode (Default)**: Automated strategy scans evaluate markets and stage **Pending Trade Proposals**. No order reaches the broker until you review the risk preview and click **Approve & Execute**.
-- **Autonomous Mode**: Only strategies you explicitly authorize may route signals through the 17-rule server-side Risk Engine to the active broker adapter.
+- **Autonomous Mode**: Only strategies you explicitly authorize may route signals through the 20-rule server-side Risk Engine to the active broker adapter.
 
 ## 2. Deterministic Safeguards & Position Management
 - Every automated trade requires a defined Stop Loss and minimum Reward:Risk ratio, fixed-fractional position sizing, spread & freshness validation, duplicate/cooldown suppression, and daily/drawdown/exposure caps.

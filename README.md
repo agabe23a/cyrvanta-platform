@@ -81,7 +81,7 @@ pytest
 python scripts/run_backtest.py
 ```
 
-### 5. Run CYRVANTA V2.1 (Backend + Frontend Together)
+### 5. Run CYRVANTA (Backend + Frontend Together)
 
 #### Option A — Single Command Launcher (Recommended)
 
@@ -93,7 +93,7 @@ Then open **http://127.0.0.1:3000** (Institutional Homepage -> *Launch Interacti
 
 #### Option B — Separate Terminals (Full Control)
 
-Terminal 1 — FastAPI Backend (`:8000`, 86 OpenAPI endpoints):
+Terminal 1 — FastAPI Backend (`:8000`, 100+ OpenAPI endpoints):
 
 ```bash
 source .venv/bin/activate

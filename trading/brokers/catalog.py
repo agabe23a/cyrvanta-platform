@@ -237,6 +237,29 @@ TOP_BROKER_DIRECTORY: list[BrokerProfile] = [
         notes="Connects CYRVANTA to any Windows MetaTrader 5 terminal via our isolated FastAPI worker.",
     ),
     BrokerProfile(
+        broker_type="cloud_mt5_demo",
+        display_name="Cloud MT5 Gateway (Zero-Local-Worker Demo)",
+        short_name="Cloud MT5",
+        tier="Cloud API",
+        connection_protocol="MetaAPI REST",
+        demo_servers=["mt-client-api-v1.new-york.agiliumtrade.ai"],
+        account_types=["Any Broker MT5 Demo (Cloud Hosted — Zero Local Setup)"],
+        typical_eurusd_spread_pips=0.5,
+        typical_xauusd_spread_pips=1.5,
+        commission_per_lot_round_turn_usd=5.0,
+        min_lot=0.01,
+        max_leverage_demo="1:500",
+        symbol_suffix_examples=["", ".raw", "m"],
+        supported_assets=["Forex (62+)", "Metals", "Global Indices", "Crypto"],
+        estimated_instruments_count=112,
+        regulators=["Broker-Dependent"],
+        default_endpoint_hint="https://mt-client-api-v1.new-york.agiliumtrade.ai",
+        notes=(
+            "Connects any MT5 Demo account from macOS, Linux, or mobile using only Account ID + "
+            "Cloud Gateway Token without launching a local Windows Python worker."
+        ),
+    ),
+    BrokerProfile(
         broker_type="simulated_demo",
         display_name="CYRVANTA Institutional Demo Simulator",
         short_name="CYRVANTA Demo",

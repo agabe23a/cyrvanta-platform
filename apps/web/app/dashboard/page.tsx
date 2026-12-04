@@ -92,7 +92,7 @@ export default function DashboardPage() {
 
       {/* Top KPI Strip */}
       {loading && !status ? (
-        <div className="cy-card"><CyrvantaLoader label={`Synchronizing live ${symbol} telemetry, 6-strategy Radar, Calendar & Risk Engine...`} /></div>
+        <div className="cy-card"><CyrvantaLoader label={`Synchronizing live ${symbol} telemetry, 8-strategy Radar, Calendar & Risk Engine...`} /></div>
       ) : (
         <>
       <div className="cy-grid-4 cy-tabular" style={{ marginBottom: 16 }}>

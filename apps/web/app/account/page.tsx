@@ -1,7 +1,9 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
 import { AppShell } from "@/components/layout/AppShell";
+import { CyrvantaLoader } from "@/components/motion/CyrvantaLoader";
 import { cyrvantaApi } from "@/services/apiClient";
 import { useAuth } from "@/hooks/useAuth";
 
@@ -13,22 +15,28 @@ export default function AccountPage() {
   const [brokers, setBrokers] = useState<any[]>([]);
   const [mfaSecret, setMfaSecret] = useState<any>(null);
   const [mfaCode, setMfaCode] = useState("");
-  const [brokerLabel, setBrokerLabel] = useState("Demo MT5 Bridge");
+  const [brokerType, setBrokerType] = useState("ic_markets_demo");
+  const [brokerLabel, setBrokerLabel] = useState("IC Markets Raw Demo");
   const [brokerPass, setBrokerPass] = useState("");
+  const [loading, setLoading] = useState(true);
   const [msg, setMsg] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     if (!token || !activeWorkspace) return;
-    const [sess, sInfo, pList, bList] = await Promise.all([
-      cyrvantaApi.listSessions(token),
-      cyrvantaApi.getSubscription(token, activeWorkspace.id),
-      cyrvantaApi.subscriptionPlans(),
-      cyrvantaApi.listBrokers(token, activeWorkspace.id),
-    ]);
-    setSessions(sess);
-    setSub(sInfo);
-    setPlans(pList.plans ?? []);
-    setBrokers(bList);
+    try {
+      const [sess, sInfo, pList, bList] = await Promise.all([
+        cyrvantaApi.listSessions(token),
+        cyrvantaApi.getSubscription(token, activeWorkspace.id),
+        cyrvantaApi.subscriptionPlans(),
+        cyrvantaApi.listBrokers(token, activeWorkspace.id),
+      ]);
+      setSessions(sess);
+      setSub(sInfo);
+      setPlans(pList.plans ?? []);
+      setBrokers(bList);
+    } finally {
+      setLoading(false);
+    }
   }, [token, activeWorkspace]);
 
   useEffect(() => {
@@ -40,7 +48,32 @@ export default function AccountPage() {
       title="Account, IAM & Settings"
       subtitle="Multi-factor authentication, session revocation, encrypted demo brokers & subscription entitlements"
     >
+      <div
+        className="cy-card-elevated"
+        style={{
+          marginBottom: 14,
+          borderColor: "rgba(0,213,235,0.38)",
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          flexWrap: "wrap",
+          gap: 10,
+          fontSize: 12.5,
+        }}
+      >
+        <span>
+          Configure Cloud MT5, Windows MT5 Bridge, OANDA, Automation Bot, Webhook Secrets, and 1-Click Broker Imports inside the full Settings Hub.
+        </span>
+        <Link href="/settings" className="cy-btn cy-btn-primary" style={{ padding: "6px 12px", fontSize: 12 }}>
+          Open Settings Hub
+        </Link>
+      </div>
       {msg && <div className="cy-card-elevated" style={{ marginBottom: 14, borderColor: "#00D5EB", fontSize: 13 }}>{msg}</div>}
+      {loading && (
+        <div className="cy-card" style={{ marginBottom: 16 }}>
+          <CyrvantaLoader label="Loading IAM profile, active sessions, encrypted demo brokers & plans..." />
+        </div>
+      )}
 
       <div className="cy-grid-2" style={{ marginBottom: 16 }}>
         {/* Identity & MFA */}
@@ -100,15 +133,25 @@ export default function AccountPage() {
             Credentials are encrypted at rest and never returned by APIs. Trading-only demo accounts only.
           </p>
           <div style={{ display: "grid", gap: 8, marginBottom: 12 }}>
+            <select className="cy-select" value={brokerType} onChange={(e) => setBrokerType(e.target.value)}>
+              <option value="ic_markets_demo">IC Markets Demo (MT5 / Raw ECN)</option>
+              <option value="pepperstone_demo">Pepperstone Demo (MT5 Razor)</option>
+              <option value="fp_markets_demo">FP Markets Demo (MT5 Raw)</option>
+              <option value="tickmill_demo">Tickmill Demo (MT5 Pro)</option>
+              <option value="xm_mt5_demo">XM Global MT5 Demo</option>
+              <option value="hfm_mt5_demo">HFM (HotForex) MT5 Demo</option>
+              <option value="cloud_mt5_demo">Cloud MT5 Gateway (Zero-Install)</option>
+              <option value="mt5_bridge">Generic Windows MT5 Bridge</option>
+            </select>
             <input className="cy-input" value={brokerLabel} onChange={(e) => setBrokerLabel(e.target.value)} placeholder="Broker Label" />
-            <input className="cy-input" type="password" value={brokerPass} onChange={(e) => setBrokerPass(e.target.value)} placeholder="Demo Trading Password (write-only)" />
+            <input className="cy-input" type="password" value={brokerPass} onChange={(e) => setBrokerPass(e.target.value)} placeholder="Demo Trading Password / Token (write-only)" />
             <button
               type="button"
               className="cy-btn cy-btn-primary"
               onClick={async () => {
                 if (!token || !activeWorkspace) return;
                 await cyrvantaApi.addBroker(token, activeWorkspace.id, {
-                  broker_type: "mt5_bridge",
+                  broker_type: brokerType,
                   account_label: brokerLabel,
                   server_name: "MT5-Demo-Server",
                   environment: "demo",

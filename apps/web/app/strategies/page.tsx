@@ -109,7 +109,7 @@ export default function StrategiesPage() {
                     VERDICT: {voteReport.verdict} ({voteReport.confidence}%)
                   </span>
                   <select className="cy-select" style={{ width: 125 }} value={metaSymbol} onChange={(e) => setMetaSymbol(e.target.value)}>
-                    {["EURUSD", "GBPUSD", "USDJPY", "XAUUSD", "US100", "BTCUSD"].map((s) => (
+                    {["EURUSD", "GBPUSD", "USDJPY", "AUDUSD", "EURJPY", "GBPJPY", "XAUUSD", "US100", "US500", "USOIL", "BTCUSD", "ETHUSD"].map((s) => (
                       <option key={s} value={s}>{s}</option>
                     ))}
                   </select>
@@ -295,7 +295,7 @@ export default function StrategiesPage() {
                   </div>
                 </div>
                 <select className="cy-select" style={{ width: 130 }} value={metaSymbol} onChange={(e) => setMetaSymbol(e.target.value)}>
-                  {["EURUSD", "GBPUSD", "USDJPY", "AUDUSD", "EURJPY", "GBPJPY"].map((s) => (
+                  {["EURUSD", "GBPUSD", "USDJPY", "AUDUSD", "EURJPY", "GBPJPY", "XAUUSD", "US100", "US500", "USOIL", "BTCUSD", "ETHUSD"].map((s) => (
                     <option key={s} value={s}>{s}</option>
                   ))}
                 </select>

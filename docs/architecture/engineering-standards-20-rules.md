@@ -6,7 +6,7 @@
 | :---: | :--- | :--- |
 | 1 | **Security First** | `bcrypt` password hashing, `Fernet` encryption for broker/MFA secrets, automatic JSON log redaction, security headers, brute-force lockout, server-tracked revocable JWT sessions. |
 | 2 | **No Fake Data** | Never display fabricated market prices, invented signals, fake win rates, or unverified `operational` statuses. Offline/demo datasets carry explicit `demo` / `demo_reference` provenance badges. |
-| 3 | **Risk Management First** | Independent 17-rule server-side `RiskEngine` gates every order; `ExecutionEngine` rejects forged or unverified approvals. |
+| 3 | **Risk Management First** | Independent 20-rule server-side `RiskEngine` gates every order; `ExecutionEngine` rejects forged or unverified approvals. |
 | 4 | **Demo Before Live** | `CYRVANTA_TRADING_ENVIRONMENT=demo` and `CYRVANTA_ALLOW_LIVE_TRADING=false` enforced at config, broker, and Risk Engine layers. |
 | 5 | **User Authorization** | `MANUAL` and `ASSISTED` modes require explicit `approved_by_user_id`; `AUTONOMOUS` requires explicit opt-in per strategy. Live execution requires separate audited production release approval. |
 | 6 | **Clean Architecture** | Strict separation across `apps/web` (UI), `backend/` (FastAPI SaaS), `trading/` (pure domain & quant core), `shared/` (models/schemas/utilities), and `backend/database/` (ORM/migrations). |

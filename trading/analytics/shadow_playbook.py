@@ -1,4 +1,4 @@
-"""Rival Innovation #1: Shadow Playbook Counterfactual Twin & Live Tick MAE/MFE Forensics.
+"""Shadow Playbook Counterfactual Twin & Live Tick MAE/MFE Forensics.
 
 Every real trade spawns an invisible Rule-Compliant Shadow Twin evaluated against market prices
 to quantify exact emotional leakage (early exits, widened stops, manual cuts) alongside

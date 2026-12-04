@@ -1,4 +1,4 @@
-"""RIVAL INNOVATION #2: Cross-Asset Currency Correlation & Hidden Exposure Shield ("Net Risk Matrix").
+"""Cross-Asset Currency Correlation & Hidden Exposure Shield ("Net Risk Matrix").
 
 Decomposes open positions and any prospective order into net underlying factor/currency risks
 (USD, EUR, GBP, JPY, XAU, US_INDICES, CRYPTO, etc.) using real rolling Pearson correlations from

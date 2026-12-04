@@ -56,7 +56,7 @@ const CORE_SIX_STRATEGIES = [
 
 const DOES_VS_NEVER = {
   does: [
-    "Enforces 17 server-side deterministic risk rules before every order.",
+    "Enforces 20 server-side deterministic risk rules before every order.",
     "Scales safely from $10 micro demo accounts up to institutional desks.",
     "Scans 112+ global instruments across FX, Metals, Indices & Crypto with real spread caps.",
     "Records immutable 7-point trade decision audit trails & CSV/JSON exports.",
@@ -99,7 +99,7 @@ const TIERS = [
     items: [
       "Isolated DEMO workspace & $10+ adaptive sizing",
       "7 Forex Major pairs & TradingView charting",
-      "Compact CYRVANTA Radar & 17-Rule Risk Centre",
+      "Compact CYRVANTA Radar & 20-Rule Risk Centre",
       "Read-only AI Market Analyst",
     ],
   },
@@ -219,7 +219,7 @@ export default function PublicHomePage() {
               Execution Lock: <strong style={{ color: "#38E8FF" }}>DEMO-ONLY ENFORCED</strong>
             </span>
             <span>
-              Architecture: <strong style={{ color: "#E2E8F0" }}>17-Rule Non-Bypassable Risk Gate</strong>
+              Architecture: <strong style={{ color: "#E2E8F0" }}>20-Rule Non-Bypassable Risk Gate</strong>
             </span>
           </div>
           <span>Provisional Brand · Zero Profit Guarantees · Transparent Audit Trail</span>
@@ -304,10 +304,10 @@ export default function PublicHomePage() {
               lineHeight: 1.65,
             }}
           >
-            Six institutional strategy engines with weighted A+/A/B confluence grading, 112+ global
+            Eight institutional strategy engines with weighted A+/A/B confluence grading, 112+ global
             instruments (Forex, Metals, Indices &amp; Crypto), live Broker X-Ray across IC Markets,
             Pepperstone, FP Markets, Tickmill, XM &amp; HFM, Cross-Asset Correlation Shield, and an
-            unbypassable 17-rule server-side Risk Engine — engineered cleanly from $10 micro
+            unbypassable 20-rule server-side Risk Engine — engineered cleanly from $10 micro
             accounts to multi-desk operations.
           </p>
           <div style={{ display: "flex", justifyContent: "center", flexWrap: "wrap", gap: 12 }}>
@@ -344,8 +344,8 @@ export default function PublicHomePage() {
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 10 }}>
               {[
                 { step: "01", title: "Market Validation", detail: "112 global instruments · Spread, staleness & anomaly gates" },
-                { step: "02", title: "6 Causal Strategies", detail: "Zero lookahead bias · H4 regime & session filters" },
-                { step: "03", title: "17-Rule Risk Gate", detail: "Fixed-fractional $10+ sizing, DD, blackout & Kill Switch" },
+                { step: "02", title: "8 Causal Strategies", detail: "Zero lookahead bias · H4 regime & session filters" },
+                { step: "03", title: "20-Rule Risk Gate", detail: "Fixed-fractional $10+ sizing, DD, blackout & Kill Switch" },
                 { step: "04", title: "Demo Execution", detail: "Simulated Demo or isolated Windows MT5 Bridge" },
                 { step: "05", title: "7-Point Audit Trail", detail: "Immutable ledger, reconciliation & CSV/JSON export" },
               ].map((s) => (

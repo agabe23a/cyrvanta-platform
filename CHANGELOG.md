@@ -2,6 +2,20 @@
 
 All notable changes to the CYRVANTA platform are documented in this file.
 
+## [1.2.2] — 2026-12-05 — Lifecycle Unification, Cloud MT5 Wiring, Risk Guardrails Persistence & UI Polish (P0–P3)
+
+### Fixed — P0 Auth & Broker Wiring
+- **Refresh-Token Session Revocation (`backend/api/routes/auth.py`)**: Updated `refresh_tokens()` to inspect `payload.get("jti") or payload.get("sid")` so logged-out or revoked server sessions can no longer mint fresh tokens via refresh tokens.
+- **End-to-End `CloudMT5BridgeAdapter` Wiring (`catalog.py`, `auth.py`, `shared/schemas/auth.py`, `runtime.py`, `config.py`, `settings/page.tsx`)**: Exposed `cloud_mt5_demo` in the broker schema validator, catalog directory, Settings Hub / Account quick connect, connectivity test probe, symbol importer, and runtime adapter builder, and documented `CYRVANTA_CLOUD_MT5_*` environment variables in `.env.example`.
+
+### Changed — P1 Lifecycle Unification, Guardrails & Risk Parity
+- **Unified Order & Close Lifecycle (`backend/api/runtime.py`, `trading.py`, `v23_institutional.py`, `v24_upgrades.py`, `background_engine.py`)**: Consolidated order persistence (`TradeOrderModel`, `TradeAuditLogModel`, `VerifiedPassportLedger`, `BrokerXRay`, `ShadowPlaybook`) and close feedback (`RiskEngine` Loss-Streak/Throttle, `AdaptiveLearner`, `SpecialistDesks`, `ShadowPlaybook`, broker/intelligence DB state) behind `TradingRuntimeManager.record_order_outcome()` and `record_close_outcome()`, including persistence on `run_bot_cycle`, `approve_trade_proposal`, `radar_one_click_order`, `receive_tradingview_webhook`, `execute_tap_to_trade_signal`, `execute_a_plus_scalp_burst`, `immediate_cut_scalp_burst`, and `BackgroundTradingDaemon`.
+- **Persisted Guardrail Limits & Scalp Burst State (`models.py`, `runtime_store.py`, `trading/execution/scalp_burst.py`, Alembic `7093a64d2a42`)**: Persisted `account_currency`, `drawdown_throttle_enabled`, `drawdown_throttle_trigger_pct`, `drawdown_throttle_min_scale_pct`, `max_total_open_risk_pct`, `max_consecutive_losses`, and `loss_streak_pause_minutes` in `RiskConfigModel`, added `ScalpBurstStateModel`, generated follow-up Alembic revision `7093a64d2a42_risk_config_guardrails_and_scalp_burst_.py`, and exposed editable controls in `/risk`.
+- **Preview Risk & Logical Scalp Burst Slots (`trading.py`, `trading/risk_engine/engine.py`)**: Updated `/trading/orders/preview` to apply `DrawdownThrottle` scaling and non-USD `account_currency` conversion, fixed `RiskEngine` `EXCESSIVE_POSITION_SIZE` non-USD equity normalization, and tracked `scalp_burst_existing_legs` so a 4-leg A+ burst shares one logical position slot cleanly.
+
+### Improved — P2/P3 Sub-Pages, Copy & Regression Tests
+- Expanded symbol selectors on `/analyst`, `/strategies`, and `/simulation` (plus all 8 strategies on `/simulation`), added `<CyrvantaLoader />`, multi-broker venue selector, and Settings Hub navigation banner to `/account`, corrected stale `17-rule` / `6-strategy` / `V2.x` references to exact counts (`20-rule` / `8-strategy` / `100+ endpoints`), and extended `test_production_hardening.py`, `test_v25_innovations_and_scalp_burst.py`, and `verify_web_ui.mjs`.
+
 ## [1.2.1] — 2026-12-05 — All 7 Blind-Spot Closures, Re-Audit Refactor & Institutional Copy Polish
 
 ### Added — Blind-Spot Closures (#1 through #7)
