@@ -11,6 +11,7 @@ COPY pyproject.toml README.md ./
 COPY shared ./shared
 COPY trading ./trading
 COPY backend ./backend
+COPY docs/account-management/legal-policies ./docs/account-management/legal-policies
 COPY alembic.ini ./
 
 RUN pip install --no-cache-dir ".[postgres]"

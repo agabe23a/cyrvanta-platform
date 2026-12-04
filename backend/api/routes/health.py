@@ -12,6 +12,7 @@ router = APIRouter(tags=["Health"])
 
 
 @router.get("/health")
+@router.get("/health/live")
 def health(request: Request) -> dict[str, object]:
     settings = request.app.state.settings
     daemon = getattr(request.app.state, "bg_daemon", None)

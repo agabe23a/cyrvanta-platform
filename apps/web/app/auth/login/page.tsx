@@ -29,7 +29,7 @@ export default function LoginPage() {
         ...(mfaCode ? { mfa_code: mfaCode } : {}),
         device_label: "CYRVANTA Web Browser",
       });
-      await setSession(res.access_token);
+      await setSession(res.access_token, res.refresh_token);
       router.push("/dashboard");
     } catch (err: any) {
       const msg = err?.message || "Sign-in failed.";

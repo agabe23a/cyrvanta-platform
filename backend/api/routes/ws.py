@@ -9,7 +9,7 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from sqlalchemy.orm import Session
 
 from backend.authentication.security import decode_jwt_token
-from backend.database.models import UserModel, WorkspaceModel
+from backend.database.models import UserModel, UserSessionModel, WorkspaceModel
 from shared.constants.markets import ADMIN_ROLES
 from shared.utilities.logging import get_logger
 from shared.utilities.time_utils import utc_now
@@ -64,12 +64,18 @@ async def workspace_live_stream(websocket: WebSocket, workspace_id: str, token: 
     try:
         payload = decode_jwt_token(token, settings=settings, expected_type="access")
         user_id = str(payload.get("sub", ""))
+        session_id = payload.get("jti") or payload.get("sid")
     except Exception:
         await websocket.close(code=4401, reason="Unauthorized token")
         return
 
     db: Session = app.state.session_factory()
     try:
+        if session_id:
+            user_session = db.get(UserSessionModel, str(session_id))
+            if user_session is None or user_session.revoked:
+                await websocket.close(code=4401, reason="Session revoked")
+                return
         user = db.get(UserModel, user_id)
         workspace = db.get(WorkspaceModel, workspace_id)
         if (
@@ -80,7 +86,7 @@ async def workspace_live_stream(websocket: WebSocket, workspace_id: str, token: 
         ):
             await websocket.close(code=4403, reason="Forbidden workspace")
             return
-        rt = app.state.runtime_manager.get_or_create(workspace, workspace.risk_config)
+        rt = app.state.runtime_manager.get_or_create(workspace, workspace.risk_config, db=db)
     finally:
         db.close()
 

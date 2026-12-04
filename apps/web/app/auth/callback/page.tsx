@@ -21,13 +21,14 @@ export default function OAuthCallbackPage() {
     }
     const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ""));
     const accessToken = hashParams.get("access_token");
+    const refreshToken = hashParams.get("refresh_token");
     if (!accessToken) {
       setError("No verified authentication token received from Google OAuth callback.");
       return;
     }
     // Strip token fragment immediately from browser URL bar & history
     window.history.replaceState(null, "", "/auth/callback");
-    setSession(accessToken)
+    setSession(accessToken, refreshToken)
       .then(() => router.replace("/dashboard"))
       .catch((e: any) => setError(e?.message || "Failed to initialize CYRVANTA session."));
   }, [router, setSession]);

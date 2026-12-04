@@ -161,3 +161,15 @@ test("UX #10: Performance-aware Motion (Full/Lite/Off) & Tap-to-Trade explicit c
   assert.match(tapModal, /explicit_confirmed:\s*true/);
   assert.match(tapModal, /explicitConfirm/);
 });
+
+test("Production Hardening #11: Error boundary, 404 route, Next.js security headers & silent token refresh wired", () => {
+  assert.equal(fs.existsSync(path.join(WEB_ROOT, "app/error.tsx")), true, "apps/web/app/error.tsx missing");
+  assert.equal(fs.existsSync(path.join(WEB_ROOT, "app/not-found.tsx")), true, "apps/web/app/not-found.tsx missing");
+  const nextCfg = readWeb("next.config.ts");
+  assert.match(nextCfg, /X-Frame-Options/);
+  assert.match(nextCfg, /X-Content-Type-Options/);
+  assert.match(nextCfg, /Permissions-Policy/);
+  const auth = readWeb("hooks/useAuth.tsx");
+  assert.match(auth, /cyrvantaApi\.refreshToken/);
+  assert.match(auth, /REFRESH_STORAGE_KEY/);
+});

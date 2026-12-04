@@ -27,36 +27,54 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
         response.headers["Cache-Control"] = "no-store"
+        if request.headers.get("x-forwarded-proto", "").lower() == "https":
+            response.headers["Strict-Transport-Security"] = "max-age=63072000; includeSubDomains"
         return response
 
 
 class SlidingWindowRateLimiterMiddleware(BaseHTTPMiddleware):
-    """Per-client sliding-window rate limiter protecting auth and trading routes."""
+    """Per-client sliding-window rate limiter with bounded stale-key eviction."""
 
     def __init__(self, app, *, max_requests: int = 120, window_seconds: int = 60) -> None:
         super().__init__(app)
         self._max_requests = max_requests
         self._window_seconds = window_seconds
         self._hits: dict[str, deque[float]] = {}
+        self._last_gc: float = time.monotonic()
+
+    def _evict_stale(self, now: float) -> None:
+        """Periodically purge inactive client buckets to prevent unbounded memory growth."""
+        if now - self._last_gc < max(30.0, float(self._window_seconds)):
+            return
+        cutoff = now - self._window_seconds
+        stale_keys = [k for k, q in self._hits.items() if not q or q[-1] < cutoff]
+        for k in stale_keys:
+            self._hits.pop(k, None)
+        self._last_gc = now
 
     async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
-        # Never rate-limit liveness probes or emergency stop calls
-        if request.url.path in ("/health", "/health/ready") or request.url.path.endswith(
+        # Never rate-limit liveness/readiness probes or emergency stop calls
+        if request.url.path in ("/health", "/health/live", "/health/ready") or request.url.path.endswith(
             "/risk/emergency-stop"
         ):
             return await call_next(request)
 
-        client_key = request.client.host if request.client else "unknown"
+        forwarded_for = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+        client_key = forwarded_for or (request.client.host if request.client else "unknown")
         now = time.monotonic()
+        self._evict_stale(now)
         bucket = self._hits.setdefault(client_key, deque())
         cutoff = now - self._window_seconds
         while bucket and bucket[0] < cutoff:
             bucket.popleft()
 
         if len(bucket) >= self._max_requests:
+            retry_after = max(1, int(self._window_seconds - (now - bucket[0])) + 1)
             return JSONResponse(
                 status_code=429,
+                headers={"Retry-After": str(retry_after)},
                 content={
                     "error": {
                         "code": "RATE_LIMIT_EXCEEDED",

@@ -11,7 +11,7 @@ interface AuthState {
   loading: boolean;
   startupDone: boolean;
   markStartupDone: () => void;
-  setSession: (token: string) => Promise<void>;
+  setSession: (token: string, refreshToken?: string | null) => Promise<void>;
   selectWorkspace: (wsId: string) => void;
   logout: () => Promise<void>;
   refreshProfile: () => Promise<void>;
@@ -20,6 +20,7 @@ interface AuthState {
 
 const AuthContext = createContext<AuthState | null>(null);
 const TOKEN_STORAGE_KEY = "cyrvanta_access_token";
+const REFRESH_STORAGE_KEY = "cyrvanta_refresh_token";
 const STARTUP_KEY = "cyrvanta_startup_seen";
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
@@ -47,13 +48,35 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setStartupDone(true);
     }
     const saved = localStorage.getItem(TOKEN_STORAGE_KEY);
-    if (!saved) {
+    const savedRefresh = localStorage.getItem(REFRESH_STORAGE_KEY);
+    if (!saved && !savedRefresh) {
       setLoading(false);
       return;
     }
-    loadSession(saved)
+    const restore = async () => {
+      if (saved) {
+        try {
+          await loadSession(saved);
+          return;
+        } catch {
+          // Access token likely expired — attempt silent rotation via refresh token
+        }
+      }
+      if (savedRefresh) {
+        const rotated = await cyrvantaApi.refreshToken(savedRefresh);
+        localStorage.setItem(TOKEN_STORAGE_KEY, rotated.access_token);
+        if (rotated.refresh_token) {
+          localStorage.setItem(REFRESH_STORAGE_KEY, rotated.refresh_token);
+        }
+        await loadSession(rotated.access_token);
+        return;
+      }
+      throw new Error("Session expired");
+    };
+    restore()
       .catch(() => {
         localStorage.removeItem(TOKEN_STORAGE_KEY);
+        localStorage.removeItem(REFRESH_STORAGE_KEY);
         setToken(null);
         setUser(null);
       })
@@ -66,8 +89,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const setSession = useCallback(
-    async (accessToken: string) => {
-      if (typeof window !== "undefined") localStorage.setItem(TOKEN_STORAGE_KEY, accessToken);
+    async (accessToken: string, refreshToken?: string | null) => {
+      if (typeof window !== "undefined") {
+        localStorage.setItem(TOKEN_STORAGE_KEY, accessToken);
+        if (refreshToken) localStorage.setItem(REFRESH_STORAGE_KEY, refreshToken);
+      }
       await loadSession(accessToken);
     },
     [loadSession],
@@ -89,7 +115,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         // Session may already be expired
       }
     }
-    if (typeof window !== "undefined") localStorage.removeItem(TOKEN_STORAGE_KEY);
+    if (typeof window !== "undefined") {
+      localStorage.removeItem(TOKEN_STORAGE_KEY);
+      localStorage.removeItem(REFRESH_STORAGE_KEY);
+    }
     setToken(null);
     setUser(null);
     setWorkspaces([]);
@@ -117,7 +146,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       password,
       device_label: "CYRVANTA Web Demo Session",
     });
-    await setSession(loginRes.access_token);
+    await setSession(loginRes.access_token, loginRes.refresh_token);
   }, [setSession]);
 
   return (

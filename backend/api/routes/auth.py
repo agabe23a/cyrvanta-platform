@@ -173,8 +173,20 @@ def public_position_size_calculator(body: PositionCalculatorRequest) -> dict[str
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
-    ref_price = 150.0 if spec.quote_currency == "JPY" else 1.0850
+    ref_price = (
+        spec.reference_price
+        if spec.reference_price > 0
+        else (150.0 if spec.quote_currency == "JPY" else 1.0850)
+    )
     stop_loss = ref_price - (body.stop_loss_pips * spec.pip_size)
+    if stop_loss <= 0:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                f"Stop-loss distance ({body.stop_loss_pips} pips) exceeds "
+                f"reference price ({ref_price}) for {sym}."
+            ),
+        )
     sizer = PositionSizer()
     result = sizer.calculate(
         symbol=sym,

@@ -27,7 +27,7 @@ class Settings(BaseSettings):
 
     # Application
     app_name: str = "CYRVANTA"
-    app_version: str = "1.0.0"
+    app_version: str = "1.1.0"
     app_env: str = Field(default="development")  # development | test | staging | production
     log_level: str = Field(default="INFO")
     log_format: str = Field(default="json")

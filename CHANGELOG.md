@@ -2,6 +2,19 @@
 
 All notable changes to the CYRVANTA platform are documented in this file.
 
+## [1.1.1] — 2026-12-04 — Final Audit, Production-Readiness Hardening & Cleanup
+
+### Fixed — Critical Bugs Found in Full Codebase Audit
+- **Existing-Database Additive Auto-Upgrade** (`backend/database/session.py`): Added idempotent `_ensure_additive_columns()` inside `init_database()` so pre-existing SQLite/PostgreSQL databases safely acquire new additive columns (`trade_orders.desk_id`, `trade_orders.environment`, etc.) without `OperationalError` crashes.
+- **Multi-Asset Public Position Calculator** (`backend/api/routes/auth.py`): Replaced hardcoded `1.0850` FX reference price with true `InstrumentSpec.reference_price` so Gold (`XAUUSD`), Nasdaq (`US100`), Bitcoin (`BTCUSD`), Crude Oil (`USOIL`), and all 112 instruments calculate accurate stop-loss prices and required margins.
+- **Docker Compose & Container Fixes** (`infrastructure/docker/docker-compose.yml`, `Dockerfile.backend`, `Dockerfile.web`, `backend/api/routes/health.py`): Added `/health/live` liveness probe alias, fixed worker entrypoint (`backend.main:app`), copied `docs/account-management/legal-policies` into the backend container so `/api/v1/policies/{key}` works in Docker, and upgraded `Dockerfile.web` to a multi-stage production build running as non-root `node` user.
+- **WebSocket Session Revocation & State Hydration** (`backend/api/routes/ws.py`): Enforced server-side `UserSessionModel.revoked` checks on authenticated WebSocket connections (closing revoked tokens with `4401`) and passed `db=db` to `runtime_manager.get_or_create()` so WS-first startup hydrates persisted broker/bot/desk state.
+
+### Improved — Security, Resilience & Documentation Cleanup
+- **Bounded Rate Limiter & Security Headers** (`backend/api/middleware.py`): Added periodic stale-IP eviction (preventing unbounded memory growth), `X-Forwarded-For` awareness, `Retry-After` on HTTP 429, `Permissions-Policy`, and conditional `Strict-Transport-Security` behind HTTPS proxies.
+- **Frontend Resilience & Session Continuity** (`apps/web/app/error.tsx`, `not-found.tsx`, `next.config.ts`, `useAuth.tsx`, `auth/login`, `auth/callback`): Added institutional React error boundary, custom 404 route, Next.js security headers, and silent `refresh_token` rotation on session restore.
+- **Audit & Verification**: Added `tests/integration/test_production_hardening.py`, updated `README.md`, and published `docs/audit/v11-final-audit-and-rival-innovations.md`.
+
 ## [1.1.0] — 2026-12-04 — Additive Target-Spec Intelligence Upgrade: Multi-Strategy Voting, Adaptive Learner, Drawdown Throttle, Tap-to-Trade, 6 Specialist Desks & Motion Modes
 
 ### Added — Multi-Strategy Voting Engine, Expanded SMC/News Strategies & Adaptive Learner
