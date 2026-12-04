@@ -14,14 +14,18 @@ from backend.database.runtime_store import (
     load_guardrail_rows,
     load_price_alerts,
     load_proposals,
+    load_simulated_broker_state,
+    save_simulated_broker_state,
 )
-from shared.constants.markets import ALL_CANONICAL_FOREX_PAIRS, AutonomyMode
+from shared.constants.markets import ALL_GLOBAL_INSTRUMENTS, AutonomyMode
 from trading.analytics.journal import TradingIntelligenceJournal
 from trading.analytics.metrics import AnalyticsEngine
 from trading.analytics.passport import VerifiedPassportLedger
+from trading.analytics.trade_autopsy import TradeAutopsyEngine
 from trading.backtesting.monte_carlo import MonteCarloSurvivalSimulator
 from trading.backtesting.walk_forward import WalkForwardValidator
 from trading.brokers.base import BrokerAdapter
+from trading.brokers.execution_router import SmartBrokerXRayRouter
 from trading.brokers.mt5.bridge_client import MT5BridgeClient
 from trading.brokers.simulated_demo import SimulatedDemoBrokerAdapter
 from trading.economic_calendar.providers import (
@@ -60,6 +64,7 @@ from trading.market_data.providers import (
 from trading.market_data.symbol_mapper import BrokerSymbolMapper
 from trading.news_intelligence.service import NewsIntelligenceService
 from trading.portfolio.manager import PortfolioManager
+from trading.risk_engine.correlation_shield import CrossAssetCorrelationShield
 from trading.risk_engine.custom_guardrails import CustomGuardrailEvaluator
 from trading.risk_engine.engine import RiskEngine
 from trading.risk_engine.limits import KillSwitchState, RiskLimits
@@ -97,6 +102,10 @@ class WorkspaceRuntime:
     guardrails: CustomGuardrailEvaluator
     monte_carlo: MonteCarloSurvivalSimulator
     walk_forward: WalkForwardValidator
+    broker_xray: SmartBrokerXRayRouter
+    correlation_shield: CrossAssetCorrelationShield
+    trade_autopsy: TradeAutopsyEngine
+    active_prop_profile_id: str = "standard_desk"
     active_broker_connection_id: str | None = None
     hydrated_from_db: bool = False
 
@@ -169,7 +178,16 @@ class TradingRuntimeManager:
             runtime.alert_engine._alerts[alert.alert_id] = alert
         runtime.guardrails.load_rules(load_guardrail_rows(db, ws_id))
         hydrate_passport_ledger(db, ws_id, runtime.passport_ledger)
+        if isinstance(runtime.broker, SimulatedDemoBrokerAdapter):
+            saved_broker = load_simulated_broker_state(db, ws_id)
+            if saved_broker:
+                runtime.broker.import_state(saved_broker)
         runtime.hydrated_from_db = True
+
+    def persist_broker_state(self, db: Session, runtime: WorkspaceRuntime) -> None:
+        """Persist simulated demo open positions, balance & closed trades to SQLAlchemy."""
+        if isinstance(runtime.broker, SimulatedDemoBrokerAdapter):
+            save_simulated_broker_state(db, runtime.workspace_id, runtime.broker.export_state())
 
     def find_passport(self, passport_id: str):
         for rt in self._runtimes.values():
@@ -231,7 +249,7 @@ class TradingRuntimeManager:
         if isinstance(broker, SimulatedDemoBrokerAdapter):
             symbol_mapper = broker.symbol_mapper
         else:
-            symbol_mapper = BrokerSymbolMapper(available_symbols=list(ALL_CANONICAL_FOREX_PAIRS))
+            symbol_mapper = BrokerSymbolMapper(available_symbols=list(ALL_GLOBAL_INSTRUMENTS))
 
         portfolio = PortfolioManager(leverage=limits.leverage)
         risk_engine = RiskEngine(limits=limits, kill_switch=kill_switch)
@@ -298,6 +316,9 @@ class TradingRuntimeManager:
             guardrails=CustomGuardrailEvaluator(),
             monte_carlo=MonteCarloSurvivalSimulator(),
             walk_forward=WalkForwardValidator(risk_limits=limits),
+            broker_xray=SmartBrokerXRayRouter(),
+            correlation_shield=CrossAssetCorrelationShield(),
+            trade_autopsy=TradeAutopsyEngine(),
         )
         if db is not None:
             self.hydrate_runtime(db, runtime)

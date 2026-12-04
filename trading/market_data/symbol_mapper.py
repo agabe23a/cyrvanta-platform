@@ -9,6 +9,12 @@ from pydantic import BaseModel, Field
 
 from shared.constants.markets import (
     ALL_CANONICAL_FOREX_PAIRS,
+    ALL_FOREX_PAIRS,
+    ALL_GLOBAL_INSTRUMENTS,
+    COMMODITY_INSTRUMENTS,
+    DIGITAL_ASSET_INSTRUMENTS,
+    EXTENDED_FOREX_PAIRS,
+    INDEX_INSTRUMENTS,
     INSTRUMENT_REGISTRY,
     SUPPORTED_ISO_CURRENCIES,
     AssetClass,
@@ -18,6 +24,7 @@ from shared.constants.markets import (
 
 _KNOWN_PREFIXES = ("FX:", "FOREX:", "M.", "PRO.", "RAW.", "#", "_")
 _KNOWN_SUFFIXES = (
+    ".DEMO",
     ".RAW",
     ".PRO",
     ".ECN",
@@ -30,6 +37,8 @@ _KNOWN_SUFFIXES = (
     "_SB",
     ".A",
     ".B",
+    ".R",
+    ".Z",
     "MICRO",
     "CENT",
     "M",
@@ -85,10 +94,16 @@ def canonicalize_broker_symbol(raw_symbol: str) -> tuple[str | None, str, str]:
     if cleaned in INSTRUMENT_REGISTRY:
         return cleaned, prefix, suffix
 
+    # Dot-delimited broker suffix match for multi-asset symbols (e.g. US500.demo, USOIL.raw, DOGEUSD.pro)
+    if "." in cleaned:
+        stem, dot_suf = cleaned.split(".", 1)
+        if stem in INSTRUMENT_REGISTRY:
+            return stem, prefix, f".{raw.split('.', 1)[1]}" if "." in raw else f".{dot_suf}"
+
     # Strip known suffixes iteratively
     candidate = cleaned
     for suf in sorted(_KNOWN_SUFFIXES, key=len, reverse=True):
-        if candidate.endswith(suf) and len(candidate) - len(suf) >= 6:
+        if candidate.endswith(suf) and len(candidate) - len(suf) >= 3:
             suffix = raw[len(raw) - len(suf) :]
             candidate = candidate[: -len(suf)]
             break
@@ -118,7 +133,8 @@ class BrokerSymbolMapper:
         self._mappings: dict[str, BrokerSymbolMapping] = {}
         self._watchlists: dict[str, list[str]] = {
             "core_majors": ["EURUSD", "GBPUSD", "USDJPY", "USDCHF", "USDCAD", "AUDUSD", "NZDUSD"],
-            "active_focus": ["EURUSD", "GBPUSD", "USDJPY", "EURJPY", "GBPJPY"],
+            "active_focus": ["EURUSD", "GBPUSD", "USDJPY", "XAUUSD", "US100", "BTCUSD"],
+            "institutional_metals_indices": ["XAUUSD", "XAGUSD", "USOIL", "US500", "US100", "DE40", "JP225"],
         }
 
         for sym, spec in INSTRUMENT_REGISTRY.items():
@@ -141,7 +157,7 @@ class BrokerSymbolMapper:
                 swap_short=spec.swap_short,
                 sessions=list(spec.sessions),
                 broker_available=False,
-                enabled=spec.asset_class == AssetClass.FOREX,
+                enabled=True,
             )
 
         if available_symbols is not None:
@@ -255,15 +271,44 @@ class BrokerSymbolMapper:
                 for sym in candidates
                 if (m := self._mappings.get(sym)) is not None and m.enabled and m.broker_available
             ]
+        if normalized == "extended_fx":
+            return [
+                sym
+                for sym in EXTENDED_FOREX_PAIRS
+                if (m := self._mappings.get(sym)) is not None and m.enabled and m.broker_available
+            ]
+        asset_map = {
+            "commodities": AssetClass.COMMODITIES,
+            "metals": AssetClass.COMMODITIES,
+            "indices": AssetClass.INDICES,
+            "crypto": AssetClass.DIGITAL_ASSETS,
+            "digital_assets": AssetClass.DIGITAL_ASSETS,
+            "forex": AssetClass.FOREX,
+        }
+        if normalized in asset_map:
+            items = self.list_instruments(
+                asset_class=asset_map[normalized],
+                only_available=True,
+                only_enabled=True,
+            )
+            return [i.canonical_symbol for i in items]
         cat_map = {
             "majors": ForexCategory.MAJOR,
             "minors": ForexCategory.MINOR,
             "exotics": ForexCategory.EXOTIC,
         }
         cat = cat_map.get(normalized)
+        if cat is not None:
+            items = self.list_instruments(
+                asset_class=AssetClass.FOREX,
+                category=cat,
+                only_available=True,
+                only_enabled=True,
+            )
+            return [i.canonical_symbol for i in items]
+        # "all" or "all_global" or "all_assets" scans the complete 112-instrument global universe
         items = self.list_instruments(
-            asset_class=AssetClass.FOREX if normalized != "all_assets" else None,
-            category=cat,
+            asset_class=None,
             only_available=True,
             only_enabled=True,
         )
@@ -292,11 +337,35 @@ class BrokerSymbolMapper:
 
     def coverage_summary(self) -> dict[str, Any]:
         fx = [i for i in self._mappings.values() if i.asset_class == AssetClass.FOREX]
+        comm = [i for i in self._mappings.values() if i.asset_class == AssetClass.COMMODITIES]
+        idx = [i for i in self._mappings.values() if i.asset_class == AssetClass.INDICES]
+        cryp = [i for i in self._mappings.values() if i.asset_class == AssetClass.DIGITAL_ASSETS]
         return {
             "canonical_forex_total": len(ALL_CANONICAL_FOREX_PAIRS),
+            "total_forex": len(ALL_FOREX_PAIRS),
+            "global_instruments_total": len(ALL_GLOBAL_INSTRUMENTS),
             "registered_total": len(self._mappings),
+            "broker_available_total": sum(1 for i in self._mappings.values() if i.broker_available),
             "broker_available_forex": sum(1 for i in fx if i.broker_available),
             "enabled_forex": sum(1 for i in fx if i.enabled),
+            "by_asset_class": {
+                "forex": {
+                    "total": len(ALL_FOREX_PAIRS),
+                    "available": sum(1 for i in fx if i.broker_available),
+                },
+                "commodities": {
+                    "total": len(COMMODITY_INSTRUMENTS),
+                    "available": sum(1 for i in comm if i.broker_available),
+                },
+                "indices": {
+                    "total": len(INDEX_INSTRUMENTS),
+                    "available": sum(1 for i in idx if i.broker_available),
+                },
+                "digital_assets": {
+                    "total": len(DIGITAL_ASSET_INSTRUMENTS),
+                    "available": sum(1 for i in cryp if i.broker_available),
+                },
+            },
             "by_category": {
                 cat.value: {
                     "total": sum(1 for i in fx if i.forex_category == cat),

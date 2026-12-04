@@ -1,7 +1,7 @@
 # CYRVANTA Development Status
 
-**Last Updated**: 2026-12-03
-**Version**: `0.2.2` (V2.2 Multi-Provider Real Data Failover, 4 Innovative Quant Engines, WebSockets, 24/7 Worker & UX Audit)
+**Last Updated**: 2026-12-04  
+**Version**: `1.0.0` (Institutional Launch-Readiness Release)  
 **Trading Environment**: `DEMO` only (`CYRVANTA_ALLOW_LIVE_TRADING=false`)
 
 ---
@@ -10,28 +10,7 @@
 
 | Milestone | Scope | Status | Verification |
 | :--- | :--- | :--- | :--- |
-| **v0.1.0 (Phases 0–6A)** | Architecture, EUR/USD M15/H4 Trend Following, 13-rule Risk Engine, MT5 Bridge, Backtester, FastAPI v1 | **Completed** | 32/32 baseline tests passing |
-| **v0.2.0 – v0.2.1** | 43-Pair FX Universe, 6 Core Strategies, `$10+` Adaptive Sizing, Compact Radar, Bot/Position Manager, Settings Hub, Full 7 Legal Policies, Institutional Homepage | **Completed** | 44/44 tests; 86 routes |
-| **v0.2.2 Competitive & Innovative Expansion** | Multi-Provider Failover (Twelve Data/Finnhub/iTick/Alpha Vantage/Frankfurter/ExchangeRate-API/FinanceCalendar/FRED), Verified Strategy Passport, Regime Meta-Allocator, Prop-Firm Monte Carlo Survival, Devil's Advocate & English Guardrails, CSV Walk-Forward, WebSocket Stream, 24/7 Headless Daemon, Multi-Broker (OANDA/cTrader/IBKR), DB Runtime Persistence, Refresh Auth, Telegram/Discord/SMTP, Stripe HMAC Verifier, Prometheus `/metrics`, UX/Sticky/Scroll/Loader Audit | **Completed** | **49/49 pytest**; **7/7 frontend UX/security tests**; 0 Ruff; 0 Mypy (116 files); 22/22 Next.js routes |
-| **Pre-Commercial External Gates** | Real 30–90 day Windows MT5 / OANDA Demo forward certification, paid commercial data/Stripe activation, managed cloud Postgres+Redis+Vault, Playwright full browser E2E, third-party pentest, legal counsel & trademark sign-off | **Externally Gated** | Documented transparently in `docs/audit/v22-full-platform-audit.md` |
-
----
-
-## Verification Summary (2026-12-03)
-
-| Check | Result |
-| :--- | :--- |
-| Backend Pytest Suite (`pytest`) | **49 passed, 0 failed** |
-| Frontend UX, Layout & Security Suite (`node --test tests/frontend/verify_web_ui.mjs`) | **7 passed, 0 failed** |
-| Static Analysis & Security (`ruff check`) | **Passed — 0 errors** |
-| Static Type Checking (`mypy`) | **Passed — 0 issues across 116 source files** |
-| Frontend TypeScript & Production Build (`tsc --noEmit && next build`) | **Passed — 0 errors, 22/22 routes built** |
-
----
-
-## Decisions & External Approvals Still Gated Before Production Launch
-
-1. **Commercial Data Licensing**: Trading Economics / Financial Modeling Prep API keys must be licensed for SaaS redistribution before switching `CYRVANTA_CALENDAR_PROVIDER` away from `demo_reference`.
-2. **Legal & Regulatory Counsel Review**: All 7 policy documents under `docs/account-management/legal-policies/` and provisional brand `CYRVANTA` require formal legal review before public launch.
-3. **Paid Billing Integration**: Subscription tiers (`Explorer`, `Professional`, `Advanced`, `Enterprise`) use `DemoNoOpBillingAdapter`; live payment gateway integration awaits explicit authorization and finalized pricing.
-4. **Live Money Trading**: Remains strictly blocked (`CYRVANTA_ALLOW_LIVE_TRADING=false`) pending multi-year historical validation and Windows MT5 forward demo certification.
+| **v0.1.0 (Phases 0–6A)** | Architecture, EUR/USD M15/H4 Trend Following, 13-rule Risk Engine, MT5 Bridge, Backtester, FastAPI Core | **Completed** | 32/32 baseline tests passing |
+| **v0.2.0 – v0.2.2** | Multi-Provider Failover, Verified Strategy Passport, Regime Meta-Allocator, Monte Carlo Survival, Devil's Advocate, English Guardrails, CSV Walk-Forward, WebSockets, 24/7 Daemon, Multi-Broker, DB Runtime Persistence, UX Audit | **Completed** | 49/49 pytest; 7/7 frontend tests |
+| **v1.0.0 Institutional Launch-Readiness** | 112 Global Instruments (zero `insufficient_data`), Multi-Strategy A+/A/B Confluence & One-Click Radar, Top Global Brokers (**IC Markets, Pepperstone, FP Markets, Tickmill, XM, HFM**) + Symbol Import, **3 Rival Innovations** (Broker X-Ray, Cross-Asset Correlation Shield, Trade Autopsy + Prop-Firm Shield), Continue with Google OAuth 2.0, TradingView Webhooks, Tick-Level Replay, Simulated Demo DB Persistence, Redis Distributed Scaling + Docker Worker, Favicon, Desktop Sidebar Fix, Institutional Copy Sweep & Go-Live Readiness Gate | **Completed** | **52/52 pytest**; **10/10 frontend UX/security/copy tests**; 0 Ruff; 0 Mypy (125 files); 24/24 Next.js routes |
+| **External Commercial Pre-Launch Gates** | Real 30–90 day MT5 / OANDA Demo soak certification, PostgreSQL+Redis+TLS cloud deploy with rotated secrets, paid commercial data & Stripe live activation, Playwright live-browser E2E + pen-test, attorney legal policy sign-off & `CYRVANTA` trademark registration | **Externally Gated** | Tracked programmatically at `GET /api/v1/system/readiness` & `docs/audit/final-launch-readiness-audit.md` |

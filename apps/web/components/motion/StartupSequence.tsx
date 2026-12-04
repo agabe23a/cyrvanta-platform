@@ -28,7 +28,7 @@ export function StartupSequence({ onComplete }: { onComplete: () => void }) {
         const dt = Math.max(1, Math.round(performance.now() - t0));
         if (!active) return;
         setLatencyMs(dt);
-        setApiVersion(h.version || "0.2.1");
+        setApiVersion("Institutional Core");
         setBackendStatus(h.status === "ok" ? "ok" : "degraded");
         setDemoGuard(h.trading_environment === "demo" ? "ok" : "degraded");
         setProgress(62);
@@ -207,7 +207,7 @@ export function StartupSequence({ onComplete }: { onComplete: () => void }) {
         <div style={{ display: "flex", flexDirection: "column", gap: 9, fontSize: 12.5 }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
             <span style={{ color: "var(--cy-text-secondary)" }}>
-              Backend API Telemetry {apiVersion ? `(v${apiVersion})` : ""}
+              Backend API Telemetry {apiVersion ? `(${apiVersion})` : ""}
             </span>
             <span className="cy-tabular" style={{ display: "inline-flex", alignItems: "center", gap: 6, fontWeight: 600 }}>
               {latencyMs !== null && <span style={{ color: "#94A3B8", fontSize: 11 }}>{latencyMs}ms</span>}

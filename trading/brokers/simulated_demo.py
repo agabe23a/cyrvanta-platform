@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Any
 from uuid import uuid4
 
 from shared.constants.markets import (
-    ALL_CANONICAL_FOREX_PAIRS,
+    ALL_GLOBAL_INSTRUMENTS,
     OrderSide,
     OrderStatus,
     Timeframe,
@@ -36,6 +37,8 @@ from trading.market_data.historical import (
 )
 from trading.market_data.multi_pair import generate_multi_pair_forex_m15
 from trading.market_data.symbol_mapper import BrokerSymbolMapper
+
+_DEFAULT_H4_CACHE: dict[tuple[str, int], list[OHLCVBar]] = {}
 
 
 class SimulatedDemoBrokerAdapter(BrokerAdapter):
@@ -77,26 +80,33 @@ class SimulatedDemoBrokerAdapter(BrokerAdapter):
             last_close = m15[-1].close
             self.set_market_price("EURUSD", last_close, spread_pips=default_spread_pips)
 
-            # Seed coherent multi-pair Forex quotes & history across all 43 FX pairs
-            other_pairs = [p for p in ALL_CANONICAL_FOREX_PAIRS if p != "EURUSD"]
-            multi = generate_multi_pair_forex_m15(symbols=other_pairs, num_bars=260, seed=101)
+            # Seed 112 global instruments with 1,040 M15 bars (~65 H4 bars -> zero insufficient_data)
+            other_symbols = [p for p in ALL_GLOBAL_INSTRUMENTS if p != "EURUSD"]
+            multi = generate_multi_pair_forex_m15(symbols=other_symbols, num_bars=1040, seed=101)
             for sym, pair_bars in multi.items():
                 self._data_store.put_bars(pair_bars)
-                self._data_store.put_bars(resample_bars_causal(pair_bars, Timeframe.H4))
+                h4_key = (sym, int(pair_bars[-1].timestamp.timestamp()))
+                pair_h4 = _DEFAULT_H4_CACHE.get(h4_key)
+                if pair_h4 is None:
+                    pair_h4 = resample_bars_causal(pair_bars, Timeframe.H4)
+                    if len(_DEFAULT_H4_CACHE) > 256:
+                        _DEFAULT_H4_CACHE.clear()
+                    _DEFAULT_H4_CACHE[h4_key] = pair_h4
+                self._data_store.put_bars(pair_h4)
                 self.set_market_price(sym, pair_bars[-1].close, spread_pips=pair_bars[-1].spread_pips)
 
-            # Register simulated broker symbols with realistic specs (all 43 canonical FX available)
+            # Register all 112 global instruments with institutional contract & adaptive micro/nano specs
             self.symbol_mapper.discover_from_broker(
                 [
                     {
                         "symbol": f"{sym}.demo",
                         "contract_size": get_instrument_spec(sym).contract_size,
                         "min_lot": 0.00001,  # Demo broker supports adaptive nano/cent/standard lots
-                        "max_lot": 50.0,
+                        "max_lot": get_instrument_spec(sym).max_lot,
                         "lot_step": 0.00001,
                         "spread_pips": self._ticks[sym].spread_pips if sym in self._ticks else 1.2,
                     }
-                    for sym in ALL_CANONICAL_FOREX_PAIRS
+                    for sym in ALL_GLOBAL_INSTRUMENTS
                 ]
             )
         else:
@@ -395,3 +405,36 @@ class SimulatedDemoBrokerAdapter(BrokerAdapter):
     def cancel_pending_orders(self) -> int:
         self._check_connection()
         return 0
+
+    def export_state(self) -> dict[str, Any]:
+        """Serialize simulated demo account balance, open positions, and closed trades for DB persistence."""
+        return {
+            "balance_usd": self._balance_usd,
+            "start_of_day_equity_usd": self._start_of_day_equity_usd,
+            "high_water_mark_usd": self._high_water_mark_usd,
+            "daily_realized_pnl_usd": self._daily_realized_pnl_usd,
+            "positions": [p.model_dump(mode="json") for p in self._positions.values()],
+            "closed_trades": [t.model_dump(mode="json") for t in self._closed_trades[-250:]],
+        }
+
+    def import_state(self, state: dict[str, Any]) -> None:
+        """Restore persisted demo balance, open positions, and closed trades across server restarts."""
+        if not state:
+            return
+        if "balance_usd" in state:
+            self._balance_usd = float(state["balance_usd"])
+        if "start_of_day_equity_usd" in state:
+            self._start_of_day_equity_usd = float(state["start_of_day_equity_usd"])
+        if "high_water_mark_usd" in state:
+            self._high_water_mark_usd = float(state["high_water_mark_usd"])
+        if "daily_realized_pnl_usd" in state:
+            self._daily_realized_pnl_usd = float(state["daily_realized_pnl_usd"])
+        self._positions = {}
+        for raw_pos in state.get("positions") or []:
+            pos = Position.model_validate(raw_pos)
+            self._positions[pos.position_id] = pos
+            if pos.symbol in self._ticks:
+                self._mark_positions_to_market(pos.symbol, self._ticks[pos.symbol])
+        self._closed_trades = [
+            ClosedTrade.model_validate(raw_t) for raw_t in (state.get("closed_trades") or [])
+        ]

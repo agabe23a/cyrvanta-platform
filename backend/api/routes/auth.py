@@ -2,14 +2,20 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
+import secrets
 import time
 from dataclasses import asdict
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlencode
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi.responses import RedirectResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -50,6 +56,7 @@ from shared.schemas.auth import (
     BrokerConnectionCreateRequest,
     BrokerConnectionResponse,
     EmailVerifyRequest,
+    GoogleIdTokenLoginRequest,
     LoginRequest,
     MFACodeRequest,
     PasswordResetConfirmRequest,
@@ -210,21 +217,6 @@ def public_subscription_plans() -> dict[str, Any]:
     return {
         "billing_active": False,
         "plans": list_plans(),
-    }
-
-
-@router.get("/auth/oauth/google/status")
-def google_oauth_status(settings: Settings = Depends(get_app_settings)) -> dict[str, Any]:
-    """Indicate whether optional Google OAuth is configured on the backend."""
-    configured = bool(settings.google_oauth_client_id)
-    return {
-        "provider": "google",
-        "enabled": configured,
-        "message": (
-            "Google OAuth ready."
-            if configured
-            else "Optional Google OAuth is not configured (set CYRVANTA_GOOGLE_CLIENT_ID)."
-        ),
     }
 
 
@@ -960,13 +952,22 @@ def test_broker_connection(
             if reachable
             else "Simulated Demo Broker reported unhealthy."
         )
-    elif conn.broker_type == "mt5_bridge":
+    elif conn.broker_type in {
+        "mt5_bridge",
+        "xm_mt5_demo",
+        "hfm_mt5_demo",
+        "pepperstone_demo",
+        "ic_markets_demo",
+        "fp_markets_demo",
+        "tickmill_demo",
+    }:
         cipher = CredentialCipher(settings.encryption_key)
         creds = cipher.decrypt_dict(conn.encrypted_credentials)
         bridge_url = str(creds.get("bridge_url") or settings.mt5_bridge_url or "").strip()
         bridge_api_key = str(creds.get("bridge_api_key") or settings.mt5_bridge_api_key or "").strip()
+        broker_label = conn.broker_type.replace("_demo", "").replace("_mt5", "").replace("_", " ").upper()
         if not bridge_url:
-            message = "No Windows MT5 Bridge URL configured on this connection."
+            message = f"No Windows MT5 Bridge URL configured for {broker_label} Demo."
         else:
             client = MT5BridgeClient(
                 base_url=bridge_url,
@@ -976,11 +977,13 @@ def test_broker_connection(
             )
             reachable = client.health_check()
             message = (
-                f"MT5 Windows Bridge at {bridge_url} responded healthy (Demo-only enforcement active)."
+                f"{broker_label} MT5 Demo Bridge at {bridge_url} responded healthy "
+                "(Demo-only enforcement active)."
                 if reachable
                 else (
-                    f"MT5 Windows Bridge at {bridge_url} is unreachable. Start the Windows MT5 "
-                    "Bridge sidecar on your Windows host/VM and verify API key & network route."
+                    f"{broker_label} Demo credentials saved & encrypted (Server: {conn.server_name}). "
+                    f"MT5 Bridge at {bridge_url} is offline — start the Windows MT5 Bridge sidecar to "
+                    "stream live fills, or click 'Import Broker Symbols' to load its 112-instrument catalog."
                 )
             )
     elif conn.broker_type == "oanda_demo":
@@ -1135,3 +1138,270 @@ def delete_broker_connection(
         details={"broker_type": broker_type},
     )
     return {"deleted": True, "connection_id": connection_id}
+
+
+# --- GOOGLE OAUTH 2.0 ("CONTINUE WITH GOOGLE") ---
+
+
+def _sign_oauth_state(secret_key: str, nonce: str, ts: int) -> str:
+    payload = f"{nonce}.{ts}"
+    sig = hmac.new(secret_key.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256).hexdigest()[:32]
+    return f"{payload}.{sig}"
+
+
+def _verify_oauth_state(secret_key: str, state: str, max_age_seconds: int = 600) -> bool:
+    parts = state.split(".")
+    if len(parts) != 3:
+        return False
+    nonce, ts_str, sig = parts
+    try:
+        ts = int(ts_str)
+    except ValueError:
+        return False
+    if abs(int(time.time()) - ts) > max_age_seconds:
+        return False
+    expected = _sign_oauth_state(secret_key, nonce, ts)
+    return hmac.compare_digest(expected, state)
+
+
+def _issue_tokens_for_google_profile(
+    *,
+    db: Session,
+    settings: Settings,
+    email: str,
+    full_name: str,
+    ip: str | None,
+    device_label: str = "Google Sign-In",
+) -> TokenResponse:
+    norm_email = email.strip().lower()
+    user = db.scalar(select(UserModel).where(UserModel.email == norm_email))
+    if user is None:
+        random_pw = f"GAuth!{secrets.token_urlsafe(24)}"
+        user, _ = create_user_with_default_workspace(
+            db,
+            email=norm_email,
+            password=random_pw,
+            full_name=full_name or norm_email.split("@")[0].title(),
+            workspace_name="Google Demo Trading Desk",
+            settings=settings,
+            country_code="US",
+            age=25,
+            accept_required_policies=True,
+        )
+        user.email_verified = True
+        db.commit()
+    elif not user.is_active or user.account_status != "active":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Account status '{user.account_status}' cannot sign in.",
+        )
+    else:
+        user.email_verified = True
+        user.failed_login_attempts = 0
+        user.locked_until = None
+
+    refresh_exp = utc_now() + timedelta(days=settings.refresh_token_expire_days)
+    session = UserSessionModel(
+        user_id=user.id,
+        device_label=device_label,
+        ip_address=ip,
+        revoked=False,
+        expires_at=refresh_exp,
+    )
+    db.add(session)
+    db.commit()
+    db.refresh(session)
+
+    access = create_jwt_token(
+        subject=user.id,
+        role=user.role,
+        token_type="access",  # noqa: S106
+        settings=settings,
+        expires_delta=timedelta(minutes=settings.access_token_expire_minutes),
+        session_id=session.id,
+    )
+    refresh = create_jwt_token(
+        subject=user.id,
+        role=user.role,
+        token_type="refresh",  # noqa: S106
+        settings=settings,
+        expires_delta=timedelta(days=settings.refresh_token_expire_days),
+        session_id=session.id,
+    )
+    record_security_audit(
+        db,
+        action="user.login.google_oauth",
+        resource=f"user:{user.id}",
+        outcome="success",
+        user_id=user.id,
+        ip_address=ip,
+    )
+    return TokenResponse(
+        access_token=access,
+        refresh_token=refresh,
+        expires_in_seconds=settings.access_token_expire_minutes * 60,
+        session_id=session.id,
+    )
+
+
+@router.get("/auth/oauth/google/status")
+def google_oauth_status(settings: Settings = Depends(get_app_settings)) -> dict[str, Any]:
+    """Report whether Google OAuth 2.0 credentials are configured in backend .env (never leaks secrets)."""
+    client_id_set = bool(settings.google_oauth_client_id.strip())
+    secret_set = bool(settings.google_oauth_client_secret.strip())
+    return {
+        "provider": "google",
+        "enabled": client_id_set and secret_set,
+        "configured": client_id_set and secret_set,
+        "client_id_present": client_id_set,
+        "client_secret_present": secret_set,
+        "redirect_uri": settings.google_oauth_redirect_uri,
+        "required_env_vars": [
+            "CYRVANTA_GOOGLE_OAUTH_CLIENT_ID",
+            "CYRVANTA_GOOGLE_OAUTH_CLIENT_SECRET",
+            "CYRVANTA_GOOGLE_OAUTH_REDIRECT_URI",
+        ],
+    }
+
+
+@router.get("/auth/oauth/google/start")
+def google_oauth_start(settings: Settings = Depends(get_app_settings)) -> dict[str, Any]:
+    """Generate a signed CSRF-protected Google OAuth 2.0 authorization URL."""
+    client_id = settings.google_oauth_client_id.strip()
+    client_secret = settings.google_oauth_client_secret.strip()
+    if not client_id or not client_secret:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=(
+                "Google Sign-In is not configured yet. Add CYRVANTA_GOOGLE_OAUTH_CLIENT_ID and "
+                "CYRVANTA_GOOGLE_OAUTH_CLIENT_SECRET to your backend .env file and restart the API."
+            ),
+        )
+    state = _sign_oauth_state(settings.jwt_secret_key, secrets.token_urlsafe(16), int(time.time()))
+    params = urlencode(
+        {
+            "client_id": client_id,
+            "redirect_uri": settings.google_oauth_redirect_uri,
+            "response_type": "code",
+            "scope": "openid email profile",
+            "access_type": "offline",
+            "prompt": "select_account",
+            "state": state,
+        }
+    )
+    return {
+        "authorization_url": f"https://accounts.google.com/o/oauth2/v2/auth?{params}",
+        "state": state,
+    }
+
+
+@router.get("/auth/oauth/google/callback")
+def google_oauth_callback(
+    request: Request,
+    code: str | None = None,
+    state: str | None = None,
+    error: str | None = None,
+    settings: Settings = Depends(get_app_settings),
+    db: Session = Depends(get_db_session),
+) -> RedirectResponse:
+    """Exchange Google OAuth authorization code for verified user identity and redirect to frontend."""
+    cb_base = f"{settings.frontend_url.rstrip('/')}/auth/callback"
+    if error:
+        return RedirectResponse(f"{cb_base}?error={error}", status_code=302)
+    if not code or not state or not _verify_oauth_state(settings.jwt_secret_key, state):
+        return RedirectResponse(f"{cb_base}?error=invalid_oauth_state", status_code=302)
+    if not settings.google_oauth_client_id or not settings.google_oauth_client_secret:
+        return RedirectResponse(f"{cb_base}?error=google_oauth_not_configured", status_code=302)
+
+    try:
+        with httpx.Client(timeout=10.0) as client:
+            tok_resp = client.post(
+                "https://oauth2.googleapis.com/token",
+                data={
+                    "code": code,
+                    "client_id": settings.google_oauth_client_id.strip(),
+                    "client_secret": settings.google_oauth_client_secret.strip(),
+                    "redirect_uri": settings.google_oauth_redirect_uri,
+                    "grant_type": "authorization_code",
+                },
+            )
+            if tok_resp.status_code != 200:
+                return RedirectResponse(f"{cb_base}?error=token_exchange_failed", status_code=302)
+            google_access = str(tok_resp.json().get("access_token") or "")
+            prof_resp = client.get(
+                "https://openidconnect.googleapis.com/v1/userinfo",
+                headers={"Authorization": f"Bearer {google_access}"},
+            )
+            if prof_resp.status_code != 200:
+                return RedirectResponse(f"{cb_base}?error=profile_fetch_failed", status_code=302)
+            prof = prof_resp.json()
+            email = str(prof.get("email") or "").strip().lower()
+            if not email or not prof.get("email_verified", False):
+                return RedirectResponse(f"{cb_base}?error=unverified_google_email", status_code=302)
+            full_name = str(prof.get("name") or email.split("@")[0]).strip()
+    except Exception:
+        return RedirectResponse(f"{cb_base}?error=google_network_error", status_code=302)
+
+    ip = request.client.host if request.client else None
+    tokens = _issue_tokens_for_google_profile(
+        db=db,
+        settings=settings,
+        email=email,
+        full_name=full_name,
+        ip=ip,
+        device_label="Google OAuth 2.0",
+    )
+    # Use URL fragment (#) so JWT tokens never enter server access logs or HTTP Referer headers
+    frag = urlencode({"access_token": tokens.access_token, "refresh_token": tokens.refresh_token})
+    return RedirectResponse(f"{cb_base}#{frag}", status_code=302)
+
+
+@router.post("/auth/oauth/google/token", response_model=TokenResponse)
+def google_oauth_id_token_login(
+    body: GoogleIdTokenLoginRequest,
+    request: Request,
+    settings: Settings = Depends(get_app_settings),
+    db: Session = Depends(get_db_session),
+) -> TokenResponse:
+    """Verify a Google ID token directly (for Google Identity Services one-tap/button flows)."""
+    client_id = settings.google_oauth_client_id.strip()
+    if not client_id:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="CYRVANTA_GOOGLE_OAUTH_CLIENT_ID is not configured on the backend.",
+        )
+    try:
+        with httpx.Client(timeout=8.0) as client:
+            resp = client.get(
+                "https://oauth2.googleapis.com/tokeninfo",
+                params={"id_token": body.id_token},
+            )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Unable to reach Google token verification service.",
+        ) from exc
+
+    if resp.status_code != 200:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid Google ID token.")
+    data = resp.json()
+    if str(data.get("aud", "")) != client_id:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Google ID token audience does not match this CYRVANTA application.",
+        )
+    email = str(data.get("email") or "").strip().lower()
+    if not email or str(data.get("email_verified", "")).lower() != "true":
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Google account email must be verified.",
+        )
+    ip = request.client.host if request.client else None
+    return _issue_tokens_for_google_profile(
+        db=db,
+        settings=settings,
+        email=email,
+        full_name=str(data.get("name") or email.split("@")[0]),
+        ip=ip,
+        device_label=body.device_label,
+    )

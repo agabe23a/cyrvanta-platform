@@ -4,6 +4,7 @@ import React, { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { CyrvantaLogo } from "@/components/common/CyrvantaLogo";
+import { GoogleSignInButton } from "@/components/auth/GoogleSignInButton";
 import { cyrvantaApi } from "@/services/apiClient";
 import { useAuth } from "@/hooks/useAuth";
 
@@ -101,7 +102,7 @@ export default function RegisterPage() {
             <span>
               I accept the{" "}
               <Link href="/legal" style={{ color: "#00D5EB" }}>
-                Terms of Service, Privacy Policy & Risk Disclosure (v1.0.0 Draft)
+                Terms of Service, Privacy Policy &amp; Risk Disclosure
               </Link>{" "}
               and understand CYRVANTA operates in DEMO mode with no profit guarantees.
             </span>
@@ -110,6 +111,12 @@ export default function RegisterPage() {
           <button type="submit" className="cy-btn cy-btn-primary" disabled={busy}>
             {busy ? "Creating Workspace..." : "Create Demo Account"}
           </button>
+          <div style={{ display: "flex", alignItems: "center", gap: 10, margin: "2px 0" }}>
+            <div style={{ flex: 1, height: 1, background: "var(--cy-border-subtle)" }} />
+            <span style={{ fontSize: 11, color: "var(--cy-text-secondary)" }}>OR</span>
+            <div style={{ flex: 1, height: 1, background: "var(--cy-border-subtle)" }} />
+          </div>
+          <GoogleSignInButton mode="signup" />
         </div>
 
         <div style={{ display: "flex", justifyContent: "space-between", marginTop: 14, fontSize: 12.5, color: "var(--cy-text-secondary)" }}>

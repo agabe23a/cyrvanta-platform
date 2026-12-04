@@ -51,7 +51,16 @@ class BackgroundTradingDaemon:
         logger.info("Stopped 24/7 background trading daemon")
 
     async def run_once(self) -> dict[str, Any]:
-        """Execute one headless pass across all active workspaces."""
+        """Execute one headless pass across all active workspaces (single-leader safe)."""
+        scaling = getattr(self._app.state, "scaling", None)
+        if scaling is not None and not scaling.acquire_worker_leader_lock(
+            ttl_seconds=max(15, self._interval * 2)
+        ):
+            return {
+                "skipped": True,
+                "reason": "standby_replica_not_leader",
+                "timestamp": utc_now().isoformat(),
+            }
         runtime_mgr = getattr(self._app.state, "runtime_manager", None)
         obs = getattr(self._app.state, "observatory", None)
         ws_hub = getattr(self._app.state, "ws_hub", None)

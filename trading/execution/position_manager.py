@@ -21,6 +21,13 @@ class PositionManagementConfig(BaseModel):
     partial_tp_enabled: bool = False
     partial_tp_trigger_r: float = Field(default=1.2, ge=0.5, le=5.0)
     partial_tp_close_fraction: float = Field(default=0.5, ge=0.1, le=0.9)
+    # Institutional Smart-Trade Upgrades (Multi-TP Ladder & Daily Equity Lock)
+    multi_tp_ladder_enabled: bool = False
+    tp1_r_multiple: float = Field(default=1.0, ge=0.5, le=5.0)
+    tp2_r_multiple: float = Field(default=2.0, ge=1.0, le=8.0)
+    tp3_r_multiple: float = Field(default=3.0, ge=1.5, le=12.0)
+    daily_profit_lock_pct: float | None = Field(default=None, ge=0.5, le=20.0)
+    session_killzone_only: bool = False
 
 
 class PositionAdjustmentEvent(BaseModel):

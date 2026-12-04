@@ -1,7 +1,8 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import { Download, FileJson, ShieldCheck, Fingerprint } from "lucide-react";
+import Link from "next/link";
+import { Download, FileJson, ShieldCheck, Fingerprint, ExternalLink, Activity } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
 import { CyrvantaLoader } from "@/components/motion/CyrvantaLoader";
 import { cyrvantaApi } from "@/services/apiClient";
@@ -12,6 +13,7 @@ export default function AnalyticsPage() {
   const [summary, setSummary] = useState<any>(null);
   const [journal, setJournal] = useState<any>(null);
   const [passport, setPassport] = useState<any>(null);
+  const [autopsy, setAutopsy] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
   const [expanded, setExpanded] = useState<string | null>(null);
@@ -20,14 +22,16 @@ export default function AnalyticsPage() {
     if (!token || !activeWorkspace) return;
     setLoading(true);
     try {
-      const [sum, jrn, pp] = await Promise.all([
+      const [sum, jrn, pp, aut] = await Promise.all([
         cyrvantaApi.analyticsSummary(token, activeWorkspace.id),
         cyrvantaApi.analyticsJournal(token, activeWorkspace.id, search),
         cyrvantaApi.strategyPassport(token, activeWorkspace.id),
+        cyrvantaApi.tradeAutopsy(token, activeWorkspace.id).catch(() => null),
       ]);
       setSummary(sum.summary);
       setJournal(jrn);
       setPassport(pp.passport);
+      setAutopsy(aut);
     } finally {
       setLoading(false);
     }
@@ -61,9 +65,18 @@ export default function AnalyticsPage() {
                 {passport.tamper_check_message} · Public Verification API: <code>/api/v1/passport/verify/{passport.passport_id}</code>
               </div>
             </div>
-            <span className={`cy-badge ${passport.chain_verified ? "cy-badge-green" : "cy-badge-red"}`}>
-              <ShieldCheck size={12} /> {passport.chain_verified ? "SHA-256 CHAIN VERIFIED" : "TAMPER ALERT"}
-            </span>
+            <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+              <Link
+                href={`/verify/${passport.passport_id}`}
+                className="cy-btn cy-btn-secondary"
+                style={{ padding: "5px 10px", fontSize: 11.5 }}
+              >
+                <ExternalLink size={12} /> Public Verification Page
+              </Link>
+              <span className={`cy-badge ${passport.chain_verified ? "cy-badge-green" : "cy-badge-red"}`}>
+                <ShieldCheck size={12} /> {passport.chain_verified ? "SHA-256 CHAIN VERIFIED" : "TAMPER ALERT"}
+              </span>
+            </div>
           </div>
           <div className="cy-card-elevated cy-tabular" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 10, fontSize: 12 }}>
             <div><span style={{ color: "var(--cy-text-secondary)" }}>Chain Links:</span> <strong>{passport.chain_length}</strong></div>
@@ -73,6 +86,35 @@ export default function AnalyticsPage() {
               <span style={{ color: "var(--cy-text-secondary)" }}>Root Hash:</span> <code>{passport.chain_root_hash.slice(0, 24)}…</code>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Rival Innovation #3A: Trade Autopsy Behavioral Edge Forensics */}
+      {autopsy && (
+        <div className="cy-card" style={{ marginBottom: 16 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8, marginBottom: 10 }}>
+            <h3 style={{ margin: 0, fontSize: 15.5, display: "flex", alignItems: "center", gap: 7 }}>
+              <Activity size={16} color="#00D5EB" /> Trade Autopsy — Behavioral Edge Forensics
+            </h3>
+            <span className="cy-badge cy-badge-cyan">
+              RULE DISCIPLINE SCORE: {autopsy.rule_adherence_score}%
+            </span>
+          </div>
+          <div className="cy-grid-2" style={{ marginBottom: 10 }}>
+            <div className="cy-card-elevated" style={{ fontSize: 12.5 }}>
+              <div style={{ fontSize: 10.5, color: "#4ADE80", fontWeight: 700 }}>TOP EDGE DRIVER</div>
+              <div style={{ marginTop: 4 }}>{autopsy.top_edge_driver}</div>
+            </div>
+            <div className="cy-card-elevated" style={{ fontSize: 12.5 }}>
+              <div style={{ fontSize: 10.5, color: "#F59E0B", fontWeight: 700 }}>LEAKAGE WARNING</div>
+              <div style={{ marginTop: 4 }}>{autopsy.top_leak_warning}</div>
+            </div>
+          </div>
+          {(autopsy.actionable_findings ?? []).map((f: string, idx: number) => (
+            <div key={idx} style={{ fontSize: 12, color: "var(--cy-text-secondary)", marginTop: 3 }}>
+              • {f}
+            </div>
+          ))}
         </div>
       )}
 

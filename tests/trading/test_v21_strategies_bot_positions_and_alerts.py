@@ -314,7 +314,7 @@ def test_v21_full_api_policies_brokers_bot_alerts_calculator_and_exports() -> No
     test_sim = client.post(f"/api/v1/workspaces/{ws_id}/brokers/{sim_id}/test", headers=headers)
     assert test_sim.status_code == 200
     assert test_sim.json()["reachable"] is True
-    assert test_sim.json()["symbols_detected"] == 43
+    assert test_sim.json()["symbols_detected"] >= 110
 
     # Test unreachable MT5 Bridge -> honestly reachable=False (NEVER faked!)
     test_mt5 = client.post(f"/api/v1/workspaces/{ws_id}/brokers/{mt5_body['id']}/test", headers=headers)

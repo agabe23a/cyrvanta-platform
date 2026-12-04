@@ -112,8 +112,18 @@ class RefreshTokenRequest(BaseModel):
     refresh_token: str = Field(min_length=20, max_length=2048)
 
 
+class GoogleIdTokenLoginRequest(BaseModel):
+    id_token: str = Field(min_length=20, max_length=8192)
+    device_label: str = Field(default="Google Sign-In", max_length=120)
+
+
 class BrokerConnectionCreateRequest(BaseModel):
-    broker_type: str = Field(pattern="^(simulated_demo|mt5_bridge|oanda_demo|ctrader_demo|ibkr_paper)$")
+    broker_type: str = Field(
+        pattern=(
+            "^(simulated_demo|mt5_bridge|xm_mt5_demo|hfm_mt5_demo|pepperstone_demo|"
+            "ic_markets_demo|fp_markets_demo|tickmill_demo|oanda_demo|ctrader_demo|ibkr_paper)$"
+        )
+    )
     account_label: str = Field(min_length=2, max_length=120)
     server_name: str = Field(default="demo-server", min_length=2, max_length=120)
     environment: TradingEnvironment = TradingEnvironment.DEMO

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useRef, useState } from "react";
+import React, { useMemo, useRef, useState } from "react";
 import {
   Play,
   Pause,
@@ -9,19 +9,19 @@ import {
   ShieldCheck,
   AlertTriangle,
   ArrowUpRight,
-  Crosshair,
+  CheckCircle2,
+  Lock,
+  Search,
+  Zap,
 } from "lucide-react";
 import { CyrvantaLogo } from "@/components/common/CyrvantaLogo";
 import { useInView, useReducedMotion } from "@/hooks/useMotion";
 
-const STRATEGY_LABELS: Record<string, string> = {
-  eurusd_trend_following: "Trend Following",
-  multi_pair_trend_following: "Multi-Pair Trend",
-  mean_reversion: "Mean Reversion",
-  breakout_strategy: "Volatility Breakout",
-  macd_momentum: "MACD Momentum",
-  ema_scalping: "EMA Scalping",
-  smc_structure_pullback: "SMC Structure",
+const GRADE_STYLE: Record<string, { badge: string; color: string; label: string }> = {
+  "A+": { badge: "cy-badge-green", color: "#22C55E", label: "A+ CONFIRMED" },
+  A: { badge: "cy-badge-cyan", color: "#00D5EB", label: "GRADE A SETUP" },
+  B: { badge: "cy-badge-amber", color: "#F59E0B", label: "GRADE B WATCH" },
+  Monitoring: { badge: "cy-badge-neutral", color: "#94A3B8", label: "MONITORING" },
 };
 
 export function CyrvantaRadarWidget({
@@ -33,6 +33,7 @@ export function CyrvantaRadarWidget({
   onConfigChange,
   onAddWatchlist,
   onSelectSymbol,
+  onOneClickOrder,
 }: {
   scanData: any;
   config: any;
@@ -42,19 +43,54 @@ export function CyrvantaRadarWidget({
   onConfigChange: (patch: any) => void;
   onAddWatchlist?: (symbol: string) => void;
   onSelectSymbol?: (symbol: string) => void;
+  onOneClickOrder?: (payload: {
+    symbol: string;
+    side: "buy" | "sell";
+    stop_loss: number;
+    take_profit: number;
+    setup_grade: string;
+    confluence_pct: number;
+    strict_a_plus_only: boolean;
+    strategy_id: string;
+    rationale: string;
+  }) => Promise<void>;
 }) {
   const radarRef = useRef<HTMLDivElement>(null);
   const inView = useInView(radarRef);
   const reduced = useReducedMotion();
-  const [selectedOpp, setSelectedOpp] = useState<any>(null);
-  const [selectedRow, setSelectedRow] = useState<any>(null);
+  const [selectedSymbol, setSelectedSymbol] = useState<string | null>(null);
+  const [strictOnly, setStrictOnly] = useState(true);
+  const [orderBusy, setOrderBusy] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [gradeFilter, setGradeFilter] = useState<string>("ALL");
 
   const status = scanData?.scanner_status ?? config?.status ?? "idle";
   const opportunities: any[] = scanData?.opportunities ?? [];
   const scannedInstruments: any[] = scanData?.scanned_instruments ?? [];
+  const gradeCounts = scanData?.grade_counts ?? { "A+": 0, A: 0, B: 0, Monitoring: 0 };
   const isActivelySweeping = status === "scanning" && inView && !reduced;
 
-  const nearSetupCount = scannedInstruments.filter((r) => r.setup_state === "near_setup").length;
+  // Auto-focus highest-graded active setup around the spinning Radar dial unless user clicked a specific blip
+  const activeItem = useMemo(() => {
+    if (selectedSymbol) {
+      const opp = opportunities.find((o) => o.symbol === selectedSymbol);
+      if (opp) return opp;
+      const row = scannedInstruments.find((r) => r.symbol === selectedSymbol);
+      if (row) return row;
+    }
+    return opportunities[0] || scannedInstruments[0] || null;
+  }, [selectedSymbol, opportunities, scannedInstruments]);
+
+  const filteredMatrix = useMemo(() => {
+    const q = searchQuery.trim().toUpperCase();
+    return scannedInstruments.filter((row) => {
+      if (q && !String(row.symbol).toUpperCase().includes(q) && !String(row.asset_class || "").toUpperCase().includes(q)) {
+        return false;
+      }
+      if (gradeFilter !== "ALL" && row.setup_grade !== gradeFilter) return false;
+      return true;
+    });
+  }, [scannedInstruments, searchQuery, gradeFilter]);
 
   const statusBadgeClass =
     status === "scanning"
@@ -65,15 +101,39 @@ export function CyrvantaRadarWidget({
           ? "cy-badge-red"
           : "cy-badge-neutral";
 
-  const setupBadge = (state: string) => {
-    if (state === "validated_signal") return "cy-badge-green";
-    if (state === "near_setup") return "cy-badge-amber";
-    return "cy-badge-neutral";
-  };
+  const activeGrade = activeItem?.setup_grade || "Monitoring";
+  const activeGradeMeta = GRADE_STYLE[activeGrade] || GRADE_STYLE.Monitoring;
+  const activeSide: "buy" | "sell" | "neutral" = activeItem?.recommended_side || "neutral";
+  const canExecuteActive =
+    Boolean(onOneClickOrder) &&
+    activeSide !== "neutral" &&
+    (!strictOnly || activeGrade === "A+") &&
+    Number(activeItem?.stop_loss || 0) > 0 &&
+    Number(activeItem?.take_profit || 0) > 0;
+
+  async function fireOneClick(item: any) {
+    if (!onOneClickOrder || !item || item.recommended_side === "neutral") return;
+    setOrderBusy(true);
+    try {
+      await onOneClickOrder({
+        symbol: item.symbol,
+        side: item.recommended_side,
+        stop_loss: Number(item.stop_loss),
+        take_profit: Number(item.take_profit),
+        setup_grade: item.setup_grade || "A",
+        confluence_pct: Number(item.confluence_pct || 0),
+        strict_a_plus_only: strictOnly,
+        strategy_id: item.strategy_id || "multi_strategy_confluence",
+        rationale: item.one_click_rationale || item.explanation || "",
+      });
+    } finally {
+      setOrderBusy(false);
+    }
+  }
 
   return (
     <div ref={radarRef} style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-      {/* Compact Precision Header + Filters */}
+      {/* Institutional Radar Control Header */}
       <div className="cy-card" style={{ padding: 14 }}>
         <div
           style={{
@@ -85,26 +145,35 @@ export function CyrvantaRadarWidget({
           }}
         >
           <div>
-            <div style={{ display: "flex", alignItems: "center", gap: 9, flexWrap: "wrap" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
               <h2 style={{ margin: 0, fontSize: 16.5, fontFamily: "var(--cy-font-display)" }}>
                 CYRVANTA RADAR
               </h2>
               <span className={`cy-badge ${statusBadgeClass}`}>{status}</span>
-              <span className="cy-badge cy-badge-neutral">
-                {(config?.strategies ?? scanData?.strategies_selected ?? []).length || 6} Strategies Armed
-              </span>
+              <span className="cy-badge cy-badge-green">A+: {gradeCounts["A+"] ?? 0}</span>
+              <span className="cy-badge cy-badge-cyan">A: {gradeCounts.A ?? 0}</span>
+              <span className="cy-badge cy-badge-amber">B: {gradeCounts.B ?? 0}</span>
             </div>
             <p style={{ margin: "3px 0 0", fontSize: 12, color: "var(--cy-text-secondary)" }}>
-              Live multi-pair telemetry across all scanned pairs · Zero fabricated signals · Quality score ≠ profit probability
+              Multi-Strategy Weighted Confluence across 112 global instruments · Zero fabricated signals · Strict Risk-Checked Execution
             </p>
           </div>
 
           <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+            <button
+              type="button"
+              className={`cy-btn ${strictOnly ? "cy-btn-primary" : "cy-btn-secondary"}`}
+              style={{ padding: "7px 11px", fontSize: 12 }}
+              onClick={() => setStrictOnly((v) => !v)}
+              title="Strict Confirmed Order Mode permits One-Click execution ONLY on Grade A+ confirmed setups"
+            >
+              <Lock size={12} /> {strictOnly ? "Strict A+ Lock: ON" : "Strict A+ Lock: OFF"}
+            </button>
             {status === "paused" ? (
               <button
                 type="button"
                 className="cy-btn cy-btn-primary"
-                style={{ padding: "7px 12px", fontSize: 12.5 }}
+                style={{ padding: "7px 12px", fontSize: 12 }}
                 onClick={() => onAction("resume")}
               >
                 <Play size={13} /> Resume
@@ -113,7 +182,7 @@ export function CyrvantaRadarWidget({
               <button
                 type="button"
                 className="cy-btn cy-btn-secondary"
-                style={{ padding: "7px 12px", fontSize: 12.5 }}
+                style={{ padding: "7px 12px", fontSize: 12 }}
                 onClick={() => onAction("pause")}
               >
                 <Pause size={13} /> Pause
@@ -122,7 +191,7 @@ export function CyrvantaRadarWidget({
             <button
               type="button"
               className="cy-btn cy-btn-secondary"
-              style={{ padding: "7px 12px", fontSize: 12.5 }}
+              style={{ padding: "7px 12px", fontSize: 12 }}
               onClick={onRefresh}
               disabled={loading}
             >
@@ -132,17 +201,18 @@ export function CyrvantaRadarWidget({
           </div>
         </div>
 
+        {/* Filter Bar */}
         <div
           style={{
             display: "grid",
-            gridTemplateColumns: "repeat(auto-fit, minmax(165px, 1fr))",
+            gridTemplateColumns: "repeat(auto-fit, minmax(155px, 1fr))",
             gap: 10,
             marginTop: 12,
           }}
         >
           <div>
             <label style={{ fontSize: 11, color: "var(--cy-text-secondary)", display: "block", marginBottom: 4 }}>
-              Instrument Group
+              Global Instrument Universe
             </label>
             <select
               className="cy-select"
@@ -150,10 +220,30 @@ export function CyrvantaRadarWidget({
               value={config?.instrument_group ?? "majors"}
               onChange={(e) => onConfigChange({ instrument_group: e.target.value })}
             >
-              <option value="majors">Majors Only (7)</option>
-              <option value="minors">Minors / Crosses (21)</option>
-              <option value="exotics">Exotics (15)</option>
-              <option value="all">All Enabled Pairs (43)</option>
+              <option value="majors">Forex Majors (7)</option>
+              <option value="minors">Forex Minors &amp; Crosses (21)</option>
+              <option value="exotics">Forex Exotics (15)</option>
+              <option value="forex">All Forex Pairs (62)</option>
+              <option value="commodities">Metals &amp; Commodities (14)</option>
+              <option value="indices">Global Equity Indices (16)</option>
+              <option value="crypto">Digital Assets / Crypto (20)</option>
+              <option value="all_global">All Global Markets (112)</option>
+            </select>
+          </div>
+          <div>
+            <label style={{ fontSize: 11, color: "var(--cy-text-secondary)", display: "block", marginBottom: 4 }}>
+              Min Confluence Acceptance
+            </label>
+            <select
+              className="cy-select"
+              style={{ padding: "7px 10px", fontSize: 12.5 }}
+              value={String(config?.min_confluence_pct ?? 70)}
+              onChange={(e) => onConfigChange({ min_confluence_pct: Number(e.target.value) })}
+            >
+              <option value="60">60% Balanced Ensemble</option>
+              <option value="70">70% Institutional Standard</option>
+              <option value="76">76% High-Conviction A+</option>
+              <option value="82">82% Ultra-Strict Desk</option>
             </select>
           </div>
           <div>
@@ -174,7 +264,7 @@ export function CyrvantaRadarWidget({
           </div>
           <div>
             <label style={{ fontSize: 11, color: "var(--cy-text-secondary)", display: "block", marginBottom: 4 }}>
-              Market Condition Filter
+              Market Regime Filter
             </label>
             <select
               className="cy-select"
@@ -194,16 +284,16 @@ export function CyrvantaRadarWidget({
         </div>
       </div>
 
-      {/* Compact Top Telemetry Band: 185px Precision Dial + Live Metrics + Inspector */}
+      {/* Main Radar Band: Precision Dial + Right-Beside One-Click Confirmed Execution Card */}
       <div
         style={{
           display: "grid",
-          gridTemplateColumns: "repeat(auto-fit, minmax(300px, 1fr))",
+          gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))",
           gap: 14,
           alignItems: "stretch",
         }}
       >
-        {/* Compact Holographic Dial + KPIs */}
+        {/* Left: Compact Spinning Radar + Macro Telemetry */}
         <div
           className="cy-card"
           style={{
@@ -216,12 +306,11 @@ export function CyrvantaRadarWidget({
             background: "radial-gradient(circle at 28% 50%, #0D2645 0%, #071426 78%)",
           }}
         >
-          {/* Compact 185px Radar Dial */}
           <div
             style={{
               position: "relative",
-              width: 185,
-              height: 185,
+              width: 192,
+              height: 192,
               flexShrink: 0,
               borderRadius: "9999px",
               border: "1px solid rgba(0, 213, 235, 0.38)",
@@ -240,28 +329,9 @@ export function CyrvantaRadarWidget({
                 }}
               />
             ))}
-            <div
-              style={{
-                position: "absolute",
-                left: "50%",
-                top: 0,
-                bottom: 0,
-                width: 1,
-                background: "rgba(0, 213, 235, 0.14)",
-              }}
-            />
-            <div
-              style={{
-                position: "absolute",
-                top: "50%",
-                left: 0,
-                right: 0,
-                height: 1,
-                background: "rgba(0, 213, 235, 0.14)",
-              }}
-            />
+            <div style={{ position: "absolute", left: "50%", top: 0, bottom: 0, width: 1, background: "rgba(0, 213, 235, 0.14)" }} />
+            <div style={{ position: "absolute", top: "50%", left: 0, right: 0, height: 1, background: "rgba(0, 213, 235, 0.14)" }} />
 
-            {/* Rotating Sweep */}
             <div
               className={`cy-radar-sweep ${isActivelySweeping ? "" : "paused"}`}
               style={{
@@ -269,12 +339,11 @@ export function CyrvantaRadarWidget({
                 inset: 0,
                 borderRadius: "9999px",
                 background:
-                  "conic-gradient(from 0deg, rgba(0, 213, 235, 0.36) 0deg, rgba(0, 213, 235, 0.08) 42deg, transparent 78deg)",
+                  "conic-gradient(from 0deg, rgba(0, 213, 235, 0.38) 0deg, rgba(0, 213, 235, 0.08) 42deg, transparent 78deg)",
                 opacity: status === "disconnected" ? 0.1 : 1,
               }}
             />
 
-            {/* Central Emblem */}
             <div
               style={{
                 position: "absolute",
@@ -294,454 +363,426 @@ export function CyrvantaRadarWidget({
               <CyrvantaLogo size={20} showWordmark={false} />
             </div>
 
-            {/* Subtle real telemetry blips for every scanned instrument */}
-            {scannedInstruments.slice(0, 24).map((row) => {
+            {scannedInstruments.slice(0, 28).map((row) => {
               const rad = ((row.radar_angle_deg ?? 0) * Math.PI) / 180;
-              const r = ((row.radar_radius_pct ?? 75) / 100) * 43;
+              const r = ((row.radar_radius_pct ?? 78) / 100) * 43;
               const leftPct = 50 + r * Math.cos(rad);
               const topPct = 50 + r * Math.sin(rad);
+              const isSelected = activeItem?.symbol === row.symbol;
               const dotColor =
-                row.setup_state === "validated_signal"
+                row.setup_grade === "A+"
                   ? "#22C55E"
-                  : row.setup_state === "near_setup"
-                    ? "#F59E0B"
-                    : "#38BDF8";
+                  : row.setup_grade === "A"
+                    ? "#00D5EB"
+                    : row.setup_grade === "B"
+                      ? "#F59E0B"
+                      : "#64748B";
               return (
                 <button
-                  key={`tel-${row.symbol}`}
+                  key={`blip-${row.symbol}`}
                   type="button"
-                  onClick={() => {
-                    setSelectedOpp(null);
-                    setSelectedRow(row);
-                  }}
-                  title={`${row.symbol} · ${row.setup_state} · ADX ${row.h4_adx} · RSI ${row.m15_rsi}`}
+                  onClick={() => setSelectedSymbol(row.symbol)}
+                  title={`${row.symbol} · ${row.setup_grade} (${row.confluence_pct}%) · ${String(row.recommended_side || "neutral").toUpperCase()}`}
                   style={{
                     position: "absolute",
                     left: `${leftPct}%`,
                     top: `${topPct}%`,
                     transform: "translate(-50%, -50%)",
-                    width: row.setup_state === "validated_signal" ? 10 : 7,
-                    height: row.setup_state === "validated_signal" ? 10 : 7,
+                    width: isSelected ? 13 : row.setup_grade === "A+" ? 10 : 7,
+                    height: isSelected ? 13 : row.setup_grade === "A+" ? 10 : 7,
                     borderRadius: "9999px",
                     background: dotColor,
-                    border: "1px solid rgba(7,20,38,0.9)",
-                    boxShadow: `0 0 8px ${dotColor}`,
+                    border: isSelected ? "2px solid #FFFFFF" : "1px solid rgba(7,20,38,0.9)",
+                    boxShadow: `0 0 ${isSelected ? 14 : 8}px ${dotColor}`,
                     cursor: "pointer",
                     padding: 0,
-                    zIndex: 5,
+                    zIndex: isSelected ? 8 : 5,
                   }}
                 />
               );
             })}
-
-            {/* Validated Opportunity Highlights */}
-            {opportunities.slice(0, 8).map((opp) => {
-              const rad = (opp.radar_angle_deg * Math.PI) / 180;
-              const r = (opp.radar_radius_pct / 100) * 40;
-              const leftPct = 50 + r * Math.cos(rad);
-              const topPct = 50 + r * Math.sin(rad);
-              const color = opp.direction === "bullish" ? "#22C55E" : "#EF4444";
-              return (
-                <button
-                  key={opp.opportunity_id}
-                  type="button"
-                  onClick={() => {
-                    setSelectedRow(null);
-                    setSelectedOpp(opp);
-                  }}
-                  title={`${opp.symbol} (${opp.direction}) — Quality ${opp.signal_quality_score}`}
-                  style={{
-                    position: "absolute",
-                    left: `${leftPct}%`,
-                    top: `${topPct}%`,
-                    transform: "translate(-50%, -50%)",
-                    zIndex: 6,
-                    background: "rgba(7, 20, 38, 0.94)",
-                    border: `1.5px solid ${color}`,
-                    color: "#F8FAFC",
-                    borderRadius: 999,
-                    padding: "2px 6px",
-                    fontSize: 9,
-                    fontWeight: 700,
-                    cursor: "pointer",
-                    boxShadow: `0 0 12px ${color}88`,
-                  }}
-                >
-                  {opp.symbol}
-                </button>
-              );
-            })}
           </div>
 
-          {/* Live Scanner Telemetry Summary */}
-          <div style={{ flex: 1, minWidth: 190, display: "flex", flexDirection: "column", gap: 10 }}>
+          {/* Crisp Telemetry Grid beside the dial */}
+          <div style={{ flex: 1, minWidth: 190, display: "grid", gap: 8 }}>
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
-              <div className="cy-card-elevated" style={{ padding: "9px 10px" }}>
-                <div style={{ fontSize: 10.5, color: "var(--cy-text-secondary)" }}>PAIRS SCANNED</div>
-                <div className="cy-tabular" style={{ fontSize: 17, fontWeight: 700, marginTop: 2 }}>
+              <div className="cy-card-elevated" style={{ padding: 10 }}>
+                <div style={{ fontSize: 10, color: "var(--cy-text-secondary)" }}>SCANNED LIVE</div>
+                <div style={{ fontSize: 18, fontWeight: 800, marginTop: 2 }}>
                   {scanData?.instruments_scanned ?? 0}
-                  <span style={{ fontSize: 11.5, color: "var(--cy-text-secondary)", fontWeight: 500 }}>
+                  <span style={{ fontSize: 11, color: "var(--cy-text-secondary)", fontWeight: 500 }}>
                     /{scanData?.instruments_requested ?? 0}
                   </span>
                 </div>
               </div>
-              <div className="cy-card-elevated" style={{ padding: "9px 10px" }}>
-                <div style={{ fontSize: 10.5, color: "var(--cy-text-secondary)" }}>VALIDATED / NEAR</div>
-                <div className="cy-tabular" style={{ fontSize: 17, fontWeight: 700, marginTop: 2 }}>
-                  <span style={{ color: "#22C55E" }}>{opportunities.length}</span>
-                  <span style={{ fontSize: 12, color: "var(--cy-text-secondary)" }}> / </span>
-                  <span style={{ color: "#F59E0B" }}>{nearSetupCount}</span>
+              <div className="cy-card-elevated" style={{ padding: 10 }}>
+                <div style={{ fontSize: 10, color: "var(--cy-text-secondary)" }}>A+ CONFIRMED</div>
+                <div style={{ fontSize: 18, fontWeight: 800, marginTop: 2, color: "#4ADE80" }}>
+                  {gradeCounts["A+"] ?? 0}
+                  <span style={{ fontSize: 11, color: "#00D5EB", fontWeight: 600 }}>
+                    {" "}· A:{gradeCounts.A ?? 0}
+                  </span>
                 </div>
               </div>
-              <div className="cy-card-elevated" style={{ padding: "9px 10px" }}>
-                <div style={{ fontSize: 10.5, color: "var(--cy-text-secondary)" }}>STRONGEST CCY</div>
-                <div style={{ fontSize: 15, fontWeight: 700, color: "#4ADE80", marginTop: 2 }}>
+            </div>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+              <div className="cy-card-elevated" style={{ padding: 10 }}>
+                <div style={{ fontSize: 10, color: "var(--cy-text-secondary)" }}>STRONGEST CCY</div>
+                <div style={{ fontSize: 15, fontWeight: 800, marginTop: 2, color: "#4ADE80" }}>
                   {scanData?.strongest_currency ?? "—"}
                 </div>
               </div>
-              <div className="cy-card-elevated" style={{ padding: "9px 10px" }}>
-                <div style={{ fontSize: 10.5, color: "var(--cy-text-secondary)" }}>WEAKEST CCY</div>
-                <div style={{ fontSize: 15, fontWeight: 700, color: "#F87171", marginTop: 2 }}>
+              <div className="cy-card-elevated" style={{ padding: 10 }}>
+                <div style={{ fontSize: 10, color: "var(--cy-text-secondary)" }}>WEAKEST CCY</div>
+                <div style={{ fontSize: 15, fontWeight: 800, marginTop: 2, color: "#F87171" }}>
                   {scanData?.weakest_currency ?? "—"}
                 </div>
               </div>
             </div>
-            <div style={{ fontSize: 11.5, color: "var(--cy-text-secondary)", display: "flex", gap: 10, flexWrap: "wrap" }}>
-              <span>● <strong style={{ color: "#22C55E" }}>Green</strong> Validated</span>
-              <span>● <strong style={{ color: "#F59E0B" }}>Amber</strong> Near Setup</span>
-              <span>● <strong style={{ color: "#38BDF8" }}>Cyan</strong> Monitoring</span>
+            <div style={{ fontSize: 11, color: "var(--cy-text-secondary)", display: "flex", gap: 10, flexWrap: "wrap" }}>
+              <span><strong style={{ color: "#22C55E" }}>● A+</strong> Confirmed</span>
+              <span><strong style={{ color: "#00D5EB" }}>● A</strong> High-Conviction</span>
+              <span><strong style={{ color: "#F59E0B" }}>● B</strong> Watch</span>
+              <span><strong style={{ color: "#64748B" }}>●</strong> Monitoring</span>
             </div>
           </div>
         </div>
 
-        {/* Contextual Inspector Panel */}
-        <div className="cy-card" style={{ display: "flex", flexDirection: "column", gap: 10, padding: 16 }}>
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-            <h3 style={{ margin: 0, fontSize: 14.5, display: "flex", alignItems: "center", gap: 7 }}>
-              <Crosshair size={15} color="#00D5EB" />
-              {selectedOpp
-                ? `${selectedOpp.symbol} Validated Signal`
-                : selectedRow
-                  ? `${selectedRow.symbol} Live Pair Telemetry`
-                  : "Scanner Inspector"}
-            </h3>
-            {scanData?.active_sessions?.length > 0 && (
-              <span className="cy-badge cy-badge-cyan">
-                {scanData.active_sessions.join(" + ")}
-              </span>
-            )}
-          </div>
-
-          {selectedOpp ? (
-            <div style={{ display: "flex", flexDirection: "column", gap: 9, fontSize: 12.5 }}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                <span className={`cy-badge ${selectedOpp.direction === "bullish" ? "cy-badge-green" : "cy-badge-red"}`}>
-                  {selectedOpp.direction} · {selectedOpp.timeframe}
-                </span>
-                <span className="cy-badge cy-badge-cyan">Quality {selectedOpp.signal_quality_score}</span>
-              </div>
-              <div className="cy-card-elevated cy-tabular" style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 6, fontSize: 12 }}>
-                <div><span style={{ color: "var(--cy-text-secondary)" }}>Entry:</span> {selectedOpp.entry_price}</div>
-                <div><span style={{ color: "var(--cy-text-secondary)" }}>SL:</span> {selectedOpp.stop_loss}</div>
-                <div><span style={{ color: "var(--cy-text-secondary)" }}>TP:</span> {selectedOpp.take_profit}</div>
-                <div><span style={{ color: "var(--cy-text-secondary)" }}>R:R:</span> {selectedOpp.risk_reward_ratio}:1</div>
-                <div><span style={{ color: "var(--cy-text-secondary)" }}>Spread:</span> {selectedOpp.spread_pips}p</div>
-                <div><span style={{ color: "var(--cy-text-secondary)" }}>Age:</span> {selectedOpp.data_freshness_seconds}s</div>
-              </div>
-              <div style={{ color: "#CBD5E1", lineHeight: 1.45 }}>
-                <strong>Strategy:</strong> {STRATEGY_LABELS[selectedOpp.strategy_id] ?? selectedOpp.strategy_id} ·{" "}
-                <strong>Regime:</strong> {selectedOpp.market_regime}
-                <br />
-                {selectedOpp.explanation}
-              </div>
-              <div
-                style={{
-                  fontSize: 11.5,
-                  color: "#FCD34D",
-                  background: "rgba(245,158,11,0.1)",
-                  border: "1px solid rgba(245,158,11,0.3)",
-                  padding: "7px 9px",
-                  borderRadius: 8,
-                }}
-              >
-                <ShieldCheck size={12} style={{ verticalAlign: "middle", marginRight: 5 }} />
-                {selectedOpp.risk_assessment}
-              </div>
-              <div style={{ display: "flex", gap: 8 }}>
-                {onSelectSymbol && (
-                  <button
-                    type="button"
-                    className="cy-btn cy-btn-primary"
-                    style={{ flex: 1, padding: "7px 10px", fontSize: 12 }}
-                    onClick={() => onSelectSymbol(selectedOpp.symbol)}
-                  >
-                    Open Trade Ticket <ArrowUpRight size={13} />
-                  </button>
-                )}
-                {onAddWatchlist && (
-                  <button
-                    type="button"
-                    className="cy-btn cy-btn-secondary"
-                    style={{ padding: "7px 10px", fontSize: 12 }}
-                    onClick={() => onAddWatchlist(selectedOpp.symbol)}
-                  >
-                    <Plus size={13} /> Watchlist
-                  </button>
-                )}
-              </div>
-            </div>
-          ) : selectedRow ? (
-            <div style={{ display: "flex", flexDirection: "column", gap: 9, fontSize: 12.5 }}>
-              <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-                <span className={`cy-badge ${setupBadge(selectedRow.setup_state)}`}>
-                  {selectedRow.setup_state.replace("_", " ")}
-                </span>
-                <span className="cy-badge cy-badge-neutral">{selectedRow.market_regime}</span>
-              </div>
-              <div className="cy-card-elevated cy-tabular" style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 6, fontSize: 12 }}>
-                <div><span style={{ color: "var(--cy-text-secondary)" }}>Price:</span> {selectedRow.price}</div>
-                <div><span style={{ color: "var(--cy-text-secondary)" }}>Spread:</span> {selectedRow.spread_pips}p</div>
-                <div><span style={{ color: "var(--cy-text-secondary)" }}>H4 Bias:</span> {selectedRow.h4_bias}</div>
-                <div><span style={{ color: "var(--cy-text-secondary)" }}>H4 ADX:</span> {selectedRow.h4_adx}</div>
-                <div><span style={{ color: "var(--cy-text-secondary)" }}>M15 RSI:</span> {selectedRow.m15_rsi}</div>
-                <div><span style={{ color: "var(--cy-text-secondary)" }}>M15 ATR:</span> {selectedRow.m15_atr_pips}p</div>
-              </div>
-              <div style={{ color: "#CBD5E1", lineHeight: 1.45 }}>{selectedRow.setup_note}</div>
-              <div style={{ display: "flex", gap: 8 }}>
-                {onSelectSymbol && (
-                  <button
-                    type="button"
-                    className="cy-btn cy-btn-primary"
-                    style={{ flex: 1, padding: "7px 10px", fontSize: 12 }}
-                    onClick={() => onSelectSymbol(selectedRow.symbol)}
-                  >
-                    Analyze / Trade {selectedRow.symbol}
-                  </button>
-                )}
-                {onAddWatchlist && (
-                  <button
-                    type="button"
-                    className="cy-btn cy-btn-secondary"
-                    style={{ padding: "7px 10px", fontSize: 12 }}
-                    onClick={() => onAddWatchlist(selectedRow.symbol)}
-                  >
-                    <Plus size={13} /> Watchlist
-                  </button>
-                )}
-              </div>
-            </div>
-          ) : (
-            <div style={{ fontSize: 12.5, color: "var(--cy-text-secondary)", lineHeight: 1.5 }}>
-              <p style={{ margin: 0 }}>
-                {opportunities.length > 0
-                  ? `${opportunities.length} validated opportunity(s) passed all spread, freshness & regime gates. Click any blip or table row to inspect.`
-                  : "All 6 strategy families are actively monitoring live indicators below. Zero pairs triggered a full entry confluence on this candle close — CYRVANTA strictly refuses to fabricate signals."}
-              </p>
-              <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 10 }}>
-                {(scanData?.strategies_selected ?? Object.keys(STRATEGY_LABELS)).map((sid: string) => (
-                  <span key={sid} className="cy-badge cy-badge-neutral" style={{ fontSize: 10 }}>
-                    {STRATEGY_LABELS[sid] ?? sid}
+        {/* Right: Around-Scanner One-Click BUY/SELL Confirmed Execution & Rationale Panel */}
+        <div className="cy-card" style={{ padding: 16, display: "flex", flexDirection: "column", justifyContent: "space-between", gap: 12 }}>
+          {activeItem ? (
+            <>
+              <div>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                    <span style={{ fontSize: 19, fontWeight: 800, fontFamily: "var(--cy-font-display)" }}>
+                      {activeItem.symbol}
+                    </span>
+                    <span className={`cy-badge ${activeGradeMeta.badge}`}>{activeGradeMeta.label}</span>
+                    {activeSide !== "neutral" && (
+                      <span className={`cy-badge ${activeSide === "buy" ? "cy-badge-green" : "cy-badge-red"}`}>
+                        {activeSide.toUpperCase()} BIAS
+                      </span>
+                    )}
+                  </div>
+                  <span style={{ fontSize: 12.5, fontWeight: 700, color: activeGradeMeta.color }}>
+                    {Number(activeItem.confluence_pct ?? 0).toFixed(0)}% Confluence ({activeItem.strategies_aligned ?? 0}/
+                    {activeItem.strategies_total ?? 6})
                   </span>
-                ))}
-              </div>
-              {(scanData?.data_quality_issues?.length ?? 0) > 0 && (
-                <div
-                  style={{
-                    marginTop: 10,
-                    padding: "7px 9px",
-                    borderRadius: 8,
-                    background: "rgba(245,158,11,0.12)",
-                    border: "1px solid rgba(245,158,11,0.3)",
-                    color: "#FDE68A",
-                    fontSize: 11.5,
-                  }}
-                >
-                  <AlertTriangle size={12} style={{ verticalAlign: "middle", marginRight: 5 }} />
-                  {scanData.data_quality_issues.length} data-quality / stale-data warning(s).
                 </div>
-              )}
+
+                {/* Confluence Meter */}
+                <div style={{ height: 6, borderRadius: 999, background: "rgba(148,163,184,0.16)", marginTop: 8, overflow: "hidden" }}>
+                  <div
+                    style={{
+                      width: `${Math.min(100, Number(activeItem.confluence_pct ?? 0))}%`,
+                      height: "100%",
+                      background: activeGradeMeta.color,
+                      borderRadius: 999,
+                      transition: "width 260ms ease",
+                    }}
+                  />
+                </div>
+
+                {/* Plain-English Strategy Rationale */}
+                <div
+                  className="cy-card-elevated"
+                  style={{ marginTop: 10, padding: 10, fontSize: 12.5, lineHeight: 1.5, color: "#E2E8F0" }}
+                >
+                  <div style={{ fontSize: 10.5, fontWeight: 700, color: "#00D5EB", marginBottom: 4, letterSpacing: "0.06em" }}>
+                    WHY THIS SIGNAL WAS SELECTED
+                  </div>
+                  {activeItem.one_click_rationale || activeItem.explanation || activeItem.setup_note}
+                </div>
+
+                {/* Aligned Institutional Strategy Chips */}
+                {(activeItem.aligned_strategy_names ?? []).length > 0 && (
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 8 }}>
+                    {(activeItem.aligned_strategy_names ?? []).map((name: string) => (
+                      <span key={name} className="cy-badge cy-badge-cyan" style={{ fontSize: 10 }}>
+                        <CheckCircle2 size={10} /> {name}
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                {/* Pre-computed Risk-Disciplined Execution Levels */}
+                {activeSide !== "neutral" && Number(activeItem.stop_loss || 0) > 0 && (
+                  <div
+                    style={{
+                      display: "grid",
+                      gridTemplateColumns: "repeat(4, minmax(0, 1fr))",
+                      gap: 8,
+                      marginTop: 10,
+                      fontSize: 11.5,
+                    }}
+                  >
+                    <div className="cy-card-elevated" style={{ padding: 7 }}>
+                      <div style={{ color: "var(--cy-text-secondary)", fontSize: 10 }}>ENTRY</div>
+                      <div style={{ fontWeight: 700 }}>{activeItem.entry_price}</div>
+                    </div>
+                    <div className="cy-card-elevated" style={{ padding: 7 }}>
+                      <div style={{ color: "var(--cy-text-secondary)", fontSize: 10 }}>STOP LOSS</div>
+                      <div style={{ fontWeight: 700, color: "#F87171" }}>{activeItem.stop_loss}</div>
+                    </div>
+                    <div className="cy-card-elevated" style={{ padding: 7 }}>
+                      <div style={{ color: "var(--cy-text-secondary)", fontSize: 10 }}>TAKE PROFIT</div>
+                      <div style={{ fontWeight: 700, color: "#4ADE80" }}>{activeItem.take_profit}</div>
+                    </div>
+                    <div className="cy-card-elevated" style={{ padding: 7 }}>
+                      <div style={{ color: "var(--cy-text-secondary)", fontSize: 10 }}>TARGET R:R</div>
+                      <div style={{ fontWeight: 700, color: "#00D5EB" }}>{activeItem.risk_reward_ratio}R</div>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* One-Click Risk-Checked Execution Controls */}
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                {activeSide !== "neutral" ? (
+                  <button
+                    type="button"
+                    disabled={!canExecuteActive || orderBusy}
+                    className={`cy-btn ${activeSide === "buy" ? "cy-btn-buy" : "cy-btn-sell"}`}
+                    style={{ flex: 1, minWidth: 190, fontSize: 13 }}
+                    onClick={() => fireOneClick(activeItem)}
+                  >
+                    <Zap size={14} />
+                    {orderBusy
+                      ? "Validating 17 Risk Rules & Executing..."
+                      : !canExecuteActive && strictOnly
+                        ? `Grade ${activeGrade} — Unlock Strict A+ to Trade`
+                        : `One-Click ${activeSide.toUpperCase()} ${activeItem.symbol} (${activeGrade} Demo)`}
+                  </button>
+                ) : (
+                  <div
+                    style={{
+                      flex: 1,
+                      fontSize: 12,
+                      color: "var(--cy-text-secondary)",
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 6,
+                    }}
+                  >
+                    <ShieldCheck size={14} color="#00D5EB" />
+                    Neutral / Monitoring — click any green (A+) or cyan (A) blip to inspect &amp; trade.
+                  </div>
+                )}
+
+                {onSelectSymbol && (
+                  <button
+                    type="button"
+                    className="cy-btn cy-btn-secondary"
+                    style={{ padding: "9px 12px", fontSize: 12 }}
+                    onClick={() => onSelectSymbol(activeItem.symbol)}
+                  >
+                    Open Desk <ArrowUpRight size={13} />
+                  </button>
+                )}
+                {onAddWatchlist && (
+                  <button
+                    type="button"
+                    className="cy-btn cy-btn-secondary"
+                    style={{ padding: "9px 10px", fontSize: 12 }}
+                    title="Add to Watchlist"
+                    onClick={() => onAddWatchlist(activeItem.symbol)}
+                  >
+                    <Plus size={13} />
+                  </button>
+                )}
+              </div>
+            </>
+          ) : (
+            <div style={{ fontSize: 13, color: "var(--cy-text-secondary)" }}>
+              Click Scan Now to evaluate live multi-strategy confluence across the selected universe.
+            </div>
+          )}
+
+          {(scanData?.data_quality_issues ?? []).length > 0 && (
+            <div
+              style={{
+                padding: "7px 10px",
+                borderRadius: 8,
+                background: "rgba(245,158,11,0.12)",
+                border: "1px solid rgba(245,158,11,0.3)",
+                fontSize: 11.5,
+                color: "#FCD34D",
+                display: "flex",
+                alignItems: "center",
+                gap: 6,
+              }}
+            >
+              <AlertTriangle size={13} />
+              {scanData.data_quality_issues.length} spread / freshness filter notice(s).
             </div>
           )}
         </div>
       </div>
 
-      {/* Validated Opportunities (shown prominently when present) */}
-      {opportunities.length > 0 && (
-        <div className="cy-card">
-          <h3 style={{ margin: "0 0 10px", fontSize: 14.5 }}>
-            Ranked Validated Strategy Signals ({opportunities.length})
-          </h3>
-          <div className="cy-table-wrap">
-            <table className="cy-table cy-tabular">
-              <thead>
-                <tr>
-                  <th>Symbol</th>
-                  <th>Direction</th>
-                  <th>TF</th>
-                  <th>Strategy</th>
-                  <th>Regime</th>
-                  <th>Quality*</th>
-                  <th>R:R</th>
-                  <th>Spread</th>
-                  <th>Action</th>
-                </tr>
-              </thead>
-              <tbody>
-                {opportunities.map((o) => (
-                  <tr key={o.opportunity_id}>
-                    <td style={{ fontWeight: 700 }}>{o.symbol}</td>
-                    <td>
-                      <span className={`cy-badge ${o.direction === "bullish" ? "cy-badge-green" : "cy-badge-red"}`}>
-                        {o.direction}
-                      </span>
-                    </td>
-                    <td>{o.timeframe}</td>
-                    <td>{STRATEGY_LABELS[o.strategy_id] ?? o.strategy_id}</td>
-                    <td style={{ color: "var(--cy-text-secondary)" }}>{o.market_regime}</td>
-                    <td style={{ color: "#00D5EB", fontWeight: 700 }}>{o.signal_quality_score}</td>
-                    <td>{o.risk_reward_ratio}:1</td>
-                    <td>{o.spread_pips}p</td>
-                    <td>
-                      <div style={{ display: "flex", gap: 6 }}>
-                        <button
-                          type="button"
-                          className="cy-btn cy-btn-secondary"
-                          style={{ padding: "4px 9px", fontSize: 11.5 }}
-                          onClick={() => {
-                            setSelectedRow(null);
-                            setSelectedOpp(o);
-                          }}
-                        >
-                          Inspect
-                        </button>
-                        {onSelectSymbol && (
-                          <button
-                            type="button"
-                            className="cy-btn cy-btn-primary"
-                            style={{ padding: "4px 9px", fontSize: 11.5 }}
-                            onClick={() => onSelectSymbol(o.symbol)}
-                          >
-                            Trade
-                          </button>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+      {/* Graded Multi-Asset Telemetry Matrix (Natural Page Scroll — Zero Nested Scroll Traps!) */}
+      <div className="cy-card">
+        <div
+          style={{
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            flexWrap: "wrap",
+            gap: 10,
+            marginBottom: 12,
+          }}
+        >
+          <div>
+            <h3 style={{ margin: 0, fontSize: 15 }}>
+              Live Graded Confluence Matrix ({filteredMatrix.length})
+            </h3>
+            <span style={{ fontSize: 11.5, color: "var(--cy-text-secondary)" }}>
+              Ranked by Setup Grade &amp; Weighted Strategy Confluence · Click any row to focus on Radar
+            </span>
+          </div>
+
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+            {["ALL", "A+", "A", "B", "Monitoring"].map((g) => (
+              <button
+                key={g}
+                type="button"
+                className={`cy-btn ${gradeFilter === g ? "cy-btn-primary" : "cy-btn-secondary"}`}
+                style={{ padding: "5px 10px", fontSize: 11.5 }}
+                onClick={() => setGradeFilter(g)}
+              >
+                {g}
+              </button>
+            ))}
+            <div style={{ position: "relative" }}>
+              <Search
+                size={13}
+                color="#94A3B8"
+                style={{ position: "absolute", left: 9, top: "50%", transform: "translateY(-50%)" }}
+              />
+              <input
+                className="cy-input"
+                placeholder="Search symbol..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                style={{ padding: "5px 10px 5px 28px", fontSize: 12, width: 145 }}
+              />
+            </div>
           </div>
         </div>
-      )}
 
-      {/* Live Scanned Instruments Telemetry Matrix (Always Populated With Real Indicators) */}
-      <div className="cy-card">
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10, flexWrap: "wrap", gap: 8 }}>
-          <h3 style={{ margin: 0, fontSize: 14.5 }}>
-            Live Scanned Instruments Matrix ({scannedInstruments.length})
-          </h3>
-          <span style={{ fontSize: 11.5, color: "var(--cy-text-secondary)" }}>
-            Real H4 bias, ADX, M15 RSI, ATR & spread per scanned pair
-          </span>
-        </div>
-        {scannedInstruments.length === 0 ? (
-          <p style={{ margin: 0, fontSize: 13, color: "var(--cy-text-secondary)" }}>
-            No pairs matched the active filter. Try switching Market Condition Filter back to All Regimes.
-          </p>
-        ) : (
-          <div className="cy-table-wrap">
-            <table className="cy-table cy-tabular">
-              <thead>
-                <tr>
-                  <th>Symbol</th>
-                  <th>Price</th>
-                  <th>Spread</th>
-                  <th>H4 Bias</th>
-                  <th>H4 ADX</th>
-                  <th>M15 RSI</th>
-                  <th>ATR (p)</th>
-                  <th>Regime</th>
-                  <th>State</th>
-                  <th>Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {scannedInstruments.map((row) => (
+        <div className="cy-table-wrap">
+          <table className="cy-table">
+            <thead>
+              <tr>
+                <th>Symbol</th>
+                <th>Grade</th>
+                <th>Confluence</th>
+                <th>Bias</th>
+                <th>Price / Spread</th>
+                <th>H4 ADX / M15 RSI</th>
+                <th>Regime</th>
+                <th>One-Click Action</th>
+              </tr>
+            </thead>
+            <tbody>
+              {filteredMatrix.slice(0, 60).map((row) => {
+                const gm = GRADE_STYLE[row.setup_grade] || GRADE_STYLE.Monitoring;
+                const rowExecutable =
+                  Boolean(onOneClickOrder) &&
+                  row.recommended_side !== "neutral" &&
+                  (!strictOnly || row.setup_grade === "A+");
+                return (
                   <tr
                     key={row.symbol}
-                    onClick={() => {
-                      setSelectedOpp(null);
-                      setSelectedRow(row);
+                    onClick={() => setSelectedSymbol(row.symbol)}
+                    style={{
+                      cursor: "pointer",
+                      background:
+                        activeItem?.symbol === row.symbol ? "rgba(0, 213, 235, 0.08)" : undefined,
                     }}
-                    style={{ cursor: "pointer" }}
                   >
-                    <td style={{ fontWeight: 700 }}>{row.symbol}</td>
-                    <td>{row.price}</td>
-                    <td>{row.spread_pips}p</td>
+                    <td>
+                      <div style={{ fontWeight: 700 }}>{row.symbol}</div>
+                      <div style={{ fontSize: 10.5, color: "var(--cy-text-secondary)", textTransform: "uppercase" }}>
+                        {row.category}
+                      </div>
+                    </td>
+                    <td>
+                      <span className={`cy-badge ${gm.badge}`}>{row.setup_grade}</span>
+                    </td>
+                    <td>
+                      <div style={{ fontWeight: 700, color: gm.color }}>
+                        {Number(row.confluence_pct ?? 0).toFixed(0)}%
+                      </div>
+                      <div style={{ fontSize: 10.5, color: "var(--cy-text-secondary)" }}>
+                        {row.strategies_aligned ?? 0}/6 aligned
+                      </div>
+                    </td>
                     <td>
                       <span
                         style={{
+                          fontWeight: 700,
                           color:
-                            row.h4_bias === "bullish"
+                            row.recommended_side === "buy"
                               ? "#4ADE80"
-                              : row.h4_bias === "bearish"
+                              : row.recommended_side === "sell"
                                 ? "#F87171"
                                 : "#94A3B8",
-                          fontWeight: 600,
-                          textTransform: "uppercase",
-                          fontSize: 11.5,
                         }}
                       >
-                        {row.h4_bias}
+                        {String(row.recommended_side || "neutral").toUpperCase()}
                       </span>
                     </td>
-                    <td>{row.h4_adx}</td>
-                    <td
-                      style={{
-                        color:
-                          row.m15_rsi <= 35 ? "#4ADE80" : row.m15_rsi >= 65 ? "#F87171" : "#E2E8F0",
-                      }}
-                    >
-                      {row.m15_rsi}
-                    </td>
-                    <td>{row.m15_atr_pips}</td>
-                    <td style={{ color: "var(--cy-text-secondary)", fontSize: 12 }}>{row.market_regime}</td>
                     <td>
-                      <span className={`cy-badge ${setupBadge(row.setup_state)}`}>
-                        {row.setup_state.replace("_", " ")}
-                      </span>
+                      <div>{row.price}</div>
+                      <div style={{ fontSize: 10.5, color: "var(--cy-text-secondary)" }}>
+                        {row.spread_pips}p spread
+                      </div>
+                    </td>
+                    <td style={{ fontSize: 12 }}>
+                      ADX <strong>{row.h4_adx}</strong> · RSI <strong>{row.m15_rsi}</strong>
+                    </td>
+                    <td style={{ fontSize: 12, color: "var(--cy-text-secondary)" }}>
+                      {String(row.market_regime || "").replace(/_/g, " ")}
                     </td>
                     <td onClick={(e) => e.stopPropagation()}>
                       <div style={{ display: "flex", gap: 6 }}>
+                        {row.recommended_side !== "neutral" && onOneClickOrder && (
+                          <button
+                            type="button"
+                            disabled={!rowExecutable || orderBusy}
+                            className={`cy-btn ${row.recommended_side === "buy" ? "cy-btn-buy" : "cy-btn-sell"}`}
+                            style={{ padding: "5px 9px", fontSize: 11.5 }}
+                            onClick={() => fireOneClick(row)}
+                          >
+                            {row.recommended_side.toUpperCase()}
+                          </button>
+                        )}
                         {onSelectSymbol && (
                           <button
                             type="button"
                             className="cy-btn cy-btn-secondary"
-                            style={{ padding: "4px 8px", fontSize: 11.5 }}
+                            style={{ padding: "5px 8px", fontSize: 11.5 }}
                             onClick={() => onSelectSymbol(row.symbol)}
                           >
-                            Trade
-                          </button>
-                        )}
-                        {onAddWatchlist && (
-                          <button
-                            type="button"
-                            className="cy-btn cy-btn-secondary"
-                            style={{ padding: "4px 7px", fontSize: 11.5 }}
-                            title="Add to watchlist"
-                            onClick={() => onAddWatchlist(row.symbol)}
-                          >
-                            <Plus size={12} />
+                            Desk
                           </button>
                         )}
                       </div>
                     </td>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
+                );
+              })}
+              {filteredMatrix.length === 0 && (
+                <tr>
+                  <td colSpan={8} style={{ textAlign: "center", color: "var(--cy-text-secondary)", padding: 20 }}>
+                    No instruments match the current grade or search filter.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
       </div>
     </div>
   );

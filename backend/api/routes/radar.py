@@ -110,6 +110,8 @@ def radar_configure(
         strategies=body.strategies,
         market_condition_filter=body.market_condition_filter,
         scan_interval_seconds=body.scan_interval_seconds,
+        min_confluence_pct=body.min_confluence_pct,
+        strict_grade_filter=body.strict_grade_filter,
     )
     return {"config": cfg}
 

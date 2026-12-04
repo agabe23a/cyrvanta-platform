@@ -230,7 +230,7 @@ export function PolicyReader({ initialKey = "terms_of_service" }: { initialKey?:
                   <FileText size={13} color={selected ? "#00D5EB" : "#94A3B8"} />
                   {meta.title}
                 </span>
-                <span style={{ fontSize: 10.5, color: "#94A3B8" }}>v{meta.version}</span>
+                <span style={{ fontSize: 10.5, color: "#94A3B8" }}>Active Policy</span>
               </button>
             );
           })}
@@ -268,7 +268,7 @@ export function PolicyReader({ initialKey = "terms_of_service" }: { initialKey?:
               }}
             >
               <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-                <span className="cy-badge cy-badge-cyan">v{doc.version}</span>
+                <span className="cy-badge cy-badge-cyan">Governance Standard</span>
                 <span className="cy-badge cy-badge-amber">
                   {doc.status.replaceAll("_", " ")}
                 </span>

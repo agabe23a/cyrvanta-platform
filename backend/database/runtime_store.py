@@ -13,6 +13,7 @@ from backend.database.models import (
     BotStateModel,
     CustomGuardrailModel,
     PriceAlertModel,
+    SimulatedBrokerStateModel,
     TradeProposalModel,
 )
 from shared.constants.markets import OrderSide
@@ -219,10 +220,39 @@ def hydrate_passport_ledger(db: Session, workspace_id: str, ledger: VerifiedPass
     ]
 
 
+def save_simulated_broker_state(db: Session, workspace_id: str, state: dict[str, Any]) -> None:
+    """Persist Simulated Demo Broker balance, open positions & closed trades across restarts."""
+    row = db.scalar(
+        select(SimulatedBrokerStateModel).where(SimulatedBrokerStateModel.workspace_id == workspace_id)
+    )
+    payload = json.dumps(state, default=str)
+    if row is None:
+        db.add(SimulatedBrokerStateModel(workspace_id=workspace_id, state_json=payload))
+    else:
+        row.state_json = payload
+    db.commit()
+
+
+def load_simulated_broker_state(db: Session, workspace_id: str) -> dict[str, Any] | None:
+    row = db.scalar(
+        select(SimulatedBrokerStateModel).where(SimulatedBrokerStateModel.workspace_id == workspace_id)
+    )
+    if row is None or not row.state_json:
+        return None
+    try:
+        return dict(json.loads(row.state_json))
+    except Exception:
+        return None
+
+
 def persistence_summary(db: Session, workspace_id: str) -> dict[str, Any]:
     return {
         "bot_state_persisted": db.scalar(
             select(BotStateModel).where(BotStateModel.workspace_id == workspace_id)
+        )
+        is not None,
+        "demo_broker_state_persisted": db.scalar(
+            select(SimulatedBrokerStateModel).where(SimulatedBrokerStateModel.workspace_id == workspace_id)
         )
         is not None,
         "persisted_proposals": len(load_proposals(db, workspace_id)),

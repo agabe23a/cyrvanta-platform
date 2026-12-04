@@ -17,6 +17,9 @@ import {
   Cloud,
   BellRing,
   Cpu,
+  Rocket,
+  Download,
+  Webhook,
 } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
 import { PolicyReader } from "@/components/common/PolicyReader";
@@ -32,6 +35,7 @@ const SETTINGS_TABS = [
   "notifications",
   "security",
   "observatory",
+  "readiness",
   "plans",
   "legal",
 ] as const;
@@ -45,8 +49,13 @@ export default function SettingsHubPage() {
 
   // Broker & Multi-Broker Automation state
   const [brokers, setBrokers] = useState<any[]>([]);
-  const [brokerType, setBrokerType] = useState<string>("mt5_bridge");
-  const [accountLabel, setAccountLabel] = useState("My MT5 Demo Account");
+  const [brokerDirectory, setBrokerDirectory] = useState<any[]>([]);
+  const [brokerXRay, setBrokerXRay] = useState<any>(null);
+  const [xraySymbol, setXraySymbol] = useState("EURUSD");
+  const [tvWebhook, setTvWebhook] = useState<any>(null);
+  const [readinessGate, setReadinessGate] = useState<any>(null);
+  const [brokerType, setBrokerType] = useState<string>("ic_markets_demo");
+  const [accountLabel, setAccountLabel] = useState("IC Markets Raw Demo");
   const [mt5Login, setMt5Login] = useState("");
   const [mt5Password, setMt5Password] = useState("");
   const [serverName, setServerName] = useState("ICMarketsSC-Demo");
@@ -89,19 +98,37 @@ export default function SettingsHubPage() {
     setLoading(true);
     try {
       const ws = activeWorkspace.id;
-      const [bList, bStat, tStat, sess, obsData, subData, pData, provData, wStat, chList] =
-        await Promise.all([
-          cyrvantaApi.listBrokers(token, ws),
-          cyrvantaApi.botStatus(token, ws),
-          cyrvantaApi.tradingStatus(token, ws),
-          cyrvantaApi.listSessions(token),
-          cyrvantaApi.observatory(token, ws),
-          cyrvantaApi.getSubscription(token, ws),
-          cyrvantaApi.subscriptionPlans(),
-          cyrvantaApi.providersStatus(token, ws),
-          cyrvantaApi.workerStatus(token, ws),
-          cyrvantaApi.listNotificationChannels(token, ws),
-        ]);
+      const [
+        bList,
+        bStat,
+        tStat,
+        sess,
+        obsData,
+        subData,
+        pData,
+        provData,
+        wStat,
+        chList,
+        dirData,
+        xrayData,
+        tvData,
+        readyData,
+      ] = await Promise.all([
+        cyrvantaApi.listBrokers(token, ws),
+        cyrvantaApi.botStatus(token, ws),
+        cyrvantaApi.tradingStatus(token, ws),
+        cyrvantaApi.listSessions(token),
+        cyrvantaApi.observatory(token, ws),
+        cyrvantaApi.getSubscription(token, ws),
+        cyrvantaApi.subscriptionPlans(),
+        cyrvantaApi.providersStatus(token, ws),
+        cyrvantaApi.workerStatus(token, ws),
+        cyrvantaApi.listNotificationChannels(token, ws),
+        cyrvantaApi.brokersDirectory().catch(() => ({ brokers: [] })),
+        cyrvantaApi.brokerXRay(token, ws, "EURUSD").catch(() => null),
+        cyrvantaApi.tradingViewWebhookConfig(token, ws).catch(() => null),
+        cyrvantaApi.systemReadiness().catch(() => null),
+      ]);
       setBrokers(bList);
       setBotData(bStat);
       setTradingStatus(tStat);
@@ -113,6 +140,10 @@ export default function SettingsHubPage() {
       setProviderStatus(provData);
       setWorkerInfo(wStat);
       setChannels(chList);
+      setBrokerDirectory(dirData?.brokers ?? []);
+      setBrokerXRay(xrayData);
+      setTvWebhook(tvData);
+      setReadinessGate(readyData);
     } catch (e: any) {
       setBanner({ kind: "err", text: e?.message || "Failed to load settings." });
     } finally {
@@ -127,12 +158,13 @@ export default function SettingsHubPage() {
   const notify = (text: string, kind: "ok" | "err" = "ok") => setBanner({ kind, text });
 
   const tabs: { id: SettingsTab; label: string; icon: React.ComponentType<{ size?: number }> }[] = [
-    { id: "brokers", label: "Brokers & MT5", icon: Cable },
+    { id: "brokers", label: "Brokers & X-Ray", icon: Cable },
     { id: "providers", label: "Data APIs & Quotas", icon: Cloud },
-    { id: "bot", label: "Bot & Capital", icon: Bot },
+    { id: "bot", label: "Bot & Webhooks", icon: Bot },
     { id: "notifications", label: "Alert Channels", icon: BellRing },
     { id: "security", label: "Account & IAM", icon: Shield },
     { id: "observatory", label: "Observatory", icon: Activity },
+    { id: "readiness", label: "Launch Gate", icon: Rocket },
     { id: "plans", label: "Plans", icon: CreditCard },
     { id: "legal", label: "Legal Policies", icon: Scale },
   ];
@@ -142,7 +174,7 @@ export default function SettingsHubPage() {
   return (
     <AppShell
       title="Settings Hub"
-      subtitle="Brokers (MT5 / OANDA / cTrader / IBKR), Real Data API Failover, 24/7 Worker, Alerts, IAM & Legal Policies"
+      subtitle="Top Global Brokers (IC Markets, Pepperstone, FP Markets, Tickmill, XM, HFM), Broker X-Ray, Data Failover, Webhooks & Launch Gate"
     >
       {/* URL-Synced Tab Strip */}
       <div
@@ -213,8 +245,44 @@ export default function SettingsHubPage() {
         </div>
       ) : null}
 
-      {/* TAB 1: MULTI-BROKER & MT5 AUTOMATION LOGINS */}
+      {/* TAB 1: TOP GLOBAL BROKERS, ONE-CLICK SYMBOL IMPORT & BROKER X-RAY */}
       {!loading && tab === "brokers" && (
+        <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+          {/* Quick-Select Top Global Brokers Strip */}
+          {brokerDirectory.length > 0 && (
+            <div className="cy-card">
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8, marginBottom: 10 }}>
+                <div>
+                  <h3 style={{ margin: 0, fontSize: 15 }}>Top Global Institutional &amp; Retail Brokers</h3>
+                  <div style={{ fontSize: 12, color: "var(--cy-text-secondary)" }}>
+                    Click any broker preset to auto-populate its verified Demo server, protocol &amp; specifications.
+                  </div>
+                </div>
+                <span className="cy-badge cy-badge-cyan">{brokerDirectory.length} SUPPORTED VENUES</span>
+              </div>
+              <div style={{ display: "flex", gap: 7, flexWrap: "wrap" }}>
+                {brokerDirectory.map((b: any) => (
+                  <button
+                    key={b.broker_type}
+                    type="button"
+                    className={`cy-btn ${brokerType === b.broker_type ? "cy-btn-primary" : "cy-btn-secondary"}`}
+                    style={{ padding: "6px 11px", fontSize: 12 }}
+                    onClick={() => {
+                      setBrokerType(b.broker_type);
+                      setAccountLabel(b.display_name);
+                      setServerName(b.demo_servers?.[0] || "demo-server");
+                      if (b.default_endpoint_hint && b.default_endpoint_hint !== "in-process") {
+                        setBridgeUrl(b.default_endpoint_hint);
+                      }
+                    }}
+                  >
+                    {b.short_name} · {b.typical_eurusd_spread_pips}p
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
         <div className="cy-grid-2">
           <div className="cy-card">
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
@@ -224,22 +292,28 @@ export default function SettingsHubPage() {
               </span>
             </div>
             <p style={{ margin: "0 0 14px", fontSize: 12.5, color: "var(--cy-text-secondary)", lineHeight: 1.5 }}>
-              Supports <strong>MetaTrader 5 (Windows Bridge)</strong>, <strong>OANDA v20 Practice (Linux-native REST)</strong>,{" "}
-              <strong>cTrader Open API Demo</strong>, <strong>IBKR Client Portal Paper</strong>, and CYRVANTA&apos;s{" "}
-              <strong>Simulated Demo Broker</strong>. Credentials are write-only and locked to DEMO.
+              First-class presets for <strong>IC Markets</strong>, <strong>Pepperstone</strong>,{" "}
+              <strong>FP Markets</strong>, <strong>Tickmill</strong>, <strong>XM</strong>, <strong>HFM</strong>,{" "}
+              <strong>OANDA v20</strong>, <strong>cTrader Open API</strong> &amp; <strong>IBKR Paper</strong>. Credentials are write-only and locked to DEMO.
             </p>
 
             <div style={{ display: "grid", gap: 10 }}>
               <div>
                 <label style={{ fontSize: 11.5, color: "var(--cy-text-secondary)", display: "block", marginBottom: 4 }}>
-                  Broker Execution Adapter
+                  Broker Execution Venue
                 </label>
                 <select className="cy-select" value={brokerType} onChange={(e) => setBrokerType(e.target.value)}>
-                  <option value="mt5_bridge">MetaTrader 5 (Windows MT5 Bridge — Demo Enforced)</option>
-                  <option value="oanda_demo">OANDA v20 fxTrade Practice (Linux-Native REST Demo)</option>
-                  <option value="ctrader_demo">cTrader Open API Demo (OAuth / REST Gateway)</option>
-                  <option value="ibkr_paper">Interactive Brokers Client Portal Paper (localhost:5000)</option>
-                  <option value="simulated_demo">CYRVANTA Internal Simulated Demo Broker (43 FX Pairs)</option>
+                  <option value="ic_markets_demo">IC Markets — Raw Spread (MT5 Bridge / cTrader Demo)</option>
+                  <option value="pepperstone_demo">Pepperstone — Razor (MT5 Bridge / cTrader Demo)</option>
+                  <option value="fp_markets_demo">FP Markets — Raw ECN (MT5 Bridge / cTrader Demo)</option>
+                  <option value="tickmill_demo">Tickmill — Raw MT5 Demo</option>
+                  <option value="xm_mt5_demo">XM Global — Ultra Low / Micro MT5 Demo</option>
+                  <option value="hfm_mt5_demo">HFM (HotForex) — Zero / Pro / Cent MT5 Demo</option>
+                  <option value="oanda_demo">OANDA v20 fxTrade Practice (Native REST API)</option>
+                  <option value="ctrader_demo">cTrader Open API Demo (OAuth Gateway)</option>
+                  <option value="ibkr_paper">Interactive Brokers Client Portal Paper</option>
+                  <option value="mt5_bridge">Custom MetaTrader 5 Bridge (Any MT5 Broker)</option>
+                  <option value="simulated_demo">CYRVANTA Institutional Demo Engine (112 Global Instruments)</option>
                 </select>
               </div>
 
@@ -419,8 +493,8 @@ export default function SettingsHubPage() {
 
             {brokers.length === 0 ? (
               <div className="cy-card-elevated" style={{ fontSize: 13, color: "var(--cy-text-secondary)" }}>
-                Running on built-in <strong>Simulated Demo Broker</strong> (43 FX pairs). Add an MT5,
-                OANDA Practice, cTrader Demo, or IBKR Paper profile on the left to test external routing.
+                Running on built-in <strong>CYRVANTA Institutional Demo Engine</strong> (112 global instruments).
+                Connect IC Markets, Pepperstone, FP Markets, Tickmill, XM, HFM, OANDA, cTrader, or IBKR on the left.
               </div>
             ) : (
               <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
@@ -481,6 +555,20 @@ export default function SettingsHubPage() {
                         >
                           <RefreshCw size={12} /> Test Connection
                         </button>
+                        <button
+                          type="button"
+                          className="cy-btn cy-btn-secondary"
+                          style={{ padding: "5px 10px", fontSize: 12 }}
+                          onClick={async () => {
+                            if (!token || !activeWorkspace) return;
+                            const res = await cyrvantaApi.importBrokerSymbols(token, activeWorkspace.id, b.id);
+                            notify(
+                              `Imported ${res.imported_count} tradable instruments from ${res.broker_name} (${res.source}).`,
+                            );
+                          }}
+                        >
+                          <Download size={12} /> Import All Symbols
+                        </button>
                         {!b.is_active && (
                           <button
                             type="button"
@@ -516,6 +604,87 @@ export default function SettingsHubPage() {
               </div>
             )}
           </div>
+        </div>
+
+          {/* Rival Innovation #1: Smart Multi-Broker Execution Router ("Broker X-Ray") */}
+          {brokerXRay && (
+            <div className="cy-card">
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, marginBottom: 10 }}>
+                <div>
+                  <h3 style={{ margin: 0, fontSize: 15.5 }}>
+                    Broker X-Ray — Smart Multi-Broker Execution Cost &amp; Slippage Audit ({brokerXRay.symbol})
+                  </h3>
+                  <div style={{ fontSize: 12, color: "var(--cy-text-secondary)", marginTop: 2 }}>
+                    {brokerXRay.summary_insight}
+                  </div>
+                </div>
+                <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                  <select
+                    className="cy-select"
+                    value={xraySymbol}
+                    style={{ width: 120, padding: "6px 8px", fontSize: 12 }}
+                    onChange={async (e) => {
+                      const s = e.target.value;
+                      setXraySymbol(s);
+                      if (token && activeWorkspace) {
+                        setBrokerXRay(await cyrvantaApi.brokerXRay(token, activeWorkspace.id, s));
+                      }
+                    }}
+                  >
+                    {["EURUSD", "GBPUSD", "USDJPY", "XAUUSD", "US100", "US500", "BTCUSD"].map((s) => (
+                      <option key={s} value={s}>{s}</option>
+                    ))}
+                  </select>
+                  <span className="cy-badge cy-badge-green">SAVE ${brokerXRay.max_savings_usd_per_lot}/LOT</span>
+                </div>
+              </div>
+              <div className="cy-table-wrap">
+                <table className="cy-table cy-tabular">
+                  <thead>
+                    <tr>
+                      <th>Broker Venue</th>
+                      <th>Spread</th>
+                      <th>Commission</th>
+                      <th>Slippage</th>
+                      <th>All-In Cost / Lot</th>
+                      <th>Quality Score</th>
+                      <th>Routing Tag</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(brokerXRay.venues ?? []).map((v: any) => (
+                      <tr key={v.broker_type}>
+                        <td>
+                          <strong>{v.broker_name}</strong>
+                          <div style={{ fontSize: 10.5, color: "var(--cy-text-secondary)" }}>{v.protocol}</div>
+                        </td>
+                        <td>{v.estimated_spread_pips}p</td>
+                        <td>{v.commission_pips_equivalent}p</td>
+                        <td>{v.observed_slippage_pips}p</td>
+                        <td style={{ fontWeight: 700, color: "#00D5EB" }}>
+                          {v.all_in_cost_pips}p (${v.all_in_cost_usd_per_lot})
+                        </td>
+                        <td>
+                          <span className={`cy-badge ${v.execution_quality_score >= 85 ? "cy-badge-green" : "cy-badge-neutral"}`}>
+                            {v.execution_quality_score}/100
+                          </span>
+                        </td>
+                        <td>
+                          {v.recommendation_tag ? (
+                            <span className="cy-badge cy-badge-cyan">{v.recommendation_tag}</span>
+                          ) : v.is_connected_in_workspace ? (
+                            <span className="cy-badge cy-badge-green">CONNECTED</span>
+                          ) : (
+                            <span style={{ fontSize: 11.5, color: "var(--cy-text-secondary)" }}>{v.tier}</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -840,6 +1009,30 @@ export default function SettingsHubPage() {
               </div>
             </div>
 
+            {tvWebhook && (
+              <div className="cy-card">
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+                  <h3 style={{ margin: 0, fontSize: 15, display: "flex", alignItems: "center", gap: 7 }}>
+                    <Webhook size={15} color="#00D5EB" /> TradingView Pine Script Webhook Receiver
+                  </h3>
+                  <span className="cy-badge cy-badge-green">RISK-GATED DEMO</span>
+                </div>
+                <p style={{ margin: "0 0 10px", fontSize: 12, color: "var(--cy-text-secondary)" }}>
+                  {tvWebhook.safety_note}
+                </p>
+                <div className="cy-card-elevated" style={{ fontSize: 11.5, marginBottom: 8 }}>
+                  <div style={{ color: "var(--cy-text-secondary)", marginBottom: 3 }}>Webhook Endpoint URL</div>
+                  <code style={{ color: "#38BDF8", wordBreak: "break-all" }}>{tvWebhook.webhook_url}</code>
+                </div>
+                <div className="cy-card-elevated" style={{ fontSize: 11.5 }}>
+                  <div style={{ color: "var(--cy-text-secondary)", marginBottom: 3 }}>Pine Script Alert JSON Template</div>
+                  <pre style={{ margin: 0, fontSize: 11, color: "#CBD5E1", whiteSpace: "pre-wrap" }}>
+                    {JSON.stringify(tvWebhook.sample_pine_alert_json, null, 2)}
+                  </pre>
+                </div>
+              </div>
+            )}
+
             <div className="cy-card">
               <h3 style={{ margin: "0 0 10px", fontSize: 14.5 }}>Recent Bot Orchestrator Cycles</h3>
               {(botData?.recent_cycles?.length ?? 0) === 0 ? (
@@ -1113,7 +1306,57 @@ export default function SettingsHubPage() {
         </div>
       )}
 
-      {/* TAB 7: PLANS */}
+      {/* TAB 7: PRODUCTION GO-LIVE LAUNCH READINESS GATE */}
+      {!loading && tab === "readiness" && readinessGate && (
+        <div className="cy-card">
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, marginBottom: 14 }}>
+            <div>
+              <h3 style={{ margin: 0, fontSize: 16 }}>Production Go-Live Readiness Gate</h3>
+              <div style={{ fontSize: 12, color: "var(--cy-text-secondary)", marginTop: 2 }}>
+                Live programmatic verification of security secrets, PostgreSQL/Redis scaling, Google OAuth, API keys &amp; external governance gates.
+              </div>
+            </div>
+            <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+              <span className={`cy-badge ${readinessGate.demo_beta_ready ? "cy-badge-green" : "cy-badge-red"}`}>
+                DEMO BETA: {readinessGate.demo_beta_ready ? "READY" : "BLOCKED"}
+              </span>
+              <span className={`cy-badge ${readinessGate.public_commercial_launch_ready ? "cy-badge-green" : "cy-badge-amber"}`}>
+                COMMERCIAL LAUNCH: {readinessGate.score_pct}% ({readinessGate.passed_checks}/{readinessGate.total_checks})
+              </span>
+            </div>
+          </div>
+          <div style={{ display: "grid", gap: 8 }}>
+            {(readinessGate.checks ?? []).map((c: any) => (
+              <div
+                key={c.id}
+                className="cy-card-elevated"
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  gap: 12,
+                  flexWrap: "wrap",
+                  borderColor: c.passed ? "rgba(34,197,94,0.35)" : "rgba(245,158,11,0.35)",
+                }}
+              >
+                <div>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                    {c.passed ? <CheckCircle2 size={15} color="#22C55E" /> : <XCircle size={15} color="#F59E0B" />}
+                    <strong style={{ fontSize: 13 }}>{c.title}</strong>
+                    <span className="cy-badge cy-badge-neutral" style={{ fontSize: 10 }}>{c.category}</span>
+                  </div>
+                  <div style={{ fontSize: 12, color: "var(--cy-text-secondary)", marginTop: 3 }}>{c.detail}</div>
+                </div>
+                <span className={`cy-badge ${c.passed ? "cy-badge-green" : "cy-badge-amber"}`}>
+                  {c.passed ? "VERIFIED" : "ACTION REQUIRED"}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* TAB 8: PLANS */}
       {!loading && tab === "plans" && (
         <div className="cy-card">
           <h3 style={{ margin: "0 0 6px", fontSize: 15.5 }}>

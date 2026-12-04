@@ -1,11 +1,20 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import "../styles/globals.css";
 import { AuthProvider } from "@/hooks/useAuth";
+
+export const viewport: Viewport = {
+  themeColor: "#071426",
+};
 
 export const metadata: Metadata = {
   title: "CYRVANTA — Intelligence. Precision. Control.",
   description:
-    "Adaptive multi-market algorithmic trading intelligence platform featuring CYRVANTA Radar, deterministic risk engineering, and complete Forex coverage.",
+    "Institutional multi-asset algorithmic trading intelligence platform featuring CYRVANTA Radar, deterministic risk governance, multi-broker execution routing, and 112+ global instruments.",
+  icons: {
+    icon: [{ url: "/icon.svg", type: "image/svg+xml" }],
+    apple: [{ url: "/apple-icon.svg", type: "image/svg+xml" }],
+    shortcut: ["/icon.svg"],
+  },
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

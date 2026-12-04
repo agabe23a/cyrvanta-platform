@@ -55,8 +55,9 @@ def _get_runtime(request: Request, workspace: WorkspaceModel, db: Session | None
 def trading_status(
     request: Request,
     workspace: WorkspaceModel = Depends(get_authorized_workspace),
+    db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
-    rt = _get_runtime(request, workspace)
+    rt = _get_runtime(request, workspace, db=db)
     account = rt.broker.get_account_snapshot(workspace_id=workspace.id)
     tick = rt.broker.get_latest_tick("EURUSD")
     risk_status = rt.risk_engine.compute_risk_status(account)
@@ -253,6 +254,9 @@ def submit_order(
         ),
     )
     append_hash_chain_row(db, chain_entry)
+    if approval.approved:
+        rt.broker_xray.record_realized_fill(rt.broker.broker_name, report.slippage_pips)
+        request.app.state.runtime_manager.persist_broker_state(db, rt)
 
     return {
         "risk_approval": approval.model_dump(mode="json"),
@@ -266,8 +270,9 @@ def submit_order(
 def list_positions(
     request: Request,
     workspace: WorkspaceModel = Depends(get_authorized_workspace),
+    db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
-    rt = _get_runtime(request, workspace)
+    rt = _get_runtime(request, workspace, db=db)
     positions = rt.broker.get_open_positions()
     return {
         "count": len(positions),
@@ -283,12 +288,13 @@ def close_position(
     user: UserModel = Depends(require_roles(UserRole.TRADER, UserRole.ADMIN)),
     db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
-    rt = _get_runtime(request, workspace)
+    rt = _get_runtime(request, workspace, db=db)
     try:
         report = rt.execution_engine.close_position(position_id, reason=f"manual:{user.id}")
     except Exception as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
+    request.app.state.runtime_manager.persist_broker_state(db, rt)
     record_security_audit(
         db,
         action="trading.position.close",
@@ -321,9 +327,10 @@ def update_demo_capital(
     request: Request,
     workspace: WorkspaceModel = Depends(get_authorized_workspace),
     user: UserModel = Depends(require_roles(UserRole.TRADER, UserRole.ADMIN)),
+    db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
     """Adjust simulated demo equity (adaptive down to $10.00) and micro-sizing mode."""
-    rt = _get_runtime(request, workspace)
+    rt = _get_runtime(request, workspace, db=db)
     if not isinstance(rt.broker, SimulatedDemoBrokerAdapter):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -333,6 +340,7 @@ def update_demo_capital(
         rt.risk_engine.limits.account_lot_mode = body.account_lot_mode
     rt.risk_engine.limits.adaptive_micro_sizing = body.adaptive_micro_sizing
     snap = rt.broker.set_demo_balance(body.balance_usd)
+    request.app.state.runtime_manager.persist_broker_state(db, rt)
     return {
         "account": snap.model_dump(mode="json"),
         "account_lot_mode": rt.risk_engine.limits.account_lot_mode.value,

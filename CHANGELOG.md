@@ -2,6 +2,25 @@
 
 All notable changes to the CYRVANTA platform are documented in this file.
 
+## [1.0.0] — 2026-12-04 — Institutional Launch-Readiness Release: 112 Global Instruments, A+/A/B One-Click Radar, Top Brokers, 3 Innovative Rivals, Google OAuth & 6 Production Readiness Upgrades
+
+### Added — 3 Must-Have Innovative Rivals
+- **Broker X-Ray & Smart Multi-Broker Execution Router** (`trading/brokers/execution_router.py`, `GET /api/v1/workspaces/{id}/brokers/xray`): Benchmarks true all-in execution cost (spread + commission-in-pips + realized fill slippage + swap drag) across IC Markets, Pepperstone, FP Markets, Tickmill, XM, HFM, OANDA, cTrader, and IBKR with exact USD savings per lot.
+- **Cross-Asset Currency Correlation & Hidden Exposure Shield** (`trading/risk_engine/correlation_shield.py`, `POST /api/v1/workspaces/{id}/risk/correlation-shield`): Decomposes open & proposed positions into net underlying macro/currency factor risk using rolling OHLCV correlations and computes exact de-correlated lot scaling (`25%–100%`).
+- **Trade Autopsy Behavioral Edge Forensics & One-Click Prop-Firm Shield** (`trading/analytics/trade_autopsy.py`, `trading/risk_engine/prop_firm_shield.py`, `/analytics/autopsy`, `/risk/prop-shield`): Factual R-multiple attribution across sessions, strategies & rule discipline plus one-click FTMO, FundedNext, The5ers, and Conservative compliance presets.
+
+### Added — 112 Global Instruments, Multi-Strategy A+/A/B Radar, Top Brokers, Google OAuth & Competitive Bot Features
+- Expanded global universe to **112 most-traded instruments** (`shared/constants/markets.py`): 62 Forex pairs, 14 Metals/Commodities, 16 Global Indices, and 20 Digital Assets, all seeded with 1,040 M15 bars (~65 H4 bars) for **zero `insufficient_data`**.
+- Upgraded **CYRVANTA Radar** (`trading/intelligence/radar.py`, `CyrvantaRadarWidget.tsx`) with weighted multi-strategy confluence (`A+`, `A`, `B`, `Monitoring`), configurable confluence acceptance %, Strict A+ lock, plain-English BUY/SELL rationale beside the spinner, and **One-Click Risk-Checked Confirmed Orders** (`POST /radar/one-click-order`).
+- Added Top Global Brokers Directory (`trading/brokers/catalog.py`) with presets & **One-Click Import All Broker Symbols** (`POST /brokers/{id}/import-symbols`) for **IC Markets, Pepperstone, FP Markets, Tickmill, XM, HFM, OANDA, cTrader, IBKR, and MT5 Bridge**.
+- Implemented complete **Continue with Google (OAuth 2.0)** flow (`/auth/oauth/google/status`, `/start`, `/callback`, `/token`, `GoogleSignInButton.tsx`, `/auth/callback`).
+- Added **TradingView Pine Script Webhook Receiver** (`/webhooks/tradingview`), **Multi-TP Ladder & Daily Profit Lock**, **Public Verified Passport Page** (`/verify/[id]`), **Tick-Level Variable-Spread CSV Replay** (`trading/market_data/tick_replay.py`), **SQLAlchemy Simulated Demo Position Persistence** (`SimulatedBrokerStateModel`), **Redis Distributed Scaling Coordinator** (`backend/infrastructure/scaling.py` + Docker Worker service), and live **Production Go-Live Readiness Gate** (`GET /api/v1/system/readiness`).
+
+### Fixed — Visual, UX & Institutional Polish
+- Fixed desktop/wide-screen dual sidebar toggle bug (`cy-mobile-only` on topbar `<Menu />` button in `AppShell.tsx`).
+- Added CYRVANTA SVG & Apple Touch Favicons (`apps/web/app/icon.svg`, `apple-icon.svg`, `layout.tsx`).
+- Removed all internal dev/version jargon (`V2.1`, `v1.0.0 Draft`, `v{s.version}`) across trader-facing pages; locked with 10 automated regression guards in `tests/frontend/verify_web_ui.mjs`.
+
 ## [0.2.2] — 2026-12-03 — Multi-Provider Real Data Failover, 4 Innovative Quant Engines, WebSockets, 24/7 Worker & UX Audit
 
 ### Added — Multi-Provider Real Market Data, Keyless FX Converters, News & Macro Failover

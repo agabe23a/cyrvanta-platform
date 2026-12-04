@@ -105,12 +105,17 @@ class SimulationLabRequest(BaseModel):
 
 
 class RadarConfigRequest(BaseModel):
-    instrument_group: str | None = Field(default=None, pattern="^(all|majors|minors|exotics|watchlist)$")
+    instrument_group: str | None = Field(
+        default=None,
+        pattern="^(all|all_global|forex|majors|minors|exotics|extended_fx|commodities|indices|crypto|watchlist)$",
+    )
     watchlist_name: str | None = None
     timeframes: list[Timeframe] | None = None
     strategies: list[str] | None = None
     market_condition_filter: str | None = None
     scan_interval_seconds: int | None = Field(default=None, ge=5, le=300)
+    min_confluence_pct: float | None = Field(default=None, ge=50.0, le=95.0)
+    strict_grade_filter: str | None = Field(default=None, pattern="^(A\\+|A|all)$")
 
 
 class WatchlistUpdateRequest(BaseModel):

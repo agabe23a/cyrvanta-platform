@@ -25,7 +25,7 @@ const CORE_SIX_STRATEGIES = [
   {
     name: "Trend Following (M15 / H4)",
     tag: "Trend",
-    desc: "Flagship multi-timeframe EMA20/50 + ADX directional pullback engine across EUR/USD and all 43 FX pairs.",
+    desc: "Flagship multi-timeframe EMA20/50 + ADX directional pullback engine across EUR/USD and all 112 global instruments.",
   },
   {
     name: "Bollinger + RSI Mean Reversion",
@@ -108,7 +108,7 @@ const TIERS = [
     tag: "Active Systematic",
     featured: true,
     items: [
-      "Full 43-pair Forex universe (Majors, Minors, Exotics)",
+      "Complete 112-instrument global universe (62 FX, Metals, Indices & Crypto)",
       "All 6 Core Strategies + 6-Way Competition Arena",
       "Economic Intelligence Centre & blackout automation",
       "Trailing Stop, Break-Even & Partial TP Bot Orchestrator",
@@ -212,7 +212,7 @@ export default function PublicHomePage() {
               />
               API:{" "}
               <strong style={{ color: "#E2E8F0" }}>
-                {liveHealth ? `VERIFIED ONLINE (v${liveHealth.version})` : "LOCAL STANDALONE MODE"}
+                {liveHealth ? "SYSTEMS OPERATIONAL" : "LOCAL STANDALONE MODE"}
               </strong>
             </span>
             <span>
@@ -280,7 +280,7 @@ export default function PublicHomePage() {
       >
         <div style={{ maxWidth: 1140, margin: "0 auto", textAlign: "center" }}>
           <span className="cy-badge cy-badge-cyan" style={{ marginBottom: 16 }}>
-            CYRVANTA V2.1 · INTELLIGENCE. PRECISION. CONTROL.
+            CYRVANTA · INTELLIGENCE. PRECISION. CONTROL.
           </span>
           <h1
             style={{
@@ -304,10 +304,11 @@ export default function PublicHomePage() {
               lineHeight: 1.65,
             }}
           >
-            Six causal strategy engines, 43-pair Forex coverage, real-time CYRVANTA Radar
-            telemetry, live Trailing-Stop & Break-Even management, MetaTrader 5 Demo Bridge
-            support, and an unbypassable 17-rule server-side Risk Engine — engineered cleanly from
-            $10 micro accounts to multi-desk operations.
+            Six institutional strategy engines with weighted A+/A/B confluence grading, 112+ global
+            instruments (Forex, Metals, Indices &amp; Crypto), live Broker X-Ray across IC Markets,
+            Pepperstone, FP Markets, Tickmill, XM &amp; HFM, Cross-Asset Correlation Shield, and an
+            unbypassable 17-rule server-side Risk Engine — engineered cleanly from $10 micro
+            accounts to multi-desk operations.
           </p>
           <div style={{ display: "flex", justifyContent: "center", flexWrap: "wrap", gap: 12 }}>
             <Link href="/dashboard" className="cy-btn cy-btn-primary" style={{ padding: "12px 24px", fontSize: 15 }}>
@@ -342,7 +343,7 @@ export default function PublicHomePage() {
             </div>
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 10 }}>
               {[
-                { step: "01", title: "Market Validation", detail: "43 FX pairs · Spread, staleness & anomaly gates" },
+                { step: "01", title: "Market Validation", detail: "112 global instruments · Spread, staleness & anomaly gates" },
                 { step: "02", title: "6 Causal Strategies", detail: "Zero lookahead bias · H4 regime & session filters" },
                 { step: "03", title: "17-Rule Risk Gate", detail: "Fixed-fractional $10+ sizing, DD, blackout & Kill Switch" },
                 { step: "04", title: "Demo Execution", detail: "Simulated Demo or isolated Windows MT5 Bridge" },
@@ -543,7 +544,7 @@ export default function PublicHomePage() {
         {/* Core Platform Capabilities Strip */}
         <div className="cy-grid-4" style={{ marginTop: 18 }}>
           {[
-            { icon: Radar, title: "Compact CYRVANTA Radar", desc: "Real indicator telemetry across all 43 FX pairs." },
+            { icon: Radar, title: "CYRVANTA Confluence Radar", desc: "A+/A/B weighted consensus & one-click confirmed execution across 112 global markets." },
             { icon: Globe2, title: "Macro & News Shield", desc: "DST sessions, currency strength & blackout gates." },
             { icon: Sparkles, title: "Read-Only AI Analyst", desc: "Explains regimes & risk blocks without trade keys." },
             { icon: Activity, title: "System Observatory", desc: "Verified 5-state infrastructure & feed freshness." },

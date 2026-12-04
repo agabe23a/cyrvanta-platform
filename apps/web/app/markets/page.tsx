@@ -56,13 +56,13 @@ export default function MarketsPage() {
 
   return (
     <AppShell
-      title="Global Market Intelligence & 43-Pair Forex Universe"
-      subtitle="Trading sessions, currency strength, heatmap, rolling correlations & broker liquidity watch"
+      title="Global Market Intelligence (112 Instruments)"
+      subtitle="Multi-asset sessions, currency strength, heatmap, rolling correlations & broker liquidity across Forex, Metals, Indices & Crypto"
     >
       {/* Quick Macro Sub-Navigation */}
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 14 }}>
         <span className="cy-btn cy-btn-primary" style={{ padding: "7px 12px", fontSize: 12.5 }}>
-          Global Markets & 43 FX
+          Global Markets (112)
         </span>
         <Link href="/calendar" className="cy-btn cy-btn-secondary" style={{ padding: "7px 12px", fontSize: 12.5 }}>
           <CalendarDays size={14} /> Economic Calendar & Blackouts
@@ -175,11 +175,14 @@ export default function MarketsPage() {
         <div className="cy-card">
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
             <h3 style={{ margin: 0, fontSize: 15 }}>Market Heatmap</h3>
-            <select className="cy-select" style={{ width: 140 }} value={group} onChange={(e) => setGroup(e.target.value)}>
+            <select className="cy-select" style={{ width: 165 }} value={group} onChange={(e) => setGroup(e.target.value)}>
               <option value="majors">Majors (7)</option>
               <option value="minors">Minors (21)</option>
               <option value="exotics">Exotics (15)</option>
-              <option value="all">All 43 FX</option>
+              <option value="commodities">Commodities (14)</option>
+              <option value="indices">Global Indices (16)</option>
+              <option value="crypto">Digital Assets (20)</option>
+              <option value="all_global">All Global (112)</option>
             </select>
           </div>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(120px, 1fr))", gap: 8 }}>
@@ -260,15 +263,15 @@ export default function MarketsPage() {
         </div>
       </div>
 
-      {/* Complete 43-Pair Forex Instrument Registry (Filtered natural page flow — ZERO nested scroll trap!) */}
+      {/* Complete 112-Instrument Global Universe (Filtered natural page flow — ZERO nested scroll trap!) */}
       <div className="cy-card">
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, marginBottom: 12 }}>
           <h3 style={{ margin: 0, fontSize: 15 }}>
-            Complete Forex Instrument Universe ({inst?.coverage?.canonical_forex_total ?? 43} Canonical ·{" "}
-            {inst?.coverage?.broker_available_forex ?? 0} Available)
+            Global Multi-Asset Instrument Registry ({inst?.coverage?.global_instruments_total ?? inst?.count ?? 112} Registered ·{" "}
+            {inst?.coverage?.broker_available_total ?? inst?.coverage?.broker_available_forex ?? 0} Available)
           </h3>
           <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
-            {["all", "major", "minor", "exotic"].map((cat) => (
+            {["all", "major", "minor", "exotic", "commodities", "indices", "digital_assets"].map((cat) => (
               <button
                 key={cat}
                 type="button"
@@ -276,13 +279,13 @@ export default function MarketsPage() {
                 style={{ padding: "5px 10px", fontSize: 11.5, textTransform: "capitalize" }}
                 onClick={() => setCatFilter(cat)}
               >
-                {cat}
+                {cat.replace("_", " ")}
               </button>
             ))}
             <input
               className="cy-input"
               style={{ width: 150, padding: "5px 9px", fontSize: 12 }}
-              placeholder="Search pair..."
+              placeholder="Search instrument..."
               value={pairSearch}
               onChange={(e) => setPairSearch(e.target.value)}
             />
@@ -292,9 +295,9 @@ export default function MarketsPage() {
           <table className="cy-table cy-tabular">
             <thead>
               <tr>
-                <th>Canonical</th>
+                <th>Symbol</th>
                 <th>Broker Symbol</th>
-                <th>Category</th>
+                <th>Class / Category</th>
                 <th>Spread</th>
                 <th>Available</th>
                 <th>Enabled</th>
@@ -304,7 +307,9 @@ export default function MarketsPage() {
               {(inst?.instruments ?? [])
                 .filter(
                   (item: any) =>
-                    (catFilter === "all" || item.forex_category === catFilter) &&
+                    (catFilter === "all" ||
+                      item.forex_category === catFilter ||
+                      item.asset_class === catFilter) &&
                     (!pairSearch.trim() ||
                       item.canonical_symbol.toLowerCase().includes(pairSearch.trim().toLowerCase())),
                 )
@@ -312,7 +317,11 @@ export default function MarketsPage() {
                 <tr key={item.canonical_symbol}>
                   <td style={{ fontWeight: 700 }}>{item.canonical_symbol}</td>
                   <td style={{ color: "var(--cy-text-secondary)" }}>{item.broker_symbol ?? "—"}</td>
-                  <td><span className="cy-badge cy-badge-neutral">{item.forex_category}</span></td>
+                  <td>
+                    <span className="cy-badge cy-badge-neutral">
+                      {item.forex_category !== "non_forex" ? item.forex_category : item.asset_class}
+                    </span>
+                  </td>
                   <td>{Number(item.typical_spread_pips).toFixed(1)}p</td>
                   <td>
                     <span className={`cy-badge ${item.broker_available ? "cy-badge-green" : "cy-badge-red"}`}>

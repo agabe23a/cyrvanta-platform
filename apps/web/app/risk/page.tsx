@@ -13,6 +13,10 @@ export default function RiskCentrePage() {
   const [risk, setRisk] = useState<any>(null);
   const [audits, setAudits] = useState<any[]>([]);
   const [guardrails, setGuardrails] = useState<any[]>([]);
+  const [propData, setPropData] = useState<any>(null);
+  const [corrShield, setCorrShield] = useState<any>(null);
+  const [corrSymbol, setCorrSymbol] = useState("EURUSD");
+  const [corrSide, setCorrSide] = useState<"buy" | "sell">("buy");
   const [ruleText, setRuleText] = useState("Never trade JPY pairs on Friday after 14:00 UTC");
   const [loading, setLoading] = useState(true);
   const [maxTradePct, setMaxTradePct] = useState(1.0);
@@ -24,14 +28,18 @@ export default function RiskCentrePage() {
     if (!token || !activeWorkspace) return;
     setLoading(true);
     try {
-      const [r, a, g] = await Promise.all([
+      const [r, a, g, ps, cs] = await Promise.all([
         cyrvantaApi.riskStatus(token, activeWorkspace.id),
         cyrvantaApi.auditDecisions(token, activeWorkspace.id),
         cyrvantaApi.listGuardrails(token, activeWorkspace.id),
+        cyrvantaApi.propFirmShield(token, activeWorkspace.id).catch(() => null),
+        cyrvantaApi.correlationShield(token, activeWorkspace.id, { proposed_symbol: "EURUSD", proposed_side: "buy" }).catch(() => null),
       ]);
       setRisk(r);
       setAudits(a.records ?? []);
       setGuardrails(g.rules ?? []);
+      setPropData(ps);
+      setCorrShield(cs);
       if (r.limits) {
         setMaxTradePct(r.limits.max_per_trade_pct);
         setMaxDailyPct(r.limits.max_daily_loss_pct);
@@ -76,9 +84,151 @@ export default function RiskCentrePage() {
       {msg && <div className="cy-card-elevated" style={{ marginBottom: 14, borderColor: "#00D5EB", fontSize: 13 }}>{msg}</div>}
 
       {loading && !risk ? (
-        <div className="cy-card"><CyrvantaLoader label="Evaluating 17 server-side risk rules, drawdown gauges & custom guardrails..." /></div>
+        <div className="cy-card"><CyrvantaLoader label="Evaluating 17 server-side risk rules, prop-firm shield & correlation matrix..." /></div>
       ) : (
         <>
+      {/* Rival Innovation #3B: One-Click Prop-Firm Compliance Shield */}
+      {propData?.profiles && (
+        <div className="cy-card" style={{ marginBottom: 16, borderColor: "rgba(0,213,235,0.35)" }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8, marginBottom: 10 }}>
+            <div>
+              <h3 style={{ margin: 0, fontSize: 15.5 }}>One-Click Institutional &amp; Prop-Firm Compliance Shield</h3>
+              <div style={{ fontSize: 12, color: "var(--cy-text-secondary)", marginTop: 2 }}>
+                Instantly locks daily drawdown safety buffers, news blackout windows, weekend guard &amp; strict A+ Radar mode server-side.
+              </div>
+            </div>
+            <span className="cy-badge cy-badge-cyan">ACTIVE: {String(propData.active_profile_id || "standard_desk").replace(/_/g, " ").toUpperCase()}</span>
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: 10 }}>
+            {propData.profiles.map((p: any) => {
+              const active = propData.active_profile_id === p.profile_id;
+              return (
+                <div
+                  key={p.profile_id}
+                  className="cy-card-elevated"
+                  style={{
+                    borderColor: active ? "#00D5EB" : undefined,
+                    display: "flex",
+                    flexDirection: "column",
+                    justifyContent: "space-between",
+                    gap: 8,
+                  }}
+                >
+                  <div>
+                    <div style={{ fontWeight: 700, fontSize: 13 }}>{p.name}</div>
+                    <div style={{ fontSize: 11.5, color: "var(--cy-text-secondary)", marginTop: 4, lineHeight: 1.45 }}>
+                      {p.description}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className={`cy-btn ${active ? "cy-btn-primary" : "cy-btn-secondary"}`}
+                    style={{ width: "100%", padding: "6px 10px", fontSize: 11.5 }}
+                    onClick={async () => {
+                      if (!token || !activeWorkspace) return;
+                      await cyrvantaApi.applyPropFirmShield(token, activeWorkspace.id, p.profile_id);
+                      setMsg(`Activated ${p.name} — Risk Engine & Radar strictness updated server-side.`);
+                      await load();
+                    }}
+                  >
+                    {active ? "Active Shield" : "Activate Shield"}
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Rival Innovation #2: Cross-Asset Correlation & Hidden Exposure Shield */}
+      {corrShield && (
+        <div className="cy-card" style={{ marginBottom: 16 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, marginBottom: 10 }}>
+            <div>
+              <h3 style={{ margin: 0, fontSize: 15.5 }}>Cross-Asset Currency Correlation &amp; Hidden Exposure Shield</h3>
+              <div style={{ fontSize: 12, color: "var(--cy-text-secondary)", marginTop: 2 }}>
+                {corrShield.summary}
+              </div>
+            </div>
+            <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+              <input
+                className="cy-input"
+                value={corrSymbol}
+                onChange={(e) => setCorrSymbol(e.target.value.toUpperCase())}
+                style={{ width: 96, padding: "6px 8px", fontSize: 12 }}
+                aria-label="Simulate proposed symbol"
+              />
+              <select
+                className="cy-select"
+                value={corrSide}
+                onChange={(e) => setCorrSide(e.target.value as "buy" | "sell")}
+                style={{ width: 82, padding: "6px 8px", fontSize: 12 }}
+              >
+                <option value="buy">BUY</option>
+                <option value="sell">SELL</option>
+              </select>
+              <button
+                type="button"
+                className="cy-btn cy-btn-secondary"
+                style={{ padding: "6px 10px", fontSize: 12 }}
+                onClick={async () => {
+                  if (!token || !activeWorkspace) return;
+                  const res = await cyrvantaApi.correlationShield(token, activeWorkspace.id, {
+                    proposed_symbol: corrSymbol,
+                    proposed_side: corrSide,
+                  });
+                  setCorrShield(res);
+                }}
+              >
+                Test Exposure
+              </button>
+              <span
+                className={`cy-badge ${
+                  corrShield.shield_status === "CLEAR"
+                    ? "cy-badge-green"
+                    : corrShield.shield_status === "ELEVATED_CORRELATION"
+                      ? "cy-badge-amber"
+                      : "cy-badge-red"
+                }`}
+              >
+                LOT SCALE: {Math.round(Number(corrShield.recommended_lot_scaling_factor ?? 1) * 100)}%
+              </span>
+            </div>
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 8 }}>
+            {(corrShield.factor_exposures ?? []).map((f: any) => (
+              <div
+                key={f.factor}
+                className="cy-card-elevated"
+                style={{ padding: 9, borderColor: f.concentration_alert ? "rgba(239,68,68,0.5)" : undefined }}
+              >
+                <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12 }}>
+                  <strong>{f.factor}</strong>
+                  <span style={{ color: f.net_direction === "LONG" ? "#4ADE80" : "#F87171", fontWeight: 700 }}>
+                    {f.net_direction}
+                  </span>
+                </div>
+                <div style={{ fontSize: 17, fontWeight: 800, marginTop: 3 }}>
+                  {f.exposure_pct_of_equity}%
+                </div>
+                <div style={{ fontSize: 10.5, color: "var(--cy-text-secondary)", marginTop: 2 }}>
+                  {(f.contributing_symbols ?? []).join(", ")}
+                </div>
+              </div>
+            ))}
+          </div>
+          {(corrShield.pair_warnings ?? []).length > 0 && (
+            <div style={{ marginTop: 10, display: "grid", gap: 6 }}>
+              {corrShield.pair_warnings.map((w: any, idx: number) => (
+                <div key={idx} style={{ fontSize: 12, color: w.effective_alignment === "SAME_RISK_STACKED" ? "#FCA5A5" : "#86EFAC" }}>
+                  • {w.note}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
       <div className="cy-grid-2" style={{ marginBottom: 16 }}>
         <div className="cy-card">
           <div style={{ display: "flex", alignItems: "center", gap: 14, marginBottom: 18 }}>

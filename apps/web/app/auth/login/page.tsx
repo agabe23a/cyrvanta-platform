@@ -4,6 +4,7 @@ import React, { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { CyrvantaLogo } from "@/components/common/CyrvantaLogo";
+import { GoogleSignInButton } from "@/components/auth/GoogleSignInButton";
 import { cyrvantaApi } from "@/services/apiClient";
 import { useAuth } from "@/hooks/useAuth";
 
@@ -74,6 +75,12 @@ export default function LoginPage() {
           <button type="submit" className="cy-btn cy-btn-primary" disabled={busy}>
             {busy ? "Authenticating..." : "Sign In"}
           </button>
+          <div style={{ display: "flex", alignItems: "center", gap: 10, margin: "4px 0" }}>
+            <div style={{ flex: 1, height: 1, background: "var(--cy-border-subtle)" }} />
+            <span style={{ fontSize: 11, color: "var(--cy-text-secondary)" }}>OR</span>
+            <div style={{ flex: 1, height: 1, background: "var(--cy-border-subtle)" }} />
+          </div>
+          <GoogleSignInButton mode="signin" />
         </div>
 
         <div style={{ display: "flex", justifyContent: "space-between", marginTop: 16, fontSize: 12.5, color: "var(--cy-text-secondary)" }}>

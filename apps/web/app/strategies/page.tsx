@@ -128,7 +128,7 @@ export default function StrategiesPage() {
                       {s.category && <span className="cy-badge cy-badge-neutral">{s.category}</span>}
                     </div>
                     <div style={{ fontSize: 12, color: "var(--cy-text-secondary)", marginTop: 3 }}>
-                      <code>{s.strategy_id}</code> · v{s.version} · {s.entry_timeframe}/{s.context_timeframe} · {s.supported_symbols.length} pair(s)
+                      {s.entry_timeframe} Entry / {s.context_timeframe} Context · Institutional Engine · {s.supported_symbols.length}+ Market(s)
                     </div>
                   </div>
                   <button

@@ -504,4 +504,48 @@ export const cyrvantaApi = {
     const wsBase = API_BASE_URL.replace(/^http/i, "ws");
     return `${wsBase}/api/v1/ws/${encodeURIComponent(wsId)}?token=${encodeURIComponent(token)}`;
   },
+
+  // Google OAuth 2.0, Top Brokers Directory, Broker X-Ray, Correlation Shield, Prop Shield, Autopsy, Webhooks & Launch Gate
+  googleOauthStatus: () => apiFetch<any>("/api/v1/auth/oauth/google/status"),
+  googleOauthStart: () => apiFetch<{ authorization_url: string; state: string }>("/api/v1/auth/oauth/google/start"),
+  brokersDirectory: () => apiFetch<{ count: number; brokers: any[] }>("/api/v1/brokers/directory"),
+  importBrokerSymbols: (token: string, wsId: string, connectionId: string, suffixOverride?: string) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/brokers/${connectionId}/import-symbols`, {
+      method: "POST",
+      token,
+      body: JSON.stringify({ suffix_override: suffixOverride || null, enable_all: true }),
+    }),
+  brokerXRay: (token: string, wsId: string, symbol = "EURUSD") =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/brokers/xray?symbol=${encodeURIComponent(symbol)}`, { token }),
+  correlationShield: (token: string, wsId: string, body: any = {}) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/risk/correlation-shield`, {
+      method: "POST",
+      token,
+      body: JSON.stringify(body),
+    }),
+  tradeAutopsy: (token: string, wsId: string) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/analytics/autopsy`, { token }),
+  propFirmShield: (token: string, wsId: string) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/risk/prop-shield`, { token }),
+  applyPropFirmShield: (token: string, wsId: string, profileId: string) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/risk/prop-shield`, {
+      method: "POST",
+      token,
+      body: JSON.stringify({ profile_id: profileId }),
+    }),
+  radarOneClickOrder: (token: string, wsId: string, body: any) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/radar/one-click-order`, {
+      method: "POST",
+      token,
+      body: JSON.stringify(body),
+    }),
+  tradingViewWebhookConfig: (token: string, wsId: string) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/webhooks/tradingview/config`, { token }),
+  runTickReplay: (token: string, wsId: string, body: any) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/backtests/tick-replay`, {
+      method: "POST",
+      token,
+      body: JSON.stringify(body),
+    }),
+  systemReadiness: () => apiFetch<any>("/api/v1/system/readiness"),
 };

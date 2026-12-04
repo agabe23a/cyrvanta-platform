@@ -121,3 +121,30 @@ test("Security Rule #1: Zero external API secrets leaked into frontend bundle fi
     }
   }
 });
+
+test("UX #7: Desktop/wide-screen topbar hides redundant mobile hamburger toggle (cy-mobile-only)", () => {
+  const shell = readWeb("components/layout/AppShell.tsx");
+  assert.match(
+    shell,
+    /className="cy-btn cy-btn-secondary cy-mobile-only"[\s\S]*?<Menu/,
+    "Topbar drawer hamburger must carry cy-mobile-only so wide desktop screens never show duplicate toggle icons",
+  );
+});
+
+test("UX #8: CYRVANTA SVG and Apple Touch Favicons exist and are wired into root layout metadata", () => {
+  assert.equal(fs.existsSync(path.join(WEB_ROOT, "app/icon.svg")), true, "apps/web/app/icon.svg missing");
+  assert.equal(fs.existsSync(path.join(WEB_ROOT, "app/apple-icon.svg")), true, "apps/web/app/apple-icon.svg missing");
+  const layout = readWeb("app/layout.tsx");
+  assert.match(layout, /icon\.svg/);
+  assert.match(layout, /apple-icon\.svg/);
+});
+
+test("Institutional Copy #9: Zero internal dev/version jargon (V2.1, v1.0.0 Draft, v{s.version}) exposed to traders", () => {
+  const forbiddenUiCopy = ["CYRVANTA V2.1", "v1.0.0 Draft", "v{s.version}", "(v${apiVersion})"];
+  for (const file of walkFiles(path.join(WEB_ROOT, "app")).concat(walkFiles(path.join(WEB_ROOT, "components")))) {
+    const txt = fs.readFileSync(file, "utf8");
+    for (const bad of forbiddenUiCopy) {
+      assert.equal(txt.includes(bad), false, `Dev jargon '${bad}' found in ${file}`);
+    }
+  }
+});

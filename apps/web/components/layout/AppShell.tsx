@@ -87,20 +87,20 @@ const SIDEBAR_GROUPS: { group: string; items: NavItem[] }[] = [
 
 const ALL_JUMP_ITEMS: NavItem[] = [
   { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
-  { href: "/radar", label: "CYRVANTA Radar", icon: Radar },
-  { href: "/trade", label: "Trade, Devil's Advocate & FX Converter", icon: ArrowLeftRight },
-  { href: "/portfolio", label: "Portfolio", icon: Briefcase },
-  { href: "/markets", label: "Global Markets, 43 FX & FRED Macro", icon: Globe2 },
-  { href: "/calendar", label: "Economic Calendar & Blackouts", icon: CalendarDays },
-  { href: "/news", label: "News Intelligence (Finnhub / Verified)", icon: Newspaper },
-  { href: "/strategies", label: "6 Strategies, Meta-Allocator & Arena", icon: Cpu },
-  { href: "/simulation", label: "Monte Carlo Survival & Walk-Forward Lab", icon: FlaskConical },
-  { href: "/analyst", label: "AI Market Analyst (Read-Only)", icon: Sparkles },
-  { href: "/risk", label: "Risk Centre & Plain-English Guardrails", icon: ShieldAlert },
-  { href: "/analytics", label: "Analytics, Journal & Verified Passport", icon: BarChart3 },
-  { href: "/settings", label: "Settings Hub (Brokers, APIs, Bot, Alerts, IAM)", icon: Settings },
-  { href: "/observatory", label: "System Observatory & 24/7 Worker", icon: Activity },
-  { href: "/account", label: "Account & IAM", icon: UserCog },
+  { href: "/radar", label: "CYRVANTA Radar (112 Instruments & A+ Confluence)", icon: Radar },
+  { href: "/trade", label: "Trade Desk, Devil's Advocate & FX Converter", icon: ArrowLeftRight },
+  { href: "/portfolio", label: "Portfolio & Open Positions", icon: Briefcase },
+  { href: "/markets", label: "Global Markets (112 Instruments) & Macro", icon: Globe2 },
+  { href: "/calendar", label: "Economic Calendar & News Blackouts", icon: CalendarDays },
+  { href: "/news", label: "News Intelligence Desk", icon: Newspaper },
+  { href: "/strategies", label: "Institutional Strategies, Meta-Allocator & Arena", icon: Cpu },
+  { href: "/simulation", label: "Monte Carlo, Walk-Forward & Tick Replay Lab", icon: FlaskConical },
+  { href: "/analyst", label: "AI Market Analyst (Advisory)", icon: Sparkles },
+  { href: "/risk", label: "Risk Centre, Prop Shield & Correlation Matrix", icon: ShieldAlert },
+  { href: "/analytics", label: "Analytics, Trade Autopsy & Verified Passport", icon: BarChart3 },
+  { href: "/settings", label: "Settings Hub (Top Brokers, Broker X-Ray, Webhooks, Launch Gate)", icon: Settings },
+  { href: "/observatory", label: "System Observatory & 24/7 Engine", icon: Activity },
+  { href: "/account", label: "Account & Security", icon: UserCog },
   { href: "/legal", label: "Legal & Compliance Policies", icon: Scale },
 ];
 
@@ -397,9 +397,9 @@ export function AppShell({
           <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
             <button
               type="button"
-              className="cy-btn cy-btn-secondary"
+              className="cy-btn cy-btn-secondary cy-mobile-only"
               style={{ padding: "7px 9px" }}
-              aria-label="Open full module directory"
+              aria-label="Open navigation menu"
               onClick={() => setDrawerOpen(true)}
             >
               <Menu size={16} />
@@ -460,7 +460,7 @@ export function AppShell({
               <select
                 aria-label="Select workspace"
                 className="cy-select cy-desktop-only"
-                style={{ width: "auto", padding: "7px 10px", fontSize: 12 }}
+                style={{ width: "auto", maxWidth: 230, padding: "7px 10px", fontSize: 12 }}
                 value={activeWorkspace.id}
                 onChange={(e) => selectWorkspace(e.target.value)}
               >

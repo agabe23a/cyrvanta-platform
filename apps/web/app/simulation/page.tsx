@@ -8,7 +8,7 @@ import { cyrvantaApi } from "@/services/apiClient";
 import { useAuth } from "@/hooks/useAuth";
 import { useUrlParam } from "@/hooks/useUrlParam";
 
-const LAB_MODES = ["monte_carlo", "walk_forward", "stress_lab"] as const;
+const LAB_MODES = ["monte_carlo", "walk_forward", "stress_lab", "tick_replay"] as const;
 type LabMode = (typeof LAB_MODES)[number];
 
 const STRATEGIES = [
@@ -45,6 +45,41 @@ export default function SimulationLabPage() {
   // Stress & Replay Lab state
   const [stressReport, setStressReport] = useState<any>(null);
   const [frameIdx, setFrameIdx] = useState(0);
+
+  // Tick-Level Variable-Spread Replay state
+  const [tickCsv, setTickCsv] = useState("");
+  const [tickReport, setTickReport] = useState<any>(null);
+
+  function loadSampleTickCsv() {
+    const lines = ["timestamp,bid,ask"];
+    const base = new Date("2026-12-01T12:00:00Z").getTime();
+    let px = 1.0865;
+    for (let i = 0; i < 60; i++) {
+      px += Math.sin(i * 0.35) * 0.00018 + (i % 7 === 0 ? 0.00012 : -0.00004);
+      const spread = i === 25 ? 0.00042 : 0.00009 + (i % 4) * 0.00002;
+      const ts = new Date(base + i * 30000).toISOString();
+      lines.push(`${ts},${px.toFixed(5)},${(px + spread).toFixed(5)}`);
+    }
+    setTickCsv(lines.join("\n"));
+  }
+
+  async function runTickReplay() {
+    if (!token || !activeWorkspace || !tickCsv.trim()) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await cyrvantaApi.runTickReplay(token, activeWorkspace.id, {
+        symbol: "EURUSD",
+        timeframe: "M15",
+        csv_content: tickCsv,
+      });
+      setTickReport(res.report);
+    } catch (e: any) {
+      setError(e?.message || "Tick replay parsing failed.");
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function runMonteCarlo() {
     if (!token || !activeWorkspace) return;
@@ -143,7 +178,14 @@ export default function SimulationLabPage() {
           className={`cy-btn ${mode === "stress_lab" ? "cy-btn-primary" : "cy-btn-secondary"}`}
           onClick={() => setMode("stress_lab")}
         >
-          <FlaskConical size={14} /> Stress Scenarios & Replay Timeline
+          <FlaskConical size={14} /> Stress Scenarios &amp; Replay Timeline
+        </button>
+        <button
+          type="button"
+          className={`cy-btn ${mode === "tick_replay" ? "cy-btn-primary" : "cy-btn-secondary"}`}
+          onClick={() => setMode("tick_replay")}
+        >
+          Tick-Level Variable Spread
         </button>
       </div>
 
@@ -431,6 +473,76 @@ export default function SimulationLabPage() {
                 )}
               </div>
             </>
+          )}
+        </div>
+      )}
+
+      {/* TAB 4: TICK-LEVEL VARIABLE-SPREAD CSV REPLAY */}
+      {mode === "tick_replay" && (
+        <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+          <div className="cy-card">
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, marginBottom: 10 }}>
+              <div>
+                <h3 style={{ margin: 0, fontSize: 15.5 }}>Tick-Level Variable-Spread Microstructure Audit</h3>
+                <div style={{ fontSize: 12, color: "var(--cy-text-secondary)" }}>
+                  Paste raw Dukascopy, MetaTrader 5, or TrueFX tick CSV (<code>timestamp,bid,ask</code>) to measure true P95 spread, spike frequency &amp; causal bar reconstruction.
+                </div>
+              </div>
+              <button type="button" className="cy-btn cy-btn-secondary" style={{ fontSize: 12 }} onClick={loadSampleTickCsv}>
+                Load Sample Tick CSV (60 Ticks)
+              </button>
+            </div>
+            <textarea
+              className="cy-input"
+              rows={6}
+              value={tickCsv}
+              onChange={(e) => setTickCsv(e.target.value)}
+              placeholder={"timestamp,bid,ask\n2026-12-01T12:00:00Z,1.08650,1.08660"}
+              style={{ fontFamily: "monospace", fontSize: 11.5 }}
+            />
+            <button
+              type="button"
+              className="cy-btn cy-btn-primary"
+              disabled={busy || !tickCsv.trim()}
+              onClick={runTickReplay}
+              style={{ marginTop: 10 }}
+            >
+              {busy ? "Auditing Variable-Spread Ticks..." : "Run Tick-Level Microstructure Replay"}
+            </button>
+          </div>
+
+          {tickReport && (
+            <div className="cy-card">
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
+                <h3 style={{ margin: 0, fontSize: 15 }}>Tick Audit Result ({tickReport.symbol})</h3>
+                <span className="cy-badge cy-badge-green">QUALITY GRADE: {tickReport.data_quality_grade}</span>
+              </div>
+              <div className="cy-grid-4 cy-tabular" style={{ marginBottom: 12 }}>
+                <div className="cy-card-elevated">
+                  <div style={{ fontSize: 11, color: "var(--cy-text-secondary)" }}>TICKS PARSED</div>
+                  <div style={{ fontSize: 20, fontWeight: 800, marginTop: 4 }}>{tickReport.ticks_parsed}</div>
+                </div>
+                <div className="cy-card-elevated">
+                  <div style={{ fontSize: 11, color: "var(--cy-text-secondary)" }}>MEDIAN / P95 SPREAD</div>
+                  <div style={{ fontSize: 20, fontWeight: 800, marginTop: 4, color: "#00D5EB" }}>
+                    {tickReport.median_spread_pips}p / {tickReport.p95_spread_pips}p
+                  </div>
+                </div>
+                <div className="cy-card-elevated">
+                  <div style={{ fontSize: 11, color: "var(--cy-text-secondary)" }}>SPREAD CAP SPIKES</div>
+                  <div style={{ fontSize: 20, fontWeight: 800, marginTop: 4, color: tickReport.spread_spike_count > 0 ? "#F59E0B" : "#4ADE80" }}>
+                    {tickReport.spread_spike_count}
+                  </div>
+                </div>
+                <div className="cy-card-elevated">
+                  <div style={{ fontSize: 11, color: "var(--cy-text-secondary)" }}>EST. SPREAD COST / LOT</div>
+                  <div style={{ fontSize: 20, fontWeight: 800, marginTop: 4 }}>${tickReport.estimated_round_turn_spread_cost_usd_per_lot}</div>
+                </div>
+              </div>
+              {(tickReport.notes ?? []).map((n: string, idx: number) => (
+                <div key={idx} style={{ fontSize: 12.5, color: "var(--cy-text-secondary)", marginTop: 4 }}>• {n}</div>
+              ))}
+            </div>
           )}
         </div>
       )}

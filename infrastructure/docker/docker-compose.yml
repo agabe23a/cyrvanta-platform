@@ -35,10 +35,37 @@ services:
     environment:
       CYRVANTA_DATABASE_URL: postgresql+psycopg://cyrvanta:${POSTGRES_PASSWORD:-cyrvanta_dev_only_pw}@postgres:5432/cyrvanta
       CYRVANTA_REDIS_URL: redis://redis:6379/0
+      CYRVANTA_ENABLE_REDIS_SCALING: "true"
+      CYRVANTA_ENABLE_BACKGROUND_WORKER: "false"
       CYRVANTA_TRADING_ENVIRONMENT: demo
       CYRVANTA_ALLOW_LIVE_TRADING: "false"
     ports:
       - "127.0.0.1:8000:8000"
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/live')\""]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  worker:
+    build:
+      context: ../..
+      dockerfile: infrastructure/docker/Dockerfile.backend
+    env_file:
+      - ../../.env
+    environment:
+      CYRVANTA_DATABASE_URL: postgresql+psycopg://cyrvanta:${POSTGRES_PASSWORD:-cyrvanta_dev_only_pw}@postgres:5432/cyrvanta
+      CYRVANTA_REDIS_URL: redis://redis:6379/0
+      CYRVANTA_ENABLE_REDIS_SCALING: "true"
+      CYRVANTA_ENABLE_BACKGROUND_WORKER: "true"
+      CYRVANTA_TRADING_ENVIRONMENT: demo
+      CYRVANTA_ALLOW_LIVE_TRADING: "false"
+    command: ["uvicorn", "backend.api.app:app", "--host", "0.0.0.0", "--port", "8001"]
     depends_on:
       postgres:
         condition: service_healthy
@@ -54,7 +81,8 @@ services:
     ports:
       - "127.0.0.1:3000:3000"
     depends_on:
-      - backend
+      backend:
+        condition: service_healthy
 
 volumes:
   postgres_data:

@@ -27,13 +27,14 @@ class Settings(BaseSettings):
 
     # Application
     app_name: str = "CYRVANTA"
-    app_version: str = "0.2.2"
+    app_version: str = "1.0.0"
     app_env: str = Field(default="development")  # development | test | staging | production
     log_level: str = Field(default="INFO")
     log_format: str = Field(default="json")
     api_host: str = Field(default="127.0.0.1")
     api_port: int = Field(default=8000, ge=1, le=65535)
     cors_origins: str = Field(default="http://localhost:3000,http://127.0.0.1:3000")
+    frontend_url: str = Field(default="http://localhost:3000")
 
     # Trading safety defaults (DEMO ONLY BY DEFAULT)
     trading_environment: TradingEnvironment = Field(default=TradingEnvironment.DEMO)
@@ -102,12 +103,24 @@ class Settings(BaseSettings):
     smtp_from_email: str = Field(default="noreply@cyrvanta.local")
     stripe_webhook_secret: str = Field(default="")
 
-    # IAM & Account Protection Controls
+    # IAM, Google OAuth & Account Protection Controls
     min_account_age: int = Field(default=18, ge=18, le=25)
     restricted_countries: str = Field(default="KP,IR,SY,CU")
     max_failed_login_attempts: int = Field(default=5, ge=3, le=20)
     login_lockout_minutes: int = Field(default=15, ge=1, le=1440)
     google_oauth_client_id: str = Field(default="")
+    google_oauth_client_secret: str = Field(default="")
+    google_oauth_redirect_uri: str = Field(default="http://localhost:8000/api/v1/auth/oauth/google/callback")
+
+    # TradingView Webhook & Distributed Scaling Infrastructure
+    tradingview_webhook_secret: str = Field(default="")
+    enable_redis_scaling: bool = Field(default=False)
+
+    # Explicit Pre-Launch Governance Sign-Off Flags (Cannot be self-certified by code)
+    legal_counsel_approved: bool = Field(default=False)
+    trademark_cleared: bool = Field(default=False)
+    commercial_data_license_active: bool = Field(default=False)
+    broker_soak_certified: bool = Field(default=False)
 
     @property
     def cors_origin_list(self) -> list[str]:

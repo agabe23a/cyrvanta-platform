@@ -23,11 +23,13 @@ from backend.api.routes import (
     strategies,
     trading,
     v22_intelligence,
+    v23_institutional,
     ws,
 )
 from backend.api.runtime import TradingRuntimeManager
 from backend.config import Settings, get_settings
 from backend.database.session import create_db_engine, create_session_factory, init_database
+from backend.infrastructure.scaling import DistributedScalingCoordinator
 from backend.notifications.dispatchers import NotificationDispatcher
 from backend.notifications.service import NotificationService
 from backend.observatory.monitor import SystemObservatory
@@ -56,13 +58,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await daemon.stop()
 
     app = FastAPI(
-        title=f"{cfg.app_name} Platform API",
+        title=f"{cfg.app_name} Institutional Trading Platform API",
         version=cfg.app_version,
         description=(
-            "CYRVANTA v2.2 — Institutional multi-market algorithmic trading platform "
-            "(DEMO mode, 6 strategies, 43 FX pairs, Multi-Provider Market/FX/Macro Failover, "
-            "WebSocket Streaming, 24/7 Headless Daemon, Verified Strategy Passport, "
-            "Regime Meta-Allocator, Monte Carlo Survival & Devil's Advocate Copilot)."
+            "CYRVANTA — Institutional multi-asset algorithmic trading intelligence platform "
+            "(112+ global instruments, Multi-Strategy A+/A/B Confluence Radar, Top Global Broker Hub "
+            "& Broker X-Ray, Cross-Asset Correlation Shield, Prop-Firm Shield, Trade Autopsy, "
+            "Google OAuth, TradingView Webhooks, WebSocket Streaming & Cryptographic Strategy Passport)."
         ),
         lifespan=lifespan,
     )
@@ -78,6 +80,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.notifications = NotificationService()
     app.state.dispatcher = NotificationDispatcher(cfg)
     app.state.observatory = SystemObservatory()
+    app.state.scaling = DistributedScalingCoordinator(
+        redis_url=cfg.redis_url,
+        enabled=cfg.enable_redis_scaling and cfg.app_env != "test",
+    )
     app.state.ws_hub = ws.WorkspaceWebSocketHub()
     app.state.bg_daemon = BackgroundTradingDaemon(app, interval_seconds=cfg.worker_interval_seconds)
 
@@ -133,5 +139,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(macro.router)
     app.include_router(ws.router)
     app.include_router(v22_intelligence.router)
+    app.include_router(v23_institutional.router)
 
     return app
