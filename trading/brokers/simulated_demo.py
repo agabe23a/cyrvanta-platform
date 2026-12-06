@@ -28,6 +28,7 @@ from shared.utilities.exceptions import (
     ExecutionError,
     LiveTradingBlockedError,
 )
+from shared.utilities.logging import get_logger
 from shared.utilities.time_utils import utc_now
 from trading.brokers.base import BrokerAdapter
 from trading.market_data.historical import (
@@ -38,6 +39,7 @@ from trading.market_data.historical import (
 from trading.market_data.multi_pair import generate_multi_pair_forex_m15
 from trading.market_data.symbol_mapper import BrokerSymbolMapper
 
+logger = get_logger(__name__)
 _DEFAULT_H4_CACHE: dict[tuple[str, int], list[OHLCVBar]] = {}
 
 
@@ -222,9 +224,41 @@ class SimulatedDemoBrokerAdapter(BrokerAdapter):
             pip_val = spec.pip_value_per_standard_lot(mark)
             pos.unrealized_pnl_usd = round(pips * pip_val * pos.volume_lots, 2)
 
+    def evaluate_sl_tp_triggers(self, symbol: str | None = None) -> list[str]:
+        """Auto-close any open positions whose Stop-Loss or Take-Profit was touched by the live tick."""
+        self._check_connection()
+        closed_ids: list[str] = []
+        for pos in list(self._positions.values()):
+            if symbol is not None and pos.symbol != symbol.upper().replace("/", ""):
+                continue
+            try:
+                tick = self.get_latest_tick(pos.symbol)
+            except Exception as exc:
+                logger.debug("SL/TP tick lookup skipped for %s: %s", pos.symbol, exc)
+                continue
+            exit_reason: str | None = None
+            if pos.side == OrderSide.BUY:
+                if pos.stop_loss is not None and tick.bid <= pos.stop_loss:
+                    exit_reason = "stop_loss_hit"
+                elif pos.take_profit is not None and tick.bid >= pos.take_profit:
+                    exit_reason = "take_profit_hit"
+            else:
+                if pos.stop_loss is not None and tick.ask >= pos.stop_loss:
+                    exit_reason = "stop_loss_hit"
+                elif pos.take_profit is not None and tick.ask <= pos.take_profit:
+                    exit_reason = "take_profit_hit"
+            if exit_reason is not None:
+                self.close_position(pos.position_id, reason=exit_reason)
+                closed_ids.append(pos.position_id)
+        return closed_ids
+
+    def _balance_digits(self) -> int:
+        return 4 if self._balance_usd < 500.0 else 2
+
     def get_account_snapshot(self, workspace_id: str = "default") -> AccountSnapshot:
+        digits = self._balance_digits()
         unrealized = sum(p.unrealized_pnl_usd for p in self._positions.values())
-        equity = round(self._balance_usd + unrealized, 2)
+        equity = round(self._balance_usd + unrealized, digits)
         if equity > self._high_water_mark_usd:
             self._high_water_mark_usd = equity
 
@@ -242,14 +276,14 @@ class SimulatedDemoBrokerAdapter(BrokerAdapter):
         return AccountSnapshot(
             workspace_id=workspace_id,
             environment=TradingEnvironment.DEMO,
-            balance_usd=round(self._balance_usd, 2),
+            balance_usd=round(self._balance_usd, digits),
             equity_usd=equity,
             margin_used_usd=margin_used,
-            free_margin_usd=round(max(0.0, equity - margin_used), 2),
-            start_of_day_equity_usd=round(self._start_of_day_equity_usd, 2),
-            high_water_mark_equity_usd=round(self._high_water_mark_usd, 2),
-            daily_realized_pnl_usd=round(self._daily_realized_pnl_usd, 2),
-            daily_unrealized_pnl_usd=round(unrealized, 2),
+            free_margin_usd=round(max(0.0, equity - margin_used), digits),
+            start_of_day_equity_usd=round(self._start_of_day_equity_usd, digits),
+            high_water_mark_equity_usd=round(self._high_water_mark_usd, digits),
+            daily_realized_pnl_usd=round(self._daily_realized_pnl_usd, digits),
+            daily_unrealized_pnl_usd=round(unrealized, digits),
             open_positions_count=len(self._positions),
             total_exposure_usd=round(total_exposure, 2),
             exposure_by_symbol_usd=exposure_by_symbol,
@@ -280,9 +314,10 @@ class SimulatedDemoBrokerAdapter(BrokerAdapter):
             fill_price = round(tick.bid - slip_price, spec.digits)
             slippage_pips = round((order.requested_price - fill_price) / spec.pip_size, 3)
 
-        half_commission = round((self._commission_per_lot * approved_lots) / 2.0, 2)
-        self._balance_usd = round(self._balance_usd - half_commission, 2)
-        self._daily_realized_pnl_usd = round(self._daily_realized_pnl_usd - half_commission, 2)
+        half_commission = round((self._commission_per_lot * approved_lots) / 2.0, 4)
+        digits = self._balance_digits()
+        self._balance_usd = round(self._balance_usd - half_commission, digits)
+        self._daily_realized_pnl_usd = round(self._daily_realized_pnl_usd - half_commission, digits)
 
         broker_order_id = f"DEMO-ORD-{uuid4().hex[:10].upper()}"
         position_id = f"DEMO-POS-{uuid4().hex[:10].upper()}"
@@ -350,12 +385,16 @@ class SimulatedDemoBrokerAdapter(BrokerAdapter):
             else (pos.entry_price - exit_price) / spec.pip_size
         )
         pip_val = spec.pip_value_per_standard_lot(exit_price)
-        gross_pnl = round(pips * pip_val * pos.volume_lots, 2)
-        exit_commission = round((self._commission_per_lot * pos.volume_lots) / 2.0, 2)
-        net_pnl = round(gross_pnl - pos.commission_usd - exit_commission, 2)
+        digits = self._balance_digits()
+        gross_pnl = round(pips * pip_val * pos.volume_lots, digits)
+        exit_commission = round((self._commission_per_lot * pos.volume_lots) / 2.0, 4)
+        net_pnl = round(gross_pnl - pos.commission_usd - exit_commission, digits)
 
-        self._balance_usd = round(self._balance_usd + gross_pnl - exit_commission, 2)
-        self._daily_realized_pnl_usd = round(self._daily_realized_pnl_usd + gross_pnl - exit_commission, 2)
+        self._balance_usd = round(self._balance_usd + gross_pnl - exit_commission, digits)
+        self._daily_realized_pnl_usd = round(
+            self._daily_realized_pnl_usd + gross_pnl - exit_commission,
+            digits,
+        )
         if self._balance_usd > self._high_water_mark_usd:
             self._high_water_mark_usd = self._balance_usd
 

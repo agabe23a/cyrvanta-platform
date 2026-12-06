@@ -7,6 +7,7 @@ import { TradingViewChart } from "@/components/charts/TradingViewChart";
 import { ExecutionOverlayChart } from "@/components/charts/ExecutionOverlayChart";
 import { CyrvantaLoader } from "@/components/motion/CyrvantaLoader";
 import { TapToTradeModal } from "@/components/trade/TapToTradeModal";
+import { useToast } from "@/components/common/ToastProvider";
 import { cyrvantaApi } from "@/services/apiClient";
 import { useAuth } from "@/hooks/useAuth";
 import { useUrlParam } from "@/hooks/useUrlParam";
@@ -14,8 +15,12 @@ import { useWorkspaceStream } from "@/hooks/useWorkspaceStream";
 
 export default function TradePage() {
   const { token, activeWorkspace } = useAuth();
+  const toast = useToast();
   const [symbol, setSymbol] = useUrlParam<string>("symbol", "EURUSD");
+  const [timeframe, setTimeframe] = useState<string>("M15");
   const [chartMode, setChartMode] = useState<"overlay" | "tradingview">("overlay");
+  const [pairSearch, setPairSearch] = useState("");
+  const [catFilter, setCatFilter] = useState<string>("all");
   const [tapModalOpen, setTapModalOpen] = useState(false);
   const [tapInitialInput, setTapInitialInput] = useState("");
   const stream = useWorkspaceStream(token, activeWorkspace?.id ?? null, [symbol]);
@@ -68,7 +73,7 @@ export default function TradePage() {
     try {
       const [instRes, barRes, alertRes, liveQ] = await Promise.all([
         cyrvantaApi.instruments(token, activeWorkspace.id),
-        cyrvantaApi.bars(token, activeWorkspace.id, symbol, "M15", 80),
+        cyrvantaApi.bars(token, activeWorkspace.id, symbol, timeframe, 120),
         cyrvantaApi.listAlerts(token, activeWorkspace.id),
         cyrvantaApi.liveQuoteFailover(token, activeWorkspace.id, symbol).catch(() => null),
       ]);
@@ -80,7 +85,7 @@ export default function TradePage() {
     } finally {
       setLoadingMarket(false);
     }
-  }, [token, activeWorkspace, symbol]);
+  }, [token, activeWorkspace, symbol, timeframe]);
 
   useEffect(() => {
     loadMarket().catch(() => {});
@@ -140,27 +145,61 @@ export default function TradePage() {
     }
   }
 
-  async function handleExecute() {
-    const prices = computeSlTpPrices();
-    if (!token || !activeWorkspace || !prices) return;
+  async function executeOrderForSide(targetSide: "buy" | "sell") {
+    if (!liveTick || !token || !activeWorkspace) return;
+    const pipSize =
+      Number(liveTick.pip_size) > 0
+        ? Number(liveTick.pip_size)
+        : symbol.endsWith("JPY")
+          ? 0.01
+          : 0.0001;
+    const digits = pipSize >= 1 ? 2 : pipSize >= 0.1 ? 2 : pipSize >= 0.01 ? 3 : 5;
+    const ref = targetSide === "buy" ? liveTick.ask : liveTick.bid;
+    const sl = Number((targetSide === "buy" ? ref - slPips * pipSize : ref + slPips * pipSize).toFixed(digits));
+    const tp = Number((targetSide === "buy" ? ref + tpPips * pipSize : ref - tpPips * pipSize).toFixed(digits));
+    setSide(targetSide);
     setBusy(true);
     setError(null);
     try {
       const res = await cyrvantaApi.submitOrder(token, activeWorkspace.id, {
         symbol,
-        side,
+        side: targetSide,
         order_type: orderType,
-        stop_loss: prices.stop_loss,
-        take_profit: prices.take_profit,
+        stop_loss: sl,
+        take_profit: tp,
         trailing_stop: trailingStop,
       });
       setResult(res);
+      if (res.risk_approval?.approved) {
+        toast.success(
+          `${targetSide.toUpperCase()} ${symbol} filled (${res.execution?.filled_lots ?? 0} lots @ ${res.execution?.fill_price ?? ref})`,
+          "Order Executed (DEMO)",
+        );
+      } else {
+        const reasons = (res.risk_approval?.rejection_reasons ?? []).join(" | ") || "Blocked by server-side Risk Engine.";
+        setError(reasons);
+        toast.notApplied(reasons, "Risk Rule Rejected Order");
+      }
     } catch (e: any) {
       setError(e?.message || "Order submission failed.");
     } finally {
       setBusy(false);
     }
   }
+
+  async function handleExecute() {
+    await executeOrderForSide(side);
+  }
+
+  const filteredInstruments = React.useMemo(() => {
+    const q = pairSearch.trim().toLowerCase();
+    return instruments.filter((i: any) => {
+      const cat = i.asset_class === "forex" ? i.forex_category : i.asset_class;
+      if (catFilter !== "all" && cat !== catFilter) return false;
+      if (q && !String(i.canonical_symbol).toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }, [instruments, pairSearch, catFilter]);
 
   return (
     <AppShell
@@ -193,7 +232,7 @@ export default function TradePage() {
             </span>
           </div>
           {loadingMarket && bars.length === 0 ? (
-            <CyrvantaLoader label={`Fetching live ${symbol} M15 candles & multi-provider failover quote...`} />
+            <CyrvantaLoader label={`Fetching live ${symbol} ${timeframe} candles & multi-provider failover quote...`} />
           ) : chartMode === "overlay" ? (
             <ExecutionOverlayChart
               symbol={symbol}
@@ -206,8 +245,72 @@ export default function TradePage() {
               height={420}
             />
           ) : (
-            <TradingViewChart symbol={symbol} timeframe="M15" bars={bars} height={440} />
+            <TradingViewChart
+              symbol={symbol}
+              timeframe={timeframe}
+              bars={bars}
+              height={480}
+              onSymbolSelect={setSymbol}
+              onTimeframeChange={setTimeframe}
+            />
           )}
+
+          {/* Chart-Linked Quick Execution & Scalp Preset Bar */}
+          <div
+            style={{
+              marginTop: 10,
+              paddingTop: 10,
+              borderTop: "1px solid var(--cy-border-subtle)",
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+              flexWrap: "wrap",
+              gap: 8,
+            }}
+          >
+            <div style={{ display: "flex", gap: 5, flexWrap: "wrap", alignItems: "center" }}>
+              <span style={{ fontSize: 11, color: "var(--cy-text-secondary)", marginRight: 2 }}>Presets:</span>
+              {[
+                { label: "Scalp 8/16p", sl: 8, tp: 16 },
+                { label: "Fast 12/24p", sl: 12, tp: 24 },
+                { label: "Intraday 25/55p", sl: 25, tp: 55 },
+                { label: "Swing 50/120p", sl: 50, tp: 120 },
+              ].map((p) => (
+                <button
+                  key={p.label}
+                  type="button"
+                  className={`cy-btn ${slPips === p.sl && tpPips === p.tp ? "cy-btn-primary" : "cy-btn-secondary"}`}
+                  style={{ padding: "4px 8px", fontSize: 11 }}
+                  onClick={() => {
+                    setSlPips(p.sl);
+                    setTpPips(p.tp);
+                  }}
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
+            <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+              <button
+                type="button"
+                disabled={busy || !liveTick}
+                className="cy-btn cy-btn-buy"
+                style={{ padding: "6px 12px", fontSize: 12 }}
+                onClick={() => executeOrderForSide("buy")}
+              >
+                Instant BUY {symbol}
+              </button>
+              <button
+                type="button"
+                disabled={busy || !liveTick}
+                className="cy-btn cy-btn-sell"
+                style={{ padding: "6px 12px", fontSize: 12 }}
+                onClick={() => executeOrderForSide("sell")}
+              >
+                Instant SELL {symbol}
+              </button>
+            </div>
+          </div>
         </div>
 
         <div className="cy-card" style={{ display: "flex", flexDirection: "column", gap: 11 }}>
@@ -233,12 +336,35 @@ export default function TradePage() {
 
           <div>
             <label style={{ fontSize: 11.5, color: "var(--cy-text-secondary)", display: "block", marginBottom: 4 }}>
-              Instrument ({instruments.length} Broker-Available Pairs)
+              Instrument ({filteredInstruments.length}/{instruments.length} Broker-Available)
             </label>
+            <div style={{ display: "flex", gap: 6, marginBottom: 6 }}>
+              <input
+                className="cy-input"
+                style={{ padding: "6px 9px", fontSize: 12 }}
+                placeholder="Search e.g. XAUUSD, US100, BTC..."
+                value={pairSearch}
+                onChange={(e) => setPairSearch(e.target.value)}
+              />
+              <select
+                className="cy-select"
+                style={{ width: 120, padding: "6px 7px", fontSize: 11.5 }}
+                value={catFilter}
+                onChange={(e) => setCatFilter(e.target.value)}
+              >
+                <option value="all">All Assets</option>
+                <option value="major">FX Majors</option>
+                <option value="minor">FX Crosses</option>
+                <option value="exotic">FX Exotics</option>
+                <option value="commodities">Metals / Oil</option>
+                <option value="indices">Indices</option>
+                <option value="digital_assets">Crypto</option>
+              </select>
+            </div>
             <select className="cy-select" value={symbol} onChange={(e) => setSymbol(e.target.value)}>
-              {(instruments.length ? instruments : [{ canonical_symbol: "EURUSD", forex_category: "major" }]).map((i: any) => (
+              {(filteredInstruments.length ? filteredInstruments : [{ canonical_symbol: symbol, forex_category: "major" }]).map((i: any) => (
                 <option key={i.canonical_symbol} value={i.canonical_symbol}>
-                  {i.canonical_symbol} ({i.forex_category})
+                  {i.canonical_symbol} ({i.asset_class && i.asset_class !== "forex" ? i.asset_class : i.forex_category})
                 </option>
               ))}
             </select>
@@ -485,6 +611,7 @@ export default function TradePage() {
               onClick={async () => {
                 if (!token || !activeWorkspace) return;
                 await cyrvantaApi.evaluateAlerts(token, activeWorkspace.id);
+                toast.info("Evaluated armed price & spread alerts against live feed.");
                 await loadMarket();
               }}
             >
@@ -516,6 +643,7 @@ export default function TradePage() {
                   threshold: Number(alertThreshold) || (tick ? tick.mid : 1.09),
                   note: alertNote,
                 });
+                toast.success(`Price alert armed on ${symbol}.`, "Alert Created");
                 setAlertThreshold("");
                 setAlertNote("");
                 await loadMarket();

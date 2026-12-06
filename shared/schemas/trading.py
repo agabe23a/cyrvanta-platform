@@ -61,6 +61,7 @@ class RiskLimitsUpdateRequest(BaseModel):
     min_risk_reward: float | None = Field(default=None, ge=1.0, le=10.0)
     max_spread_pips: float | None = Field(default=None, gt=0.0, le=100.0)
     max_data_age_seconds: int | None = Field(default=None, ge=5, le=600)
+    duplicate_cooldown_seconds: int | None = Field(default=None, ge=0, le=86400)
     account_lot_mode: AccountLotMode | None = None
     adaptive_micro_sizing: bool | None = None
     economic_blackout_enabled: bool | None = None
@@ -158,6 +159,10 @@ class BotConfigUpdateRequest(BaseModel):
     respect_session_filter: bool | None = None
     respect_economic_blackout: bool | None = None
     min_signal_quality: float | None = Field(default=None, ge=40.0, le=95.0)
+    scalping_mode_enabled: bool | None = None
+    strict_a_plus_only: bool | None = None
+    max_trades_per_day: int | None = Field(default=None, ge=1, le=50)
+    auto_scalp_burst_on_a_plus: bool | None = None
     magic_number: int | None = Field(default=None, ge=1, le=99999999)
     max_slippage_pips: float | None = Field(default=None, ge=0.1, le=15.0)
     position_management: dict[str, Any] | None = None

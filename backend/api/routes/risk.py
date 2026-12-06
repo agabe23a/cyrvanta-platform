@@ -110,9 +110,12 @@ def update_risk_limits(
 
     rt.risk_engine.limits = validated
     if workspace.risk_config is not None:
+        from enum import Enum
+
         for field_name, value in updates.items():
             if hasattr(workspace.risk_config, field_name):
-                setattr(workspace.risk_config, field_name, value)
+                coerced = value.value if isinstance(value, Enum) else value
+                setattr(workspace.risk_config, field_name, coerced)
         db.commit()
 
     record_security_audit(

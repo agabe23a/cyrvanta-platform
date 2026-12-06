@@ -486,9 +486,32 @@ def run_bot_cycle(
     report = rt.bot_orchestrator.run_cycle()
     for p in rt.bot_orchestrator.list_proposals(only_pending=True):
         upsert_proposal(db, p)
-    if report.autonomous_orders_submitted > 0 or report.position_adjustments > 0:
-        request.app.state.runtime_manager.persist_broker_state(db, rt)
-        request.app.state.runtime_manager.persist_intelligence_state(db, rt)
+    mgr = request.app.state.runtime_manager
+    sl_tp_closed = rt.bot_orchestrator.drain_sl_tp_closed_ids()
+    for closed_pid in sl_tp_closed:
+        mgr.record_close_outcome(db, rt, workspace, position_id=closed_pid)
+    auto_events = rt.bot_orchestrator.drain_executed_events()
+    for ord_req, app_res, exec_rep, audit_rec in auto_events:
+        mgr.record_order_outcome(
+            db,
+            rt,
+            workspace,
+            order=ord_req,
+            approval=app_res,
+            report=exec_rep,
+            audit=audit_rec,
+            event_type="bot_autonomous_order",
+            summary=f"Bot {ord_req.symbol} {ord_req.side.value.upper()}",
+            position_id_hint=exec_rep.position_id,
+        )
+    if (
+        report.autonomous_orders_submitted > 0
+        or report.position_adjustments > 0
+        or sl_tp_closed
+        or auto_events
+    ):
+        mgr.persist_broker_state(db, rt)
+        mgr.persist_intelligence_state(db, rt)
     record_security_audit(
         db,
         action="trading.bot.cycle",

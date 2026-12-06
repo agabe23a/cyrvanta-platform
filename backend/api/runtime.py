@@ -29,7 +29,7 @@ from backend.database.runtime_store import (
     save_simulated_broker_state,
     save_specialist_desks_state,
 )
-from shared.constants.markets import ALL_GLOBAL_INSTRUMENTS, AutonomyMode, TradingEnvironment
+from shared.constants.markets import ALL_GLOBAL_INSTRUMENTS, AccountLotMode, AutonomyMode, TradingEnvironment
 from trading.analytics.journal import TradingIntelligenceJournal
 from trading.analytics.metrics import AnalyticsEngine
 from trading.analytics.passport import VerifiedPassportLedger
@@ -418,7 +418,10 @@ class TradingRuntimeManager:
                 min_risk_reward=risk_config.min_risk_reward,
                 max_spread_pips=risk_config.max_spread_pips,
                 max_data_age_seconds=risk_config.max_data_age_seconds,
+                duplicate_cooldown_seconds=risk_config.duplicate_cooldown_seconds,
                 account_currency=risk_config.account_currency,
+                account_lot_mode=AccountLotMode(risk_config.account_lot_mode),
+                adaptive_micro_sizing=risk_config.adaptive_micro_sizing,
                 drawdown_throttle_enabled=risk_config.drawdown_throttle_enabled,
                 drawdown_throttle_trigger_pct=risk_config.drawdown_throttle_trigger_pct,
                 drawdown_throttle_min_scale_pct=risk_config.drawdown_throttle_min_scale_pct,

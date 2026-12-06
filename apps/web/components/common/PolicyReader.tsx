@@ -272,9 +272,6 @@ export function PolicyReader({ initialKey = "terms_of_service" }: { initialKey?:
                 <span className="cy-badge cy-badge-amber">
                   {doc.status.replaceAll("_", " ")}
                 </span>
-                <span style={{ fontSize: 11.5, color: "var(--cy-text-secondary)" }}>
-                  {doc.word_count} words · <code>{doc.doc_path}</code>
-                </span>
               </div>
               <span style={{ fontSize: 11.5, color: "#4ADE80", display: "inline-flex", alignItems: "center", gap: 5 }}>
                 <ShieldCheck size={13} /> Served Live From Policy Source

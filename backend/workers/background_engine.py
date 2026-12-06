@@ -93,21 +93,35 @@ class BackgroundTradingDaemon:
                         except Exception as exc:
                             logger.debug("Daemon alert tick error on %s: %s", sym, exc)
 
-                    # 2. Run armed bot cycles OR stand-alone open-position BE/Trailing management
+                    # 2. Run armed bot cycles OR stand-alone open-position BE/Trailing + SL/TP management
                     ws_dirty = False
                     cut_closed_ids: list[str] = []
+                    auto_exec_events: list[tuple[Any, Any, Any, Any]] = []
                     if rt.bot_orchestrator.config.enabled:
                         rep = rt.bot_orchestrator.run_cycle()
                         bot_cycles += 1
                         pos_adjustments += rep.position_adjustments
+                        cut_closed_ids.extend(rt.bot_orchestrator.drain_sl_tp_closed_ids())
+                        auto_exec_events.extend(rt.bot_orchestrator.drain_executed_events())
                         if (
                             rep.autonomous_orders_submitted > 0
                             or rep.position_adjustments > 0
                             or rep.proposals_staged > 0
+                            or cut_closed_ids
+                            or auto_exec_events
                         ):
                             ws_dirty = True
                     else:
                         if rt.broker.health_check():
+                            if hasattr(rt.broker, "evaluate_sl_tp_triggers"):
+                                try:
+                                    hit_ids = rt.broker.evaluate_sl_tp_triggers()
+                                    if hit_ids:
+                                        pos_adjustments += len(hit_ids)
+                                        cut_closed_ids.extend(hit_ids)
+                                        ws_dirty = True
+                                except Exception as exc:
+                                    logger.debug("Daemon SL/TP check skipped: %s", exc)
                             open_positions = rt.broker.get_open_positions()
                             for pos in open_positions:
                                 try:
@@ -157,6 +171,20 @@ class BackgroundTradingDaemon:
 
                             with factory() as db:
                                 ws_row = db.get(WorkspaceModel, ws_id)
+                                if ws_row is not None and auto_exec_events:
+                                    for ord_req, app_res, exec_rep, audit_rec in auto_exec_events:
+                                        runtime_mgr.record_order_outcome(
+                                            db,
+                                            rt,
+                                            ws_row,
+                                            order=ord_req,
+                                            approval=app_res,
+                                            report=exec_rep,
+                                            audit=audit_rec,
+                                            event_type="bot_autonomous_order",
+                                            summary=f"Bot {ord_req.symbol} {ord_req.side.value.upper()}",
+                                            position_id_hint=exec_rep.position_id,
+                                        )
                                 if ws_row is not None and cut_closed_ids:
                                     for pid in cut_closed_ids:
                                         runtime_mgr.record_close_outcome(

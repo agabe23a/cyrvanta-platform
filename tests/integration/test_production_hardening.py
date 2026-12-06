@@ -278,3 +278,100 @@ def test_risk_guardrails_persist_across_restart_and_cloud_mt5_preview(tmp_path: 
     assert limits2["max_consecutive_losses"] == 2
     assert limits2["loss_streak_pause_minutes"] == 45
     assert acct.equity_usd > 0
+
+
+def test_micro_10_usd_nano_scalp_auto_tp_and_bot_controls(tmp_path: Path) -> None:
+    db_file = tmp_path / "nano_scalp.db"
+    settings = Settings(
+        app_env="test",
+        database_url=f"sqlite:///{db_file}",
+        enable_background_worker=False,
+    )
+    app = create_app(settings)
+    client = TestClient(app)
+
+    client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": "nano_scalp@cyrvanta.demo",
+            "full_name": "Micro Scalper",
+            "password": "StrongPassword!2026",
+            "workspace_name": "Nano Desk",
+            "age": 30,
+            "country_code": "US",
+            "accept_required_policies": True,
+        },
+    )
+    tok = client.post(
+        "/api/v1/auth/login",
+        json={"email": "nano_scalp@cyrvanta.demo", "password": "StrongPassword!2026"},
+    ).json()["access_token"]
+    headers = {"Authorization": f"Bearer {tok}"}
+    ws_id = client.get("/api/v1/workspaces", headers=headers).json()[0]["id"]
+
+    # Configure $10 capital, Nano 1-unit lot mode & Bot Scalping guardrails
+    assert (
+        client.put(
+            f"/api/v1/workspaces/{ws_id}/trading/demo-capital",
+            headers=headers,
+            json={"balance_usd": 10.0, "adaptive_micro_sizing": True},
+        ).status_code
+        == 200
+    )
+    upd = client.put(
+        f"/api/v1/workspaces/{ws_id}/risk/limits",
+        headers=headers,
+        json={
+            "account_lot_mode": "nano",
+            "adaptive_micro_sizing": True,
+            "max_per_trade_pct": 1.5,
+            "max_daily_loss_pct": 3.5,
+            "max_drawdown_pct": 10.0,
+            "duplicate_cooldown_seconds": 60,
+        },
+    )
+    assert upd.status_code == 200
+    assert upd.json()["limits"]["account_lot_mode"] == "nano"
+
+    bot_upd = client.put(
+        f"/api/v1/workspaces/{ws_id}/trading/bot/config",
+        headers=headers,
+        json={"scalping_mode_enabled": True, "strict_a_plus_only": True, "max_trades_per_day": 10},
+    )
+    assert bot_upd.status_code == 200
+    assert bot_upd.json()["config"]["scalping_mode_enabled"] is True
+    assert bot_upd.json()["config"]["max_trades_per_day"] == 10
+
+    # Place a $10 Nano BUY order on EURUSD (SL 15p, TP 30p) and verify TP trigger closes & feeds ledger cleanly
+    rt = app.state.runtime_manager._runtimes[ws_id]
+    t0 = rt.broker.get_latest_tick("EURUSD")
+    order_res = client.post(
+        f"/api/v1/workspaces/{ws_id}/trading/orders",
+        headers=headers,
+        json={
+            "symbol": "EURUSD",
+            "side": "buy",
+            "order_type": "market",
+            "stop_loss": round(t0.ask - 0.0015, 5),
+            "take_profit": round(t0.ask + 0.0030, 5),
+        },
+    )
+    assert order_res.status_code == 200
+    assert order_res.json()["risk_approval"]["approved"] is True
+    assert 0 < order_res.json()["execution"]["filled_lots"] <= 0.001
+
+    # Advance simulated price beyond TP and trigger bot cycle -> auto-closes position with positive micro PnL
+    rt.broker.set_market_price("EURUSD", round(t0.ask + 0.0040, 5), spread_pips=0.8)
+    cyc = client.post(f"/api/v1/workspaces/{ws_id}/trading/bot/cycle", headers=headers)
+    assert cyc.status_code == 200
+    pos_after = client.get(f"/api/v1/workspaces/{ws_id}/trading/positions", headers=headers).json()
+    assert pos_after["count"] == 0
+    snap_after = client.get(f"/api/v1/workspaces/{ws_id}/trading/status", headers=headers).json()["account"]
+    assert snap_after["balance_usd"] > 10.0
+
+    # Reboot app on same SQLite DB and verify account_lot_mode='nano' & micro balance persisted
+    app2 = create_app(settings)
+    client2 = TestClient(app2)
+    lim2 = client2.get(f"/api/v1/workspaces/{ws_id}/risk/status", headers=headers).json()["limits"]
+    assert lim2["account_lot_mode"] == "nano"
+    assert lim2["duplicate_cooldown_seconds"] == 60

@@ -5,11 +5,13 @@ import { ShieldCheck, Trash2, Sparkles } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
 import { EmergencyStopPanel } from "@/components/risk/EmergencyStopPanel";
 import { CyrvantaLoader } from "@/components/motion/CyrvantaLoader";
+import { useToast } from "@/components/common/ToastProvider";
 import { cyrvantaApi } from "@/services/apiClient";
 import { useAuth } from "@/hooks/useAuth";
 
 export default function RiskCentrePage() {
   const { token, activeWorkspace } = useAuth();
+  const toast = useToast();
   const [risk, setRisk] = useState<any>(null);
   const [audits, setAudits] = useState<any[]>([]);
   const [guardrails, setGuardrails] = useState<any[]>([]);
@@ -429,20 +431,25 @@ export default function RiskCentrePage() {
               className="cy-btn cy-btn-primary"
               style={{ width: "100%", marginTop: 12 }}
               onClick={async () => {
-                if (!token || !activeWorkspace) return;
-                await cyrvantaApi.updateRiskLimits(token, activeWorkspace.id, {
-                  max_per_trade_pct: maxTradePct,
-                  max_daily_loss_pct: maxDailyPct,
-                  max_drawdown_pct: maxDdPct,
-                  max_total_open_risk_pct: maxOpenRiskPct,
-                  drawdown_throttle_trigger_pct: throttleTriggerPct,
-                  drawdown_throttle_min_scale_pct: throttleMinScalePct,
-                  max_consecutive_losses: maxConsecLosses,
-                  loss_streak_pause_minutes: lossPauseMinutes,
-                  account_currency: accountCurrency,
-                });
-                setMsg("Server-side risk limits & guardrails updated and audited.");
-                await load();
+                  if (!token || !activeWorkspace) return;
+                  if (maxTradePct <= 0 || maxTradePct > 5 || maxDailyPct <= 0 || maxDailyPct > 15 || maxDdPct < 2 || maxDdPct > 30) {
+                    toast.notApplied("Limits not applied: Per-Trade max 5%, Daily Loss max 15%, Max DD 2%–30%.");
+                    return;
+                  }
+                  await cyrvantaApi.updateRiskLimits(token, activeWorkspace.id, {
+                    max_per_trade_pct: maxTradePct,
+                    max_daily_loss_pct: maxDailyPct,
+                    max_drawdown_pct: maxDdPct,
+                    max_total_open_risk_pct: maxOpenRiskPct,
+                    drawdown_throttle_trigger_pct: throttleTriggerPct,
+                    drawdown_throttle_min_scale_pct: throttleMinScalePct,
+                    max_consecutive_losses: maxConsecLosses,
+                    loss_streak_pause_minutes: lossPauseMinutes,
+                    account_currency: accountCurrency,
+                  });
+                  setMsg("Server-side risk limits & guardrails updated and audited.");
+                  toast.success("Server-side risk limits & guardrails updated.", "Risk Limits Applied");
+                  await load();
               }}
             >
               Save Audited Risk Limits

@@ -2,6 +2,19 @@
 
 All notable changes to the CYRVANTA platform are documented in this file.
 
+## [1.2.3] — 2026-12-06 — Final Algo Audit, Demo SL/TP Execution, Bot Sync, Global Toasts, 112-Asset TradingView & Responsive Landing
+
+### Fixed — Critical Algo-Trading & Persistence Bugs
+- **Automated Demo SL/TP Execution & $10 Nano Precision (`trading/brokers/simulated_demo.py`)**: Added `evaluate_sl_tp_triggers()` on `SimulatedDemoBrokerAdapter` (invoked inside `AutomationBotOrchestrator.run_cycle()` and `BackgroundTradingDaemon.run_once()`) so Stop-Loss and Take-Profit levels auto-execute on live ticks and feed closed outcomes into `RecordCloseOutcome`, while preserving 4-decimal micro-balance precision on accounts under `$500` (`$10 → $100` scalping).
+- **Autonomous Bot Order & SL/TP Lifecycle Sync (`trading/execution/bot_runner.py`, `trading.py`, `background_engine.py`)**: Queued executed autonomous orders & SL/TP closures via `drain_executed_events()` / `drain_sl_tp_closed_ids()` into `TradingRuntimeManager.record_order_outcome()` / `record_close_outcome()`, fixed hardcoded `DEMO` environment to follow workspace `allow_live_trading`, and authorized all 8 strategies on `AUTONOMOUS` switch.
+- **Lot Mode & Cooldown DB Persistence (`models.py`, `runtime.py`, `risk.py`, Alembic `a517e0f85b72`)**: Added `account_lot_mode`, `adaptive_micro_sizing`, and `duplicate_cooldown_seconds` to `RiskConfigModel` with Enum coercion and Alembic revision `a517e0f85b72_risk_config_lot_mode_and_cooldown.py`.
+
+### Added — Scalping Guardrails, Global Toasts, Full TradingView & Landing Polish
+- **Settings Hub Scaling, Risk % & Strict Scalp Controls (`settings/page.tsx`, `bot_runner.py`, `shared/schemas/trading.py`)**: Added `scalping_mode_enabled`, `strict_a_plus_only`, `max_trades_per_day`, **Strict Never-Blow-Account Fortress** / **$10–$100 Micro-Scalp (Nano)** presets, and server-synced `Account Lot Mode` + `Risk / Daily / Max DD %` controls in Settings Hub.
+- **Global Professional Toast Notification System (`ToastProvider.tsx`, `layout.tsx`, `apiClient.ts`, `trade`, `risk`, `radar`)**: Built an accessible top-right toast stack catching API/validation failures, `"Change Not Applied"` notices, Risk Engine rejections, and applied confirmations across the entire app.
+- **TradingView 112+ Multi-Asset Upgrade & `/trade` Quick Controls (`TradingViewChart.tsx`, `trade/page.tsx`)**: Added `resolveTradingViewSymbol()` mapping FX, Metals, Oil, Indices & Crypto (`OANDA:XAUUSD`, `OANDA:NAS100USD`, `TVC:USOIL`, `COINBASE:BTCUSD`, etc.), enabled drawing tools, 24-symbol watchlist, RSI/EMA/MACD studies, searchable 112-asset category filter, multi-timeframe switching (`M1–D1`), scalp pip presets, and in-chart `Instant BUY / SELL` bar.
+- **Legal Word-Count Removal & Responsive Landing Footer (`PolicyReader.tsx`, `page.tsx`, `AppShell.tsx`)**: Removed `word_count` and internal `doc_path` display from `/legal`, trimmed verbose Landing copy, added responsive mobile navbar toggle, and added an Institutional Footer with Quick Navigation, Legal links, copyable Desk Contact (`support@cyrvanta.io`), and Community links.
+
 ## [1.2.2] — 2026-12-05 — Lifecycle Unification, Cloud MT5 Wiring, Risk Guardrails Persistence & UI Polish (P0–P3)
 
 ### Fixed — P0 Auth & Broker Wiring

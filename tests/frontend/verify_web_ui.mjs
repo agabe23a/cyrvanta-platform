@@ -205,6 +205,14 @@ test("Blind-Spot Closure #13: Overlay Chart, Multi-Symbol WS, A+ Push/PWA, Email
   assert.match(readWeb("app/account/page.tsx"), /CyrvantaLoader/, "/account must use CyrvantaLoader");
   assert.match(readWeb("app/account/page.tsx"), /href="\/settings"/, "/account must link to Settings Hub");
   assert.match(readWeb("app/settings/page.tsx"), /cloud_mt5_demo/, "/settings must expose Cloud MT5 Demo");
+  assert.match(readWeb("app/settings/page.tsx"), /scalping_mode_enabled/, "/settings must expose scalping controls");
+  assert.match(readWeb("app/layout.tsx"), /ToastProvider/, "Root layout must mount global ToastProvider");
+  assert.match(readWeb("services/apiClient.ts"), /pushToast/, "apiClient must dispatch global error toasts");
+  assert.match(readWeb("components/charts/TradingViewChart.tsx"), /OANDA:XAUUSD/, "TradingView must map metals/indices/crypto");
+  assert.match(readWeb("components/charts/TradingViewChart.tsx"), /watchlist/, "TradingView must enable multi-asset watchlist");
+  assert.equal(readWeb("components/common/PolicyReader.tsx").includes("doc.word_count"), false, "Legal PolicyReader must not render word counts");
+  assert.match(readWeb("app/page.tsx"), /cy-pub-mobile-btn/, "Landing page must include responsive mobile navbar toggle");
+  assert.match(readWeb("app/page.tsx"), /footer-contact/, "Landing page must include institutional footer & quick nav");
   // Ensure zero unprofessional / internal milestone or stale rule-count jargon remains in UI source
   const forbidden = [
     "Rival Innovation #",

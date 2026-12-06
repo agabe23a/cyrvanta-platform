@@ -208,7 +208,7 @@ export function AppShell({
             Sign in to Access CYRVANTA Workspace
           </h1>
           <p style={{ color: "var(--cy-text-secondary)", fontSize: 13, marginBottom: 20, lineHeight: 1.5 }}>
-            All 6 strategies, multi-provider real data failover, CYRVANTA Radar, Monte Carlo Lab,
+            All 8 strategies, multi-provider real data failover, CYRVANTA Radar, Monte Carlo Lab,
             and Risk Centre operate inside an isolated, authenticated <strong>DEMO</strong> workspace.
           </p>
           {demoErr && (

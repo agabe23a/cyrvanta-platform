@@ -3,37 +3,61 @@
  * Never embeds provider API keys or broker secrets in client bundles.
  */
 
+import { pushToast } from "@/components/common/ToastProvider";
+
 export const API_BASE_URL =
   process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, "") ?? "http://127.0.0.1:8000";
 
 export interface ApiErrorShape {
-  detail?: string;
+  detail?: string | Array<{ msg?: string; loc?: Array<string | number> }>;
   error?: { code?: string; message?: string };
 }
 
 export async function apiFetch<T = any>(
   path: string,
-  options: RequestInit & { token?: string | null } = {},
+  options: RequestInit & { token?: string | null; silent?: boolean } = {},
 ): Promise<T> {
-  const { token, headers, ...rest } = options;
-  const res = await fetch(`${API_BASE_URL}${path}`, {
-    ...rest,
-    headers: {
-      "Content-Type": "application/json",
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      ...(headers ?? {}),
-    },
-    cache: "no-store",
-  });
+  const { token, headers, silent, ...rest } = options;
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE_URL}${path}`, {
+      ...rest,
+      headers: {
+        "Content-Type": "application/json",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(headers ?? {}),
+      },
+      cache: "no-store",
+    });
+  } catch (networkErr: any) {
+    const netMsg = networkErr?.message || "Unable to reach CYRVANTA backend API.";
+    if (!silent && typeof window !== "undefined") {
+      pushToast({ kind: "error", title: "Connection Error", message: netMsg });
+    }
+    throw new Error(netMsg);
+  }
 
   if (!res.ok) {
     let msg = `Request failed (${res.status})`;
     try {
       const body = (await res.json()) as ApiErrorShape;
-      msg = body.detail || body.error?.message || msg;
+      if (Array.isArray(body.detail)) {
+        msg = body.detail
+          .map((d) => `${Array.isArray(d.loc) ? `${d.loc.slice(-1)[0]}: ` : ""}${d.msg || "invalid value"}`)
+          .join("; ");
+      } else {
+        msg = body.detail || body.error?.message || msg;
+      }
     } catch {
       const txt = await res.text();
       if (txt) msg = txt;
+    }
+    if (!silent && typeof window !== "undefined") {
+      pushToast({
+        kind: res.status === 400 || res.status === 422 ? "warning" : "error",
+        title: res.status === 400 || res.status === 422 ? "Action Not Applied" : `Request Failed (${res.status})`,
+        message: msg,
+      });
     }
     throw new Error(msg);
   }
@@ -66,10 +90,11 @@ export interface WorkspaceItem {
 }
 
 export const cyrvantaApi = {
-  health: () => apiFetch<{ status: string; version: string; trading_environment: string }>("/health"),
+  health: () => apiFetch<{ status: string; version: string; trading_environment: string }>("/health", { silent: true }),
   readiness: () =>
     apiFetch<{ status: string; database: string; broker_adapter: string; live_trading_allowed: boolean }>(
       "/health/ready",
+      { silent: true },
     ),
   policies: () => apiFetch<any>("/api/v1/policies"),
   policyDocument: (policyKey: string) =>
@@ -95,6 +120,7 @@ export const cyrvantaApi = {
     apiFetch<any>("/api/v1/calculator/position-size", {
       method: "POST",
       body: JSON.stringify(body),
+      silent: true,
     }),
   subscriptionPlans: () => apiFetch<{ billing_active: boolean; plans: any[] }>("/api/v1/subscriptions/plans"),
 
@@ -431,9 +457,10 @@ export const cyrvantaApi = {
   liveQuoteFailover: (token: string, wsId: string, symbol: string) =>
     apiFetch<any>(`/api/v1/workspaces/${wsId}/market-data/live-quote/${encodeURIComponent(symbol)}`, {
       token,
+      silent: true,
     }),
   fredMacro: (token: string, wsId: string) =>
-    apiFetch<any>(`/api/v1/workspaces/${wsId}/macro/fred`, { token }),
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/macro/fred`, { token, silent: true }),
   strategyPassport: (token: string, wsId: string) =>
     apiFetch<any>(`/api/v1/workspaces/${wsId}/passport`, { token }),
   verifyPassport: (passportId: string) =>

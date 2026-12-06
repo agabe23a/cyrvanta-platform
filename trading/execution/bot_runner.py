@@ -25,6 +25,10 @@ class BotAutomationConfig(BaseModel):
     respect_session_filter: bool = False
     respect_economic_blackout: bool = True
     min_signal_quality: float = Field(default=60.0, ge=40.0, le=95.0)
+    scalping_mode_enabled: bool = False
+    strict_a_plus_only: bool = True
+    max_trades_per_day: int = Field(default=8, ge=1, le=50)
+    auto_scalp_burst_on_a_plus: bool = False
     magic_number: int = Field(default=202601, ge=1, le=99999999)
     max_slippage_pips: float = Field(default=1.5, ge=0.1, le=15.0)
     position_management: PositionManagementConfig = Field(default_factory=PositionManagementConfig)
@@ -85,6 +89,19 @@ class AutomationBotOrchestrator:
         self.position_manager = position_manager or LivePositionManager(self.config.position_management)
         self._proposals: dict[str, PendingTradeProposal] = {}
         self._cycle_history: list[BotCycleReport] = []
+        self._pending_executed_events: list[tuple[OrderRequest, Any, Any, Any]] = []
+        self._pending_sl_tp_closed_ids: list[str] = []
+        self._auto_trades_by_day: dict[str, int] = {}
+
+    def drain_executed_events(self) -> list[tuple[OrderRequest, Any, Any, Any]]:
+        events = list(self._pending_executed_events)
+        self._pending_executed_events.clear()
+        return events
+
+    def drain_sl_tp_closed_ids(self) -> list[str]:
+        ids = list(self._pending_sl_tp_closed_ids)
+        self._pending_sl_tp_closed_ids.clear()
+        return ids
 
     def update_config(self, patch: dict[str, Any]) -> BotAutomationConfig:
         data = self.config.model_dump()
@@ -138,6 +155,11 @@ class AutomationBotOrchestrator:
         if prop.status != "pending":
             raise ValueError(f"Proposal '{proposal_id}' is already {prop.status}.")
 
+        active_env = (
+            TradingEnvironment.LIVE
+            if self.execution_engine.risk_engine.limits.allow_live_trading
+            else TradingEnvironment.DEMO
+        )
         order = OrderRequest(
             workspace_id=self.workspace_id,
             symbol=prop.symbol,
@@ -149,7 +171,7 @@ class AutomationBotOrchestrator:
             strategy_id=prop.strategy_id,
             strategy_version=prop.strategy_version,
             approved_by_user_id=user_id,
-            environment=TradingEnvironment.DEMO,
+            environment=active_env,
             metadata={"magic_number": self.config.magic_number, "proposal_id": prop.proposal_id},
         )
         approval, report, audit = self.execution_engine.submit_with_risk_check(order)
@@ -181,11 +203,21 @@ class AutomationBotOrchestrator:
         active_sessions: list[str] = sessions["active_sessions"]
         notes: list[str] = []
 
-        # 1. Manage open positions (Break-even, Trailing Stop, Partial TP) even when new trades paused
+        # 1. Enforce resting SL/TP hits and manage open positions (Break-even, Trailing Stop, Partial TP)
         adjustments = 0
+        broker = self.execution_engine.broker
+        if hasattr(broker, "evaluate_sl_tp_triggers") and broker.health_check():
+            try:
+                hit_ids = broker.evaluate_sl_tp_triggers()
+                if hit_ids:
+                    self._pending_sl_tp_closed_ids.extend(hit_ids)
+                    adjustments += len(hit_ids)
+            except Exception as exc:
+                notes.append(f"SL/TP check skipped: {exc}")
+
         open_positions = (
-            self.execution_engine.broker.get_open_positions()
-            if self.execution_engine.broker.health_check()
+            broker.get_open_positions()
+            if broker.health_check()
             else []
         )
         for pos in open_positions:
@@ -224,8 +256,16 @@ class AutomationBotOrchestrator:
         proposals_staged = 0
         auto_submitted = 0
 
+        today_key = utc_now().strftime("%Y-%m-%d")
+        active_env = (
+            TradingEnvironment.LIVE
+            if self.execution_engine.risk_engine.limits.allow_live_trading
+            else TradingEnvironment.DEMO
+        )
         for opp in scan.opportunities:
             if opp.signal_quality_score < self.config.min_signal_quality:
+                continue
+            if self.config.strict_a_plus_only and opp.setup_grade != "A+":
                 continue
             if self.config.respect_economic_blackout:
                 blackouts = self.calendar_service.get_active_blackout_events(opp.symbol)
@@ -241,6 +281,13 @@ class AutomationBotOrchestrator:
                 self.stage_proposal(opp)
                 proposals_staged += 1
             elif mode == AutonomyMode.AUTONOMOUS:
+                day_count = self._auto_trades_by_day.get(today_key, 0)
+                if day_count >= self.config.max_trades_per_day:
+                    notes.append(
+                        f"Daily auto cap reached ({day_count}/{self.config.max_trades_per_day}) "
+                        "— strict capital preservation."
+                    )
+                    break
                 order = OrderRequest(
                     workspace_id=self.workspace_id,
                     symbol=opp.symbol,
@@ -251,12 +298,18 @@ class AutomationBotOrchestrator:
                     trailing_stop=self.config.position_management.trailing_stop_enabled,
                     strategy_id=opp.strategy_id,
                     strategy_version=opp.strategy_version,
-                    environment=TradingEnvironment.DEMO,
-                    metadata={"magic_number": self.config.magic_number, "source": "bot_orchestrator"},
+                    environment=active_env,
+                    metadata={
+                        "magic_number": self.config.magic_number,
+                        "source": "bot_orchestrator",
+                        "scalping_mode": self.config.scalping_mode_enabled,
+                    },
                 )
-                approval, _, _ = self.execution_engine.submit_with_risk_check(order)
+                approval, report, audit = self.execution_engine.submit_with_risk_check(order)
+                self._pending_executed_events.append((order, approval, report, audit))
                 if approval.approved:
                     auto_submitted += 1
+                    self._auto_trades_by_day[today_key] = day_count + 1
                 else:
                     notes.append(
                         f"Autonomous {opp.symbol} blocked by Risk Engine: "

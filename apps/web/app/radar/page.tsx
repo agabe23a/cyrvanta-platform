@@ -6,6 +6,7 @@ import { Scissors, Layers } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
 import { CyrvantaRadarWidget } from "@/components/radar/CyrvantaRadarWidget";
 import { CyrvantaLoader } from "@/components/motion/CyrvantaLoader";
+import { useToast } from "@/components/common/ToastProvider";
 import { cyrvantaApi } from "@/services/apiClient";
 import { useAuth } from "@/hooks/useAuth";
 import { useWorkspaceStream } from "@/hooks/useWorkspaceStream";
@@ -15,6 +16,7 @@ const RADAR_STREAM_BENCHMARKS = ["EURUSD", "GBPUSD", "USDJPY", "XAUUSD", "US100"
 export default function RadarPage() {
   const router = useRouter();
   const { token, activeWorkspace } = useAuth();
+  const toast = useToast();
   const stream = useWorkspaceStream(token, activeWorkspace?.id ?? null, RADAR_STREAM_BENCHMARKS);
   const [scan, setScan] = useState<any>(null);
   const [config, setConfig] = useState<any>(null);
@@ -158,7 +160,9 @@ export default function RadarPage() {
           onAddWatchlist={async (sym) => {
             if (!token || !activeWorkspace) return;
             await cyrvantaApi.addToWatchlist(token, activeWorkspace.id, "active_focus", sym);
-            setNotice({ kind: "ok", text: `Added ${sym} to your Active Focus watchlist.` });
+            const txt = `Added ${sym} to your Active Focus watchlist.`;
+            setNotice({ kind: "ok", text: txt });
+            toast.success(txt);
           }}
           onSelectSymbol={(sym) => router.push(`/trade?symbol=${sym}`)}
           onOneClickOrder={async (payload) => {
@@ -168,18 +172,18 @@ export default function RadarPage() {
               const res = await cyrvantaApi.radarOneClickOrder(token, activeWorkspace.id, payload);
               const approved = Boolean(res?.risk_approval?.approved);
               if (approved) {
-                setNotice({
-                  kind: "ok",
-                  text: `Confirmed ${payload.setup_grade} ${payload.side.toUpperCase()} ${payload.symbol} filled @ ${res.execution?.fill_price} (${res.execution?.filled_lots} lots · SL ${payload.stop_loss} / TP ${payload.take_profit} · Hash ${String(res.passport_entry_hash || "").slice(0, 12)}).`,
-                });
+                const txt = `Confirmed ${payload.setup_grade} ${payload.side.toUpperCase()} ${payload.symbol} filled @ ${res.execution?.fill_price} (${res.execution?.filled_lots} lots).`;
+                setNotice({ kind: "ok", text: txt });
+                toast.success(txt, "Radar Order Executed");
               } else {
-                setNotice({
-                  kind: "err",
-                  text: `Risk Engine blocked ${payload.symbol}: ${(res?.risk_approval?.rejection_reasons || []).join(" · ") || "Policy cap reached."}`,
-                });
+                const txt = `Risk Engine blocked ${payload.symbol}: ${(res?.risk_approval?.rejection_reasons || []).join(" · ") || "Policy cap reached."}`;
+                setNotice({ kind: "err", text: txt });
+                toast.notApplied(txt, "Radar Order Rejected");
               }
             } catch (e: any) {
-              setNotice({ kind: "err", text: e?.message || "One-click confirmed order rejected." });
+              const txt = e?.message || "One-click confirmed order rejected.";
+              setNotice({ kind: "err", text: txt });
+              toast.error(txt, "Radar Order Failed");
             }
           }}
           onScalpBurst={async (payload) => {
@@ -193,13 +197,21 @@ export default function RadarPage() {
                 max_hold_seconds: 600,
                 explicit_confirmed: true,
               });
-              setNotice({
-                kind: "ok",
-                text: `Smart A+ 4-Leg Scalp Burst launched on ${payload.symbol}: ${res.legs_filled} leg(s) filled splitting 1× risk budget cleanly with Immediate-Cut Guard armed.`,
-              });
+              if ((res.legs_filled ?? 0) === 0) {
+                const firstReject = res.leg_reports?.[0]?.rejections?.[0] || "Blocked by server risk limits.";
+                const txt = `Scalp Burst not filled on ${payload.symbol}: ${firstReject}`;
+                setNotice({ kind: "err", text: txt });
+                toast.notApplied(txt, "Scalp Burst Blocked");
+              } else {
+                const txt = `Smart A+ Scalp Burst launched on ${payload.symbol}: ${res.legs_filled}/4 leg(s) filled (1× risk budget + Immediate-Cut Guard).`;
+                setNotice({ kind: "ok", text: txt });
+                toast.success(txt, "Scalp Burst Active");
+              }
               await runScan();
             } catch (e: any) {
-              setNotice({ kind: "err", text: e?.message || "Smart A+ Scalp Burst rejected." });
+              const txt = e?.message || "Smart A+ Scalp Burst rejected.";
+              setNotice({ kind: "err", text: txt });
+              toast.error(txt, "Scalp Burst Error");
             }
           }}
         />

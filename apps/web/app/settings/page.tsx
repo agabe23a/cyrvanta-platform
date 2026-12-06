@@ -24,6 +24,7 @@ import {
 import { AppShell } from "@/components/layout/AppShell";
 import { PolicyReader } from "@/components/common/PolicyReader";
 import { CyrvantaLoader } from "@/components/motion/CyrvantaLoader";
+import { useToast } from "@/components/common/ToastProvider";
 import { cyrvantaApi } from "@/services/apiClient";
 import { useAuth } from "@/hooks/useAuth";
 import { useUrlParam } from "@/hooks/useUrlParam";
@@ -43,6 +44,7 @@ type SettingsTab = (typeof SETTINGS_TABS)[number];
 
 export default function SettingsHubPage() {
   const { token, user, activeWorkspace, refreshProfile } = useAuth();
+  const toast = useToast();
   const [tab, setTab] = useUrlParam<SettingsTab>("tab", "brokers", SETTINGS_TABS);
   const [loading, setLoading] = useState(true);
   const [banner, setBanner] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
@@ -80,11 +82,17 @@ export default function SettingsHubPage() {
   const [chanFieldA, setChanFieldA] = useState("");
   const [chanFieldB, setChanFieldB] = useState("");
 
-  // Bot & Position Management state
+  // Bot, Scaling & Position Management state
   const [botData, setBotData] = useState<any>(null);
   const [tradingStatus, setTradingStatus] = useState<any>(null);
   const [demoCapital, setDemoCapital] = useState("10000");
   const [cycleBusy, setCycleBusy] = useState(false);
+  const [cfgLotMode, setCfgLotMode] = useState("standard");
+  const [cfgAdaptiveMicro, setCfgAdaptiveMicro] = useState(true);
+  const [cfgRiskPct, setCfgRiskPct] = useState(1.0);
+  const [cfgDailyPct, setCfgDailyPct] = useState(3.0);
+  const [cfgMaxDdPct, setCfgMaxDdPct] = useState(10.0);
+  const [savingLimits, setSavingLimits] = useState(false);
 
   // IAM, Observatory & Plans state
   const [sessions, setSessions] = useState<any[]>([]);
@@ -103,6 +111,7 @@ export default function SettingsHubPage() {
         bList,
         bStat,
         tStat,
+        rStat,
         sess,
         obsData,
         subData,
@@ -118,6 +127,7 @@ export default function SettingsHubPage() {
         cyrvantaApi.listBrokers(token, ws),
         cyrvantaApi.botStatus(token, ws),
         cyrvantaApi.tradingStatus(token, ws),
+        cyrvantaApi.riskStatus(token, ws).catch(() => null),
         cyrvantaApi.listSessions(token),
         cyrvantaApi.observatory(token, ws),
         cyrvantaApi.getSubscription(token, ws),
@@ -134,6 +144,13 @@ export default function SettingsHubPage() {
       setBotData(bStat);
       setTradingStatus(tStat);
       setDemoCapital(String(tStat?.account?.equity_usd ?? 10000));
+      if (rStat?.limits) {
+        setCfgLotMode(rStat.limits.account_lot_mode ?? "standard");
+        setCfgAdaptiveMicro(Boolean(rStat.limits.adaptive_micro_sizing ?? true));
+        setCfgRiskPct(Number(rStat.limits.max_per_trade_pct ?? 1.0));
+        setCfgDailyPct(Number(rStat.limits.max_daily_loss_pct ?? 3.0));
+        setCfgMaxDdPct(Number(rStat.limits.max_drawdown_pct ?? 10.0));
+      }
       setSessions(sess);
       setObs(obsData);
       setSub(subData);
@@ -146,17 +163,26 @@ export default function SettingsHubPage() {
       setTvWebhook(tvData);
       setReadinessGate(readyData);
     } catch (e: any) {
-      setBanner({ kind: "err", text: e?.message || "Failed to load settings." });
+      const m = e?.message || "Failed to load settings.";
+      setBanner({ kind: "err", text: m });
+      toast.error(m, "Settings Load Error");
     } finally {
       setLoading(false);
     }
-  }, [token, activeWorkspace]);
+  }, [token, activeWorkspace, toast]);
 
   useEffect(() => {
     loadAll();
   }, [loadAll]);
 
-  const notify = (text: string, kind: "ok" | "err" = "ok") => setBanner({ kind, text });
+  const notify = (text: string, kind: "ok" | "err" = "ok") => {
+    setBanner({ kind, text });
+    if (kind === "ok") {
+      toast.success(text);
+    } else {
+      toast.notApplied(text);
+    }
+  };
 
   const tabs: { id: SettingsTab; label: string; icon: React.ComponentType<{ size?: number }> }[] = [
     { id: "brokers", label: "Brokers & X-Ray", icon: Cable },
@@ -913,6 +939,8 @@ export default function SettingsHubPage() {
                             "macd_momentum",
                             "ema_scalping",
                             "smc_structure_pullback",
+                            "smc_orderblock_liquidity",
+                            "news_fundamental_catalyst",
                           ]
                         : [];
                     await cyrvantaApi.updateMode(token, activeWorkspace.id, m, authStrats);
@@ -1005,7 +1033,65 @@ export default function SettingsHubPage() {
                 </div>
               </div>
 
-              <button
+                <div className="cy-grid-2" style={{ gap: 10 }}>
+                  <label className="cy-card-elevated" style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer" }}>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(botData?.config?.scalping_mode_enabled)}
+                      onChange={async (e) => {
+                        if (!token || !activeWorkspace) return;
+                        await cyrvantaApi.updateBotConfig(token, activeWorkspace.id, {
+                          scalping_mode_enabled: e.target.checked,
+                        });
+                        notify(`Fast Scalping Mode ${e.target.checked ? "ENABLED" : "DISABLED"}.`);
+                        await loadAll();
+                      }}
+                    />
+                    <span>Fast Micro-Scalp Mode ($10–$100+)</span>
+                  </label>
+                  <label className="cy-card-elevated" style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer" }}>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(botData?.config?.strict_a_plus_only ?? true)}
+                      onChange={async (e) => {
+                        if (!token || !activeWorkspace) return;
+                        await cyrvantaApi.updateBotConfig(token, activeWorkspace.id, {
+                          strict_a_plus_only: e.target.checked,
+                        });
+                        notify(`Strict A+ Anti-Blowout Gate ${e.target.checked ? "ENABLED" : "DISABLED"}.`);
+                        await loadAll();
+                      }}
+                    />
+                    <span>Strict A+ Only (≥80% Confluence)</span>
+                  </label>
+                </div>
+
+                <div className="cy-card-elevated" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                  <div>
+                    <div style={{ fontWeight: 700, fontSize: 12.5 }}>Daily Autonomous Trade Cap</div>
+                    <div style={{ fontSize: 11, color: "var(--cy-text-secondary)" }}>
+                      Hard daily cap preventing over-trading on small or funded accounts.
+                    </div>
+                  </div>
+                  <select
+                    className="cy-select"
+                    style={{ width: 115, padding: "6px 8px", fontSize: 12 }}
+                    value={Number(botData?.config?.max_trades_per_day ?? 8)}
+                    onChange={async (e) => {
+                      if (!token || !activeWorkspace) return;
+                      const val = Number(e.target.value) || 8;
+                      await cyrvantaApi.updateBotConfig(token, activeWorkspace.id, { max_trades_per_day: val });
+                      notify(`Daily autonomous cap set to ${val} trades/day.`);
+                      await loadAll();
+                    }}
+                  >
+                    {[2, 4, 6, 8, 12, 20, 30].map((n) => (
+                      <option key={n} value={n}>{n} / day</option>
+                    ))}
+                  </select>
+                </div>
+
+                <button
                 type="button"
                 className="cy-btn cy-btn-primary"
                 disabled={cycleBusy}
@@ -1024,12 +1110,178 @@ export default function SettingsHubPage() {
                   }
                 }}
               >
-                <Play size={14} /> {cycleBusy ? "Running 6-Strategy Bot Cycle..." : "Run Bot Cycle Now"}
+                <Play size={14} /> {cycleBusy ? "Running 8-Strategy Bot Cycle..." : "Run Bot Cycle Now"}
               </button>
             </div>
           </div>
 
           <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+            <div className="cy-card" style={{ borderColor: "rgba(0,213,235,0.34)" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8, marginBottom: 8 }}>
+                <h3 style={{ margin: 0, fontSize: 15.5 }}>Account Scaling, Risk % &amp; Strict Protection</h3>
+                <span className="cy-badge cy-badge-green">NEVER-BLOW GUARD LOCKED</span>
+              </div>
+              <p style={{ margin: "0 0 10px", fontSize: 12, color: "var(--cy-text-secondary)", lineHeight: 1.45 }}>
+                Configure lot precision and risk percentages synced live with the 20-rule server Risk Engine. Server Drawdown Throttle and Hard Stops remain locked on so no setting can blow your account.
+              </p>
+              <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 10 }}>
+                <button
+                  type="button"
+                  className="cy-btn cy-btn-secondary"
+                  style={{ fontSize: 11.5, padding: "5px 9px" }}
+                  onClick={async () => {
+                    if (!token || !activeWorkspace) return;
+                    setCfgLotMode("cent");
+                    setCfgAdaptiveMicro(true);
+                    setCfgRiskPct(1.0);
+                    setCfgDailyPct(2.5);
+                    setCfgMaxDdPct(8.0);
+                    await Promise.all([
+                      cyrvantaApi.updateRiskLimits(token, activeWorkspace.id, {
+                        account_lot_mode: "cent",
+                        adaptive_micro_sizing: true,
+                        max_per_trade_pct: 1.0,
+                        max_daily_loss_pct: 2.5,
+                        max_drawdown_pct: 8.0,
+                      }),
+                      cyrvantaApi.updateBotConfig(token, activeWorkspace.id, {
+                        strict_a_plus_only: true,
+                        max_trades_per_day: 6,
+                      }),
+                    ]);
+                    notify("Applied Strict Never-Blow-Account Fortress preset (1% / 2.5% Daily / 8% Max DD).");
+                    await loadAll();
+                  }}
+                >
+                  Strict Fortress Preset (1% / 8% DD)
+                </button>
+                <button
+                  type="button"
+                  className="cy-btn cy-btn-secondary"
+                  style={{ fontSize: 11.5, padding: "5px 9px" }}
+                  onClick={async () => {
+                    if (!token || !activeWorkspace) return;
+                    setCfgLotMode("nano");
+                    setCfgAdaptiveMicro(true);
+                    setCfgRiskPct(1.5);
+                    setCfgDailyPct(3.5);
+                    setCfgMaxDdPct(10.0);
+                    await Promise.all([
+                      cyrvantaApi.updateRiskLimits(token, activeWorkspace.id, {
+                        account_lot_mode: "nano",
+                        adaptive_micro_sizing: true,
+                        max_per_trade_pct: 1.5,
+                        max_daily_loss_pct: 3.5,
+                        max_drawdown_pct: 10.0,
+                      }),
+                      cyrvantaApi.updateBotConfig(token, activeWorkspace.id, {
+                        scalping_mode_enabled: true,
+                        strict_a_plus_only: true,
+                        max_trades_per_day: 12,
+                        position_management: {
+                          break_even_enabled: true,
+                          break_even_trigger_r: 0.8,
+                          trailing_stop_enabled: true,
+                          trailing_distance_pips: 12.0,
+                        },
+                      }),
+                    ]);
+                    notify("Applied $10–$100 Micro-Scalp preset (Nano 1-Unit scaling + Fast BE/Trailing).");
+                    await loadAll();
+                  }}
+                >
+                  $10–$100 Micro-Scalp Preset (Nano)
+                </button>
+              </div>
+              <div className="cy-grid-2" style={{ gap: 8, marginBottom: 8 }}>
+                <div>
+                  <label style={{ fontSize: 11, color: "var(--cy-text-secondary)" }}>Account Lot Mode</label>
+                  <select className="cy-select" value={cfgLotMode} onChange={(e) => setCfgLotMode(e.target.value)}>
+                    <option value="standard">Standard (0.01 = 1,000u)</option>
+                    <option value="mini">Mini (0.01 = 100u)</option>
+                    <option value="micro">Micro (0.01 = 10u)</option>
+                    <option value="cent">Cent ($10+ Scaled)</option>
+                    <option value="nano">Nano (1-Unit Precision)</option>
+                  </select>
+                </div>
+                <label className="cy-card-elevated" style={{ display: "flex", alignItems: "center", gap: 7, fontSize: 12, cursor: "pointer" }}>
+                  <input
+                    type="checkbox"
+                    checked={cfgAdaptiveMicro}
+                    onChange={(e) => setCfgAdaptiveMicro(e.target.checked)}
+                  />
+                  <span>Adaptive $10+ Micro Auto-Scale</span>
+                </label>
+              </div>
+              <div className="cy-grid-3" style={{ gap: 8, marginBottom: 10 }}>
+                <div>
+                  <label style={{ fontSize: 11, color: "var(--cy-text-secondary)" }}>Risk / Trade %</label>
+                  <input
+                    className="cy-input cy-tabular"
+                    type="number"
+                    step={0.25}
+                    min={0.25}
+                    max={5}
+                    value={cfgRiskPct}
+                    onChange={(e) => setCfgRiskPct(Number(e.target.value))}
+                  />
+                </div>
+                <div>
+                  <label style={{ fontSize: 11, color: "var(--cy-text-secondary)" }}>Daily Loss %</label>
+                  <input
+                    className="cy-input cy-tabular"
+                    type="number"
+                    step={0.5}
+                    min={0.5}
+                    max={15}
+                    value={cfgDailyPct}
+                    onChange={(e) => setCfgDailyPct(Number(e.target.value))}
+                  />
+                </div>
+                <div>
+                  <label style={{ fontSize: 11, color: "var(--cy-text-secondary)" }}>Max DD %</label>
+                  <input
+                    className="cy-input cy-tabular"
+                    type="number"
+                    step={1}
+                    min={2}
+                    max={30}
+                    value={cfgMaxDdPct}
+                    onChange={(e) => setCfgMaxDdPct(Number(e.target.value))}
+                  />
+                </div>
+              </div>
+              <button
+                type="button"
+                className="cy-btn cy-btn-primary"
+                style={{ width: "100%" }}
+                disabled={savingLimits}
+                onClick={async () => {
+                  if (!token || !activeWorkspace) return;
+                  if (cfgRiskPct <= 0 || cfgRiskPct > 5 || cfgDailyPct <= 0 || cfgDailyPct > 15 || cfgMaxDdPct < 2 || cfgMaxDdPct > 30) {
+                    notify("Risk bounds not applied: Per-Trade max 5%, Daily max 15%, Max DD 2%–30%.", "err");
+                    return;
+                  }
+                  setSavingLimits(true);
+                  try {
+                    await cyrvantaApi.updateRiskLimits(token, activeWorkspace.id, {
+                      account_lot_mode: cfgLotMode,
+                      adaptive_micro_sizing: cfgAdaptiveMicro,
+                      max_per_trade_pct: cfgRiskPct,
+                      max_daily_loss_pct: cfgDailyPct,
+                      max_drawdown_pct: cfgMaxDdPct,
+                    });
+                    notify("Account lot scaling & percentage caps saved to server Risk Engine.");
+                    await loadAll();
+                  } finally {
+                    setSavingLimits(false);
+                  }
+                }}
+              >
+                {savingLimits ? "Saving..." : "Apply Lot Mode & Risk Percentages"}
+              </button>
+            </div>
+
             <div className="cy-card">
               <h3 style={{ margin: "0 0 8px", fontSize: 15.5 }}>Adaptive Demo Capital ($10 – $10M)</h3>
               <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 10 }}>
