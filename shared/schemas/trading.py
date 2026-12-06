@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -13,6 +13,7 @@ class OrderSubmitRequest(BaseModel):
     symbol: str = Field(default="EURUSD", min_length=3, max_length=16)
     side: OrderSide
     order_type: OrderType = OrderType.MARKET
+    requested_price: float | None = Field(default=None, gt=0)
     stop_loss: float = Field(gt=0)
     take_profit: float = Field(gt=0)
     requested_lots: float | None = Field(default=None, gt=0, le=10.0)
@@ -74,6 +75,10 @@ class RiskLimitsUpdateRequest(BaseModel):
     max_total_open_risk_pct: float | None = Field(default=None, gt=0.5, le=20.0)
     max_consecutive_losses: int | None = Field(default=None, ge=2, le=15)
     loss_streak_pause_minutes: int | None = Field(default=None, ge=0, le=1440)
+    max_spread_to_sl_ratio: float | None = Field(default=None, ge=0.05, le=1.0)
+    rollover_guard_enabled: bool | None = None
+    enforce_margin_sufficiency: bool | None = None
+    max_slippage_warning_pips: float | None = Field(default=None, gt=0.1, le=20.0)
 
 
 class StrategyToggleRequest(BaseModel):
@@ -90,6 +95,7 @@ class BacktestRunRequest(BaseModel):
     commission_per_lot_usd: float = Field(default=7.0, ge=0.0, le=50.0)
     slippage_pips: float = Field(default=0.3, ge=0.0, le=5.0)
     split_ratio: float = Field(default=0.70, ge=0.50, le=0.85)
+    data_source: Literal["auto", "broker_or_live", "synthetic_reference"] = "auto"
 
 
 class ArenaRunRequest(BaseModel):
@@ -101,6 +107,7 @@ class ArenaRunRequest(BaseModel):
     commission_per_lot_usd: float = Field(default=7.0, ge=0.0, le=50.0)
     slippage_pips: float = Field(default=0.3, ge=0.0, le=5.0)
     split_ratio: float = Field(default=0.70, ge=0.50, le=0.85)
+    data_source: Literal["auto", "broker_or_live", "synthetic_reference"] = "auto"
 
 
 class SimulationLabRequest(BaseModel):
@@ -110,6 +117,23 @@ class SimulationLabRequest(BaseModel):
     seed: int = Field(default=42, ge=0, le=999999)
     initial_capital_usd: float = Field(default=10_000.0, ge=10.0, le=10_000_000.0)
     base_risk_pct: float = Field(default=1.0, gt=0.0, le=5.0)
+    data_source: Literal["auto", "broker_or_live", "synthetic_reference"] = "auto"
+
+
+class MacroShockRequest(BaseModel):
+    scenario_id: str | None = "usd_surge"
+    custom_shocks: dict[str, float] | None = None
+
+
+class SessionShieldUpdateRequest(BaseModel):
+    enabled: bool | None = None
+    avoid_rollover_window: bool | None = None
+    scale_london_fix: bool | None = None
+    scale_ny_cut: bool | None = None
+    sunday_open_cooldown_minutes: int | None = Field(default=None, ge=0, le=120)
+    friday_late_cutoff_enabled: bool | None = None
+    quiet_hour_scale: float | None = Field(default=None, ge=0.25, le=1.0)
+    fix_window_scale: float | None = Field(default=None, ge=0.25, le=1.0)
 
 
 class RadarConfigRequest(BaseModel):

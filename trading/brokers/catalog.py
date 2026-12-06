@@ -29,6 +29,7 @@ class BrokerProfile(BaseModel):
     estimated_instruments_count: int
     regulators: list[str]
     demo_only_locked: bool = True
+    execution_supported: bool = True
     notes: str = ""
     default_endpoint_hint: str = ""
 
@@ -193,8 +194,12 @@ TOP_BROKER_DIRECTORY: list[BrokerProfile] = [
         supported_assets=["Forex", "Metals", "Indices", "Crypto CFDs"],
         estimated_instruments_count=112,
         regulators=["Broker-Dependent (FCA/ASIC/CySEC)"],
+        execution_supported=False,
         default_endpoint_hint="https://openapi.ctrader.com",
-        notes="Direct OAuth2 API protocol supported natively by IC Markets, Pepperstone & FP Markets.",
+        notes=(
+            "OAuth2/gateway connectivity & reachability probe. For automated order execution, "
+            "connect via Windows MT5 Bridge, Cloud MT5 Gateway, or OANDA v20."
+        ),
     ),
     BrokerProfile(
         broker_type="ibkr_paper",
@@ -213,8 +218,12 @@ TOP_BROKER_DIRECTORY: list[BrokerProfile] = [
         supported_assets=["Institutional FX", "Futures/Indices", "Metals", "Equities"],
         estimated_instruments_count=112,
         regulators=["SEC/FINRA", "FCA", "MAS", "ASIC"],
+        execution_supported=False,
         default_endpoint_hint="https://127.0.0.1:5000/v1/api",
-        notes="Institutional multi-asset gateway with interbank FX liquidity and direct market routing.",
+        notes=(
+            "Client Portal authentication probe. Automated CYRVANTA execution currently routes "
+            "via MT5 Bridge, Cloud MT5 Gateway, or OANDA v20."
+        ),
     ),
     BrokerProfile(
         broker_type="mt5_bridge",

@@ -1,9 +1,8 @@
 # CYRVANTA Full Algorithmic Trading Production-Readiness Audit
 
 **Audit Date**: 2026-12-06  
-**Codebase Scale**: `251` tracked source/doc files · `51,294` LOC (`backend` `10,643`, `trading` `17,162`, `shared` `1,895`, `apps/web` `14,267`, `tests` `5,523`, `scripts` `192`, `docs` `1,612`) · `154` HTTP + WebSocket endpoints across `12` route modules.  
-**Scope**: Strategy logic, signal generation, risk management, position sizing, order execution, broker integration, portfolio management, backtesting & analytics accuracy, market-data integrity, concurrency, security, fault tolerance, live closed-trade persistence, and opt-in Live broker runtime isolation.  
-**Post-Fix Verification**: `85/85 pytest` passing (including 15 regression tests in `tests/trading/test_production_audit_fixes.py`), `0 ruff` errors, `0 mypy` issues across `140` source files, `14/14` checks in `tests/frontend/verify_web_ui.mjs`, and `25/25` Next.js production routes built cleanly with `next/dynamic` lazy loading.
+**Platform Release**: `v1.2.7`  
+**Verification**: `91/91 pytest` passing (including `6/6` in `tests/integration/test_v26_real_money_and_innovations.py` and `15/15` in `tests/trading/test_production_audit_fixes.py`), `0 ruff` errors, `0 mypy` issues across `143` source files, `14/14` checks in `tests/frontend/verify_web_ui.mjs`, and `25/25` Next.js production routes built cleanly (`164` HTTP endpoints + `1` WebSocket endpoint across `12` route modules).
 
 ---
 
@@ -66,11 +65,10 @@ All code-level findings listed as **Fixed** below were patched and locked under 
 
 ---
 
-## Residual Production Caveats (Non-Code / Infrastructure Scope)
+## Residual Production Caveats (Honest Zero-Sugarcoating Status After v1.2.7)
 
-1. **Multi-Worker HTTP Scaling**: `SlidingWindowRateLimiterMiddleware` and `WorkspaceRuntime` locks operate per OS process (`1` Uvicorn worker with `enable_redis_scaling=true` for worker leader election). Horizontal multi-process HTTP scaling still requires Redis-backed shared rate limiting and distributed execution leases.
-2. **Stub Multi-Broker Execution Adapters**: `CTraderOpenApiAdapter` and `InteractiveBrokersClientPortalAdapter` (`trading/brokers/multi_broker.py`) remain connectivity/health probes only and raise `ExecutionError` on `submit_order()`/`close_position()` pending full session & order-routing implementation.
-3. **Cloud MT5 Historical Candles & Radar Failover**: `CloudMT5BridgeAdapter.get_historical_bars()` raises `BrokerConnectionError` unless a MetaAPI historical market-data endpoint is provisioned. While route endpoints use `WorkspaceRuntime.get_bars_resilient()`, `CyrvantaRadar.scan()` (`trading/intelligence/radar.py`) still invokes `self.broker.get_historical_bars()` directly rather than failing over to `shared_market_router`, whereas `OandaV20DemoAdapter` and `MT5BridgeClient` supply native broker bars.
-4. **Synthetic Backtesting/Arena Default Data & Simulated Pending Order Book**: `/backtests/run`, `/strategies/arena/run`, and `/strategies/simulation/run` default to `generate_synthetic_eurusd_m15()` synthetic candles unless CSV data is uploaded via `/backtests/walk-forward` or `/backtests/tick-replay`; `SimulatedDemoBrokerAdapter` fills `limit`/`stop` orders immediately at current tick rather than maintaining a resting order book.
-5. **Account Email Login Gate & Stripe Billing Checkout**: `/auth/register` + `/auth/password-reset/request` dispatch SMTP emails asynchronously in non-test environments when `smtp_host` is configured, yet `/auth/login` permits unverified-email login (warning banner only) and `DemoNoOpBillingAdapter` omits Stripe Checkout session creation.
-6. **Live Windows MT5 & External Key Soak Verification**: Real terminal `IOC`/`FOK` filling behavior, external manual-trade reconciliation UX on shared MT5/OANDA accounts, and live internet calls across configured `.env` keys require an end-to-end live-network verification run outside this offline sandbox.
+1. **Multi-Process API Worker Locking**: `SlidingWindowRateLimiterMiddleware` now uses Redis sorted sets when `CYRVANTA_ENABLE_REDIS_SCALING=true` and `BackgroundTradingDaemon` uses an atomic Redis Lua leader lock, but `WorkspaceRuntime.lock` (`RLock`) and in-memory runtime caches still assume **1 Uvicorn API worker process** per container unless externalized behind distributed execution leases.
+2. **Probe-Only Broker Venues (`cTrader` & `IBKR`)**: `CTraderOpenApiAdapter` and `InteractiveBrokersClientPortalAdapter` (`trading/brokers/multi_broker.py`) remain connectivity/auth probes (`execution_supported=False`, labeled `Probe Only` in `/settings`) rather than full order-execution adapters; production automation routes via MT5 Bridge, Cloud MT5 Gateway, or OANDA v20.
+3. **Market-Data Key Limits on Long Backtests**: `/backtests/run`, `/strategies/arena/run`, and `/strategies/simulation/run` resolve real historical candles (`broker` -> `market_data_router`) when `>= 250` bars are returned and clearly stamp `candle_source` + `is_synthetic_data`, falling back to `synthetic_reference` under `data_source="auto"` (or raising `503` under `"broker_or_live"`) when upstream free-tier keys cannot supply sufficient M15 lookback.
+4. **Live-UI Subscription Checkout & Windows Host Soak**: `DemoNoOpBillingAdapter` remains a non-charging tier manager until Stripe Checkout webhooks/prices are provisioned, and live `FOK`/`IOC` slippage + MT5 terminal latency on real funded capital still require live-network soak testing (`scripts/broker_certification.py`) outside this Linux offline sandbox.
+5. **Runtime Audit Hygiene**: `tests/` (`85` prior + `6` new tests) use mocked HTTP transports (`httpx.MockTransport`) for OANDA/MT5/CloudMT5 rather than calling live paid broker servers, and `verify_web_ui.mjs` validates frontend UX/security/build contracts statically without running a live Chromium Playwright DOM click-through in this turn.

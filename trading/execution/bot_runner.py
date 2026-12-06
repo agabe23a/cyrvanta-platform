@@ -93,6 +93,7 @@ class AutomationBotOrchestrator:
         self._cycle_history: list[BotCycleReport] = []
         self._pending_executed_events: list[tuple[OrderRequest, Any, Any, Any]] = []
         self._pending_sl_tp_closed_ids: list[str] = []
+        self._pending_limit_filled_count: int = 0
         self._auto_trades_by_day: dict[str, int] = {}
 
     def drain_executed_events(self) -> list[tuple[OrderRequest, Any, Any, Any]]:
@@ -104,6 +105,11 @@ class AutomationBotOrchestrator:
         ids = list(self._pending_sl_tp_closed_ids)
         self._pending_sl_tp_closed_ids.clear()
         return ids
+
+    def drain_pending_limit_fills(self) -> int:
+        cnt = self._pending_limit_filled_count
+        self._pending_limit_filled_count = 0
+        return cnt
 
     def update_config(self, patch: dict[str, Any]) -> BotAutomationConfig:
         data = self.config.model_dump()
@@ -208,9 +214,17 @@ class AutomationBotOrchestrator:
         active_sessions: list[str] = sessions["active_sessions"]
         notes: list[str] = []
 
-        # 1. Enforce resting SL/TP hits and manage open positions (Break-even, Trailing Stop, Partial TP)
+        # 1. Enforce resting pending order fills + SL/TP hits + manage open positions
         adjustments = 0
         broker = self.execution_engine.broker
+        if hasattr(broker, "evaluate_pending_orders") and broker.health_check():
+            try:
+                filled_pending = broker.evaluate_pending_orders()
+                if filled_pending:
+                    self._pending_limit_filled_count += len(filled_pending)
+                    adjustments += len(filled_pending)
+            except Exception as exc:
+                notes.append(f"Pending order check skipped: {exc}")
         if hasattr(broker, "evaluate_sl_tp_triggers") and broker.health_check():
             try:
                 hit_ids = broker.evaluate_sl_tp_triggers()

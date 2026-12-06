@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from typing import Any
 
@@ -351,6 +352,30 @@ def load_hybrid_copilot_state(db: Session, workspace_id: str) -> dict[str, Any] 
         return None
 
 
+def save_session_shield_state(db: Session, workspace_id: str, state: dict[str, Any]) -> None:
+    row = db.scalar(
+        select(HybridCopilotStateModel).where(HybridCopilotStateModel.workspace_id == workspace_id)
+    )
+    payload = json.dumps(state, default=str)
+    if row is None:
+        db.add(HybridCopilotStateModel(workspace_id=workspace_id, session_shield_json=payload))
+    else:
+        row.session_shield_json = payload
+    db.commit()
+
+
+def load_session_shield_state(db: Session, workspace_id: str) -> dict[str, Any] | None:
+    row = db.scalar(
+        select(HybridCopilotStateModel).where(HybridCopilotStateModel.workspace_id == workspace_id)
+    )
+    if row is None or not getattr(row, "session_shield_json", None):
+        return None
+    try:
+        return dict(json.loads(row.session_shield_json))
+    except Exception:
+        return None
+
+
 def save_scalp_burst_state(db: Session, workspace_id: str, state: dict[str, Any]) -> None:
     row = db.scalar(select(ScalpBurstStateModel).where(ScalpBurstStateModel.workspace_id == workspace_id))
     payload = json.dumps(state, default=str)
@@ -372,8 +397,13 @@ def load_scalp_burst_state(db: Session, workspace_id: str) -> dict[str, Any] | N
 
 
 def save_live_closed_trade(db: Session, workspace_id: str, trade: ClosedTrade) -> None:
-    """Persist closed trade telemetry from external/live brokers in trade_audit_records."""
-    marker_id = f"live_closed:{trade.trade_id}"
+    """Persist closed trade telemetry idempotently across external broker polls."""
+    raw_key = (
+        f"{trade.client_order_id}:{trade.symbol}:"
+        f"{int(trade.closed_at.timestamp())}:{round(trade.exit_price, 6)}"
+    )
+    fingerprint = hashlib.sha256(raw_key.encode()).hexdigest()[:20]
+    marker_id = f"live_closed:{fingerprint}"
     existing = db.scalar(
         select(TradeAuditLogModel).where(
             TradeAuditLogModel.workspace_id == workspace_id,

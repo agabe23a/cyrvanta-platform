@@ -61,6 +61,7 @@ export default function SimulationLabPage() {
   const [wfReport, setWfReport] = useState<any>(null);
 
   // Stress & Replay Lab state
+  const [dataSource, setDataSource] = useState<"auto" | "broker_or_live" | "synthetic_reference">("auto");
   const [stressReport, setStressReport] = useState<any>(null);
   const [frameIdx, setFrameIdx] = useState(0);
 
@@ -157,6 +158,7 @@ export default function SimulationLabPage() {
           num_bars: 1800,
           initial_capital_usd: Number(capital),
           base_risk_pct: Number(riskPct),
+          data_source: dataSource,
         }),
       );
       setFrameIdx(0);
@@ -440,6 +442,14 @@ export default function SimulationLabPage() {
                 <label style={{ fontSize: 11.5, color: "var(--cy-text-secondary)" }}>Base Risk %</label>
                 <input className="cy-input" type="number" step={0.25} min={0.25} max={5} value={riskPct} onChange={(e) => setRiskPct(Number(e.target.value))} />
               </div>
+              <div>
+                <label style={{ fontSize: 11.5, color: "var(--cy-text-secondary)" }}>Candle Data</label>
+                <select className="cy-select" value={dataSource} onChange={(e) => setDataSource(e.target.value as any)}>
+                  <option value="auto">Auto (Real -&gt; Synth)</option>
+                  <option value="broker_or_live">Real Market Only</option>
+                  <option value="synthetic_reference">Synthetic Reference</option>
+                </select>
+              </div>
               <button type="button" className="cy-btn cy-btn-primary" disabled={busy} onClick={runStressLab}>
                 {busy ? "Simulating..." : "Run 4-Scenario Stress Lab"}
               </button>
@@ -451,7 +461,12 @@ export default function SimulationLabPage() {
           {!busy && stressReport && (
             <>
               <div className="cy-card">
-                <h3 style={{ margin: "0 0 10px", fontSize: 15 }}>Scenario & Stress Test Matrix</h3>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8, marginBottom: 10 }}>
+                  <h3 style={{ margin: 0, fontSize: 15 }}>Scenario &amp; Stress Test Matrix</h3>
+                  <span className={`cy-badge ${stressReport.is_synthetic_data ? "cy-badge-amber" : "cy-badge-green"}`}>
+                    Candle Source: {stressReport.candle_source || "synthetic_reference"} ({stressReport.bars_count ?? 1800} bars)
+                  </span>
+                </div>
                 <div className="cy-table-wrap">
                   <table className="cy-table cy-tabular">
                     <thead>

@@ -18,6 +18,7 @@ export default function AnalyticsPage() {
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
   const [expanded, setExpanded] = useState<string | null>(null);
+  const [replays, setReplays] = useState<Record<string, any>>({});
 
   const load = useCallback(async () => {
     if (!token || !activeWorkspace) return;
@@ -282,14 +283,55 @@ export default function AnalyticsPage() {
                       type="button"
                       className="cy-btn cy-btn-secondary"
                       style={{ padding: "4px 10px", fontSize: 11.5 }}
-                      onClick={() => setExpanded(expanded === entry.trade_id ? null : entry.trade_id)}
+                      onClick={async () => {
+                        if (expanded === entry.trade_id) {
+                          setExpanded(null);
+                          return;
+                        }
+                        setExpanded(entry.trade_id);
+                        if (!replays[entry.trade_id] && token && activeWorkspace) {
+                          const rep = await cyrvantaApi.tradeExecutionReplay(token, activeWorkspace.id, entry.trade_id).catch(() => null);
+                          if (rep) setReplays((prev) => ({ ...prev, [entry.trade_id]: rep }));
+                        }
+                      }}
                     >
-                      {expanded === entry.trade_id ? "Hide Replay" : "Replay Timeline"}
+                      {expanded === entry.trade_id ? "Hide Replay" : "Replay & OHLC Forensics"}
                     </button>
                   </div>
                 </div>
                 {expanded === entry.trade_id && (
-                  <div style={{ marginTop: 10, paddingTop: 10, borderTop: "1px solid var(--cy-border-subtle)", display: "grid", gap: 6, fontSize: 12.5 }}>
+                  <div style={{ marginTop: 10, paddingTop: 10, borderTop: "1px solid var(--cy-border-subtle)", display: "grid", gap: 8, fontSize: 12.5 }}>
+                    {replays[entry.trade_id] && (
+                      <div className="cy-card-elevated cy-tabular" style={{ padding: 10, display: "grid", gap: 8 }}>
+                        <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 8, fontSize: 12 }}>
+                          <span>Entry: <strong>{replays[entry.trade_id].trade.entry_price}</strong> → Exit: <strong>{replays[entry.trade_id].trade.exit_price}</strong></span>
+                          <span>Total Cost Drag: <strong style={{ color: "#F59E0B" }}>${replays[entry.trade_id].execution_cost_attribution.total_cost_drag_usd}</strong> · Slippage: <strong>{replays[entry.trade_id].execution_cost_attribution.slippage_pips}p</strong></span>
+                        </div>
+                        {Array.isArray(replays[entry.trade_id].bars) && replays[entry.trade_id].bars.length > 2 && (() => {
+                          const bars = replays[entry.trade_id].bars;
+                          const lo = Math.min(...bars.map((b: any) => b.low));
+                          const hi = Math.max(...bars.map((b: any) => b.high));
+                          const rng = Math.max(1e-6, hi - lo);
+                          const yOf = (p: number) => Math.max(4, Math.min(76, 76 - ((p - lo) / rng) * 68));
+                          return (
+                            <svg viewBox="0 0 360 82" style={{ width: "100%", height: 82, background: "#061124", borderRadius: 6 }}>
+                              {bars.slice(-36).map((b: any, i: number) => {
+                                const x = 8 + i * 9.5;
+                                const bull = b.close >= b.open;
+                                return (
+                                  <g key={i}>
+                                    <line x1={x} y1={yOf(b.high)} x2={x} y2={yOf(b.low)} stroke={bull ? "#22C55E" : "#EF4444"} strokeWidth={1} />
+                                    <rect x={x - 2.5} y={Math.min(yOf(b.open), yOf(b.close))} width={5} height={Math.max(2, Math.abs(yOf(b.close) - yOf(b.open)))} fill={bull ? "#22C55E" : "#EF4444"} />
+                                  </g>
+                                );
+                              })}
+                              <line x1={0} y1={yOf(replays[entry.trade_id].trade.entry_price)} x2={360} y2={yOf(replays[entry.trade_id].trade.entry_price)} stroke="#00D5EB" strokeDasharray="3 2" strokeWidth={1} />
+                              <line x1={0} y1={yOf(replays[entry.trade_id].trade.exit_price)} x2={360} y2={yOf(replays[entry.trade_id].trade.exit_price)} stroke="#F59E0B" strokeDasharray="3 2" strokeWidth={1} />
+                            </svg>
+                          );
+                        })()}
+                      </div>
+                    )}
                     {(entry.replay_timeline ?? []).map((st: any) => (
                       <div key={st.step}>
                         <strong style={{ color: "#00D5EB" }}>Step {st.step} ({st.stage}):</strong> {st.detail}

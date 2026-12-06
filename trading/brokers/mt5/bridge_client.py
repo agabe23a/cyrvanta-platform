@@ -17,6 +17,7 @@ import httpx
 from shared.constants.markets import Timeframe, TradingEnvironment
 from shared.models.trading import (
     AccountSnapshot,
+    ClosedTrade,
     ExecutionReport,
     OHLCVBar,
     OrderRequest,
@@ -156,3 +157,24 @@ class MT5BridgeClient(BrokerAdapter):
     def cancel_pending_orders(self) -> int:
         data = self._request("POST", "/orders/cancel-all")
         return int(data.get("cancelled_count", 0))
+
+    def get_recent_closed_trades(
+        self,
+        since: datetime | None = None,
+        limit: int = 50,
+    ) -> list[ClosedTrade]:
+        params: dict[str, Any] = {"limit": limit}
+        if since is not None:
+            params["since"] = since.isoformat()
+        try:
+            data = self._request("GET", "/history/deals", params=params)
+        except Exception:
+            return []
+        return [ClosedTrade.model_validate(item) for item in data.get("closed_trades", [])]
+
+    def get_symbol_trading_terms(self, symbol: str) -> dict[str, Any]:
+        sym = symbol.upper().replace("/", "")
+        try:
+            return self._request("GET", f"/symbol-terms/{sym}")
+        except Exception:
+            return super().get_symbol_trading_terms(sym)

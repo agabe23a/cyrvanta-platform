@@ -8,6 +8,7 @@ from typing import Any
 
 from shared.utilities.logging import get_logger
 from shared.utilities.time_utils import utc_now
+from trading.brokers.simulated_demo import SimulatedDemoBrokerAdapter
 
 logger = get_logger(__name__)
 
@@ -114,6 +115,14 @@ class BackgroundTradingDaemon:
                                 ws_dirty = True
                         else:
                             if rt.broker.health_check():
+                                if hasattr(rt.broker, "evaluate_pending_orders"):
+                                    try:
+                                        filled_pnd = rt.broker.evaluate_pending_orders()
+                                        if filled_pnd:
+                                            pos_adjustments += len(filled_pnd)
+                                            ws_dirty = True
+                                    except Exception as exc:
+                                        logger.debug("Daemon pending orders check skipped: %s", exc)
                                 if hasattr(rt.broker, "evaluate_sl_tp_triggers"):
                                     try:
                                         hit_ids = rt.broker.evaluate_sl_tp_triggers()
@@ -197,6 +206,23 @@ class BackgroundTradingDaemon:
                                         )
                                 runtime_mgr.persist_broker_state(db, rt)
                                 runtime_mgr.persist_intelligence_state(db, rt)
+
+                    if not isinstance(rt.broker, SimulatedDemoBrokerAdapter) and rt.broker.health_check():
+                        factory = getattr(self._app.state, "session_factory", None)
+                        if factory is not None:
+                            from backend.database.models import WorkspaceModel
+
+                            try:
+                                with factory() as sync_db:
+                                    ws_row = sync_db.get(WorkspaceModel, ws_id)
+                                    if ws_row is not None:
+                                        imported = runtime_mgr.sync_external_broker_trades(
+                                            sync_db, rt, ws_row
+                                        )
+                                        if imported > 0:
+                                            pos_adjustments += imported
+                            except Exception as exc:
+                                logger.debug("Daemon external trade sync skipped for %s: %s", ws_id, exc)
 
                     # 3. Broadcast live snapshot to any subscribed WebSocket dashboard clients
                     if ws_hub is not None and ws_hub.has_clients(ws_id):

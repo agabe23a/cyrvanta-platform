@@ -28,6 +28,7 @@ from backend.database.runtime_store import (
     load_price_alerts,
     load_proposals,
     load_scalp_burst_state,
+    load_session_shield_state,
     load_shadow_playbook_state,
     load_simulated_broker_state,
     load_specialist_desks_state,
@@ -35,6 +36,7 @@ from backend.database.runtime_store import (
     save_hybrid_copilot_state,
     save_live_closed_trade,
     save_scalp_burst_state,
+    save_session_shield_state,
     save_shadow_playbook_state,
     save_simulated_broker_state,
     save_specialist_desks_state,
@@ -43,6 +45,7 @@ from shared.constants.markets import (
     ALL_GLOBAL_INSTRUMENTS,
     AccountLotMode,
     AutonomyMode,
+    OrderStatus,
     Timeframe,
     TradingEnvironment,
 )
@@ -81,6 +84,7 @@ from trading.execution.engine import ExecutionEngine
 from trading.execution.hybrid_copilot import HybridCopilotEngine
 from trading.execution.position_manager import LivePositionManager
 from trading.execution.scalp_burst import SmartScalpBurstEngine
+from trading.execution.session_shield import SessionLiquidityShield
 from trading.intelligence.ai_analyst import AIMarketAnalyst
 from trading.intelligence.devils_advocate import DevilsAdvocateEngine
 from trading.intelligence.radar import CyrvantaRadar
@@ -91,6 +95,7 @@ from trading.market_data.fx_rates import (
     FrankfurterProvider,
     FXConverterRouter,
 )
+from trading.market_data.historical import generate_synthetic_eurusd_m15
 from trading.market_data.providers import (
     AlphaVantageProvider,
     BaseExternalMarketProvider,
@@ -106,6 +111,7 @@ from trading.risk_engine.correlation_shield import CrossAssetCorrelationShield
 from trading.risk_engine.custom_guardrails import CustomGuardrailEvaluator
 from trading.risk_engine.engine import RiskEngine
 from trading.risk_engine.limits import KillSwitchState, RiskLimits
+from trading.risk_engine.macro_shock import MacroShockSimulator
 from trading.strategies.adaptive_learner import AdaptiveStrategyLearner
 from trading.strategies.meta_allocator import RegimeAdaptiveMetaAllocator
 from trading.strategies.registry import StrategyCoordinator, StrategyRegistry
@@ -175,6 +181,8 @@ class WorkspaceRuntime:
     shadow_playbook: ShadowPlaybookEngine
     hybrid_copilot: HybridCopilotEngine
     scalp_burst: SmartScalpBurstEngine
+    session_shield: SessionLiquidityShield
+    macro_shock: MacroShockSimulator
     active_prop_profile_id: str = "standard_desk"
     active_broker_connection_id: str | None = None
     hydrated_from_db: bool = False
@@ -222,6 +230,47 @@ class WorkspaceRuntime:
             f"Historical market bars unavailable for {sym} on live broker {self.broker.broker_name}.",
             retryable=True,
         )
+
+    def resolve_research_bars(
+        self,
+        *,
+        symbol: str,
+        num_bars: int,
+        seed: int,
+        data_source: str = "auto",
+    ) -> tuple[list[OHLCVBar], str, bool]:
+        """Load real broker/provider historical candles when available, with honest synthetic provenance."""
+        sym = symbol.upper().replace("/", "")
+        if data_source != "synthetic_reference":
+            # 1. Try active external broker historical candles first (MT5 / OANDA / Cloud MT5)
+            if not isinstance(self.broker, SimulatedDemoBrokerAdapter):
+                try:
+                    ext_bars = self.broker.get_historical_bars(sym, Timeframe.M15, limit=min(2000, num_bars))
+                    if len(ext_bars) >= 250:
+                        return ext_bars, f"broker:{self.broker.broker_name}", False
+                except Exception as exc:
+                    logger.debug("Research broker bars skipped on %s: %s", sym, exc)
+
+            # 2. Try live multi-provider market-data failover router
+            try:
+                res = self.market_data_router.get_candles_with_failover(
+                    sym, Timeframe.M15, limit=min(1000, num_bars)
+                )
+                prov_bars = list(res.get("bars") or [])
+                if len(prov_bars) >= 250:
+                    return prov_bars, f"provider:{res.get('provider', 'market_data')}", False
+            except Exception as exc:
+                logger.debug("Research provider bars skipped on %s: %s", sym, exc)
+
+            if data_source == "broker_or_live":
+                raise BrokerConnectionError(
+                    f"Real historical M15 candles (<250 bars available) unavailable for {sym}. "
+                    "Use data_source='auto' or 'synthetic_reference' or connect an active broker/data key.",
+                    retryable=True,
+                )
+
+        bars = generate_synthetic_eurusd_m15(num_bars=num_bars, seed=seed)
+        return bars, "synthetic_reference", True
 
 
 class TradingRuntimeManager:
@@ -536,6 +585,9 @@ class TradingRuntimeManager:
         saved_bursts = load_scalp_burst_state(db, ws_id)
         if saved_bursts:
             runtime.scalp_burst.import_state(saved_bursts)
+        saved_shield = load_session_shield_state(db, ws_id)
+        if saved_shield:
+            runtime.session_shield.import_state(saved_shield)
         runtime.hydrated_from_db = True
 
     def persist_broker_state(self, db: Session, runtime: WorkspaceRuntime) -> None:
@@ -544,12 +596,13 @@ class TradingRuntimeManager:
             save_simulated_broker_state(db, runtime.workspace_id, runtime.broker.export_state())
 
     def persist_intelligence_state(self, db: Session, runtime: WorkspaceRuntime) -> None:
-        """Persist Adaptive Learner, Specialist Desk, Shadow Playbook, Hybrid Copilot & Scalp Bursts."""
+        """Persist Adaptive Learner, Specialist Desk, Shadow Playbook, Hybrid Copilot & Session Shield."""
         save_adaptive_learner_state(db, runtime.workspace_id, runtime.adaptive_learner.export_state())
         save_specialist_desks_state(db, runtime.workspace_id, runtime.specialist_desks.export_state())
         save_shadow_playbook_state(db, runtime.workspace_id, runtime.shadow_playbook.export_state())
         save_hybrid_copilot_state(db, runtime.workspace_id, runtime.hybrid_copilot.export_state())
         save_scalp_burst_state(db, runtime.workspace_id, runtime.scalp_burst.export_state())
+        save_session_shield_state(db, runtime.workspace_id, runtime.session_shield.export_state())
 
     def record_order_outcome(
         self,
@@ -630,7 +683,24 @@ class TradingRuntimeManager:
         append_hash_chain_row(db, chain_entry)
 
         if approval.approved:
-            rt.broker_xray.record_realized_fill(rt.broker.broker_name, report.slippage_pips)
+            if report.status == OrderStatus.FILLED:
+                rt.broker_xray.record_realized_fill(rt.broker.broker_name, report.slippage_pips)
+                if abs(report.slippage_pips) > rt.risk_engine.limits.max_slippage_warning_pips:
+                    slip_entry = rt.passport_ledger.append(
+                        workspace_id=workspace.id,
+                        event_type="slippage_warning",
+                        payload={
+                            "client_order_id": order.client_order_id,
+                            "symbol": order.symbol,
+                            "slippage_pips": report.slippage_pips,
+                            "threshold_pips": rt.risk_engine.limits.max_slippage_warning_pips,
+                        },
+                        summary=(
+                            f"High slippage {report.slippage_pips:+.2f}p on {order.symbol} "
+                            f"(limit {rt.risk_engine.limits.max_slippage_warning_pips:.2f}p)"
+                        ),
+                    )
+                    append_hash_chain_row(db, slip_entry)
             if report.fill_price and order.stop_loss and order.take_profit:
                 open_pos = rt.broker.get_open_positions()
                 pos_key = position_id_hint or (
@@ -716,6 +786,76 @@ class TradingRuntimeManager:
             )
             self.persist_intelligence_state(db, rt)
 
+    def sync_external_broker_trades(
+        self,
+        db: Session,
+        rt: WorkspaceRuntime,
+        workspace: WorkspaceModel,
+    ) -> int:
+        """Import mid-session closed deals from external brokers (OANDA/MT5) into analytics & risk."""
+        from trading.strategies.specialist_desks import resolve_desk_for_strategy
+
+        if isinstance(rt.broker, SimulatedDemoBrokerAdapter):
+            return 0
+        try:
+            recent = rt.broker.get_recent_closed_trades(limit=50)
+        except Exception as exc:
+            logger.debug("External closed-trade sync skipped for %s: %s", workspace.id, exc)
+            return 0
+        if not recent:
+            return 0
+
+        seen = {
+            (t.client_order_id, t.symbol, int(t.closed_at.timestamp()), round(t.exit_price, 6))
+            for t in rt.closed_trades
+        }
+        env = TradingEnvironment(workspace.trading_environment)
+        imported = 0
+        drawdown_pct = 0.0
+        try:
+            acct = rt.broker.get_account_snapshot(workspace_id=workspace.id)
+            drawdown_pct = acct.drawdown_pct
+        except Exception as exc:
+            logger.debug("External sync drawdown snapshot unavailable: %s", exc)
+
+        for ct in recent:
+            sig = (ct.client_order_id, ct.symbol, int(ct.closed_at.timestamp()), round(ct.exit_price, 6))
+            if sig in seen:
+                continue
+            seen.add(sig)
+            rt.closed_trades.append(ct)
+            save_live_closed_trade(db, workspace.id, ct)
+            chain_entry = rt.passport_ledger.append(
+                workspace_id=workspace.id,
+                event_type="external_trade_synced",
+                payload=ct.model_dump(mode="json"),
+                summary=f"Synced {ct.symbol} {ct.side.value.upper()} Net ${ct.net_pnl_usd:+.2f}",
+            )
+            append_hash_chain_row(db, chain_entry)
+            rt.risk_engine.record_trade_outcome(
+                is_win=ct.net_pnl_usd > 0,
+                current_drawdown_pct=drawdown_pct,
+                environment=env,
+            )
+            rt.adaptive_learner.record_trade_outcome(
+                symbol=ct.symbol,
+                strategy_id=ct.strategy_id,
+                r_multiple=ct.r_multiple,
+                net_pnl_usd=ct.net_pnl_usd,
+                environment=env,
+            )
+            rt.specialist_desks.record_trade_outcome(
+                desk_id=resolve_desk_for_strategy(ct.strategy_id),
+                net_pnl_usd=ct.net_pnl_usd,
+                r_multiple=ct.r_multiple,
+                environment=env,
+            )
+            imported += 1
+
+        if imported > 0:
+            self.persist_intelligence_state(db, rt)
+        return imported
+
     def find_passport(self, passport_id: str):
         for rt in self._runtimes.values():
             found = rt.passport_ledger.get_passport(passport_id)
@@ -759,6 +899,10 @@ class TradingRuntimeManager:
                 max_total_open_risk_pct=risk_config.max_total_open_risk_pct,
                 max_consecutive_losses=risk_config.max_consecutive_losses,
                 loss_streak_pause_minutes=risk_config.loss_streak_pause_minutes,
+                max_spread_to_sl_ratio=getattr(risk_config, "max_spread_to_sl_ratio", 0.45),
+                rollover_guard_enabled=bool(getattr(risk_config, "rollover_guard_enabled", False)),
+                enforce_margin_sufficiency=bool(getattr(risk_config, "enforce_margin_sufficiency", True)),
+                max_slippage_warning_pips=getattr(risk_config, "max_slippage_warning_pips", 2.0),
                 allow_live_trading=self._settings.allow_live_trading,
             )
             if risk_config is not None
@@ -793,11 +937,13 @@ class TradingRuntimeManager:
         portfolio = PortfolioManager(leverage=limits.leverage)
         risk_engine = RiskEngine(limits=limits, kill_switch=kill_switch)
         audit_ledger = TradeAuditLedger()
+        session_shield = SessionLiquidityShield()
         execution_engine = ExecutionEngine(
             broker=broker,
             risk_engine=risk_engine,
             portfolio=portfolio,
             audit_ledger=audit_ledger,
+            session_shield=session_shield,
         )
         registry = StrategyRegistry()
         coordinator = StrategyCoordinator(registry)
@@ -872,7 +1018,10 @@ class TradingRuntimeManager:
             shadow_playbook=ShadowPlaybookEngine(),
             hybrid_copilot=HybridCopilotEngine(),
             scalp_burst=SmartScalpBurstEngine(),
+            session_shield=session_shield,
+            macro_shock=MacroShockSimulator(),
         )
+        runtime.radar.bar_fetcher = lambda sym, tf, lim: runtime.get_bars_resilient(sym, tf, limit=lim)
         if db is not None:
             self.hydrate_runtime(db, runtime)
         self._runtimes[workspace.id] = runtime

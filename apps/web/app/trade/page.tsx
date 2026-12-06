@@ -46,6 +46,8 @@ export default function TradePage() {
   }, []);
   const [instruments, setInstruments] = useState<any[]>([]);
   const [orderType, setOrderType] = useState<"market" | "limit" | "stop">("market");
+  const [entryTriggerPrice, setEntryTriggerPrice] = useState<string>("");
+  const [pendingOrders, setPendingOrders] = useState<any[]>([]);
   const [side, setSide] = useState<"buy" | "sell">("buy");
   const [slPips, setSlPips] = useState(25);
   const [tpPips, setTpPips] = useState(55);
@@ -82,17 +84,19 @@ export default function TradePage() {
     if (!token || !activeWorkspace) return;
     setLoadingMarket(true);
     try {
-      const [instRes, barRes, alertRes, liveQ] = await Promise.all([
+      const [instRes, barRes, alertRes, liveQ, pendRes] = await Promise.all([
         cyrvantaApi.instruments(token, activeWorkspace.id),
         cyrvantaApi.bars(token, activeWorkspace.id, symbol, timeframe, 120),
         cyrvantaApi.listAlerts(token, activeWorkspace.id),
         cyrvantaApi.liveQuoteFailover(token, activeWorkspace.id, symbol).catch(() => null),
+        cyrvantaApi.pendingOrders(token, activeWorkspace.id).catch(() => ({ pending_orders: [] })),
       ]);
       setInstruments((instRes.instruments ?? []).filter((i: any) => i.broker_available));
       setBars(barRes.bars ?? []);
       setTick(liveQ?.tick ?? barRes.tick ?? null);
       setQuoteSource(liveQ?.provider ?? "simulated_demo");
       setAlerts(alertRes.alerts ?? []);
+      setPendingOrders(pendRes?.pending_orders ?? []);
     } finally {
       setLoadingMarket(false);
     }
@@ -168,7 +172,13 @@ export default function TradePage() {
           ? 0.01
           : 0.0001;
     const digits = pipSize >= 1 ? 2 : pipSize >= 0.1 ? 2 : pipSize >= 0.01 ? 3 : 5;
-    const ref = targetSide === "buy" ? liveTick.ask : liveTick.bid;
+    const customEntry = Number(entryTriggerPrice);
+    const ref =
+      orderType !== "market" && customEntry > 0
+        ? customEntry
+        : targetSide === "buy"
+          ? liveTick.ask
+          : liveTick.bid;
     const sl = Number((targetSide === "buy" ? ref - slPips * pipSize : ref + slPips * pipSize).toFixed(digits));
     const tp = Number((targetSide === "buy" ? ref + tpPips * pipSize : ref - tpPips * pipSize).toFixed(digits));
     setSide(targetSide);
@@ -179,16 +189,21 @@ export default function TradePage() {
         symbol,
         side: targetSide,
         order_type: orderType,
+        requested_price: orderType !== "market" && customEntry > 0 ? customEntry : undefined,
         stop_loss: sl,
         take_profit: tp,
         trailing_stop: trailingStop,
       });
       setResult(res);
       if (res.risk_approval?.approved) {
+        const isPending = res.execution?.status === "pending";
         toast.success(
-          `${targetSide.toUpperCase()} ${symbol} filled (${res.execution?.filled_lots ?? 0} lots @ ${res.execution?.fill_price ?? ref})`,
-          "Order Executed (DEMO)",
+          isPending
+            ? `${targetSide.toUpperCase()} ${orderType.toUpperCase()} resting @ ${res.execution?.requested_price ?? ref} (${res.execution?.requested_lots ?? 0} lots)`
+            : `${targetSide.toUpperCase()} ${symbol} filled (${res.execution?.filled_lots ?? 0} lots @ ${res.execution?.fill_price ?? ref})`,
+          isPending ? "Pending Order Placed" : "Order Executed",
         );
+        await loadMarket();
       } else {
         const reasons = (res.risk_approval?.rejection_reasons ?? []).join(" | ") || "Blocked by server-side Risk Engine.";
         setError(reasons);
@@ -413,6 +428,22 @@ export default function TradePage() {
             ))}
           </div>
 
+          {orderType !== "market" && (
+            <div>
+              <label style={{ fontSize: 11.5, color: "var(--cy-text-secondary)" }}>
+                {orderType.toUpperCase()} Entry Trigger Price
+              </label>
+              <input
+                className="cy-input cy-tabular"
+                type="number"
+                step="any"
+                placeholder={liveTick ? String(side === "buy" ? liveTick.ask : liveTick.bid) : "1.0850"}
+                value={entryTriggerPrice}
+                onChange={(e) => setEntryTriggerPrice(e.target.value)}
+              />
+            </div>
+          )}
+
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
             <button type="button" className={`cy-btn ${side === "buy" ? "cy-btn-buy" : "cy-btn-secondary"}`} onClick={() => setSide("buy")}>
               ↑ BUY
@@ -510,6 +541,33 @@ export default function TradePage() {
                   SHA-256 Passport Link: <code>{result.passport_entry_hash.slice(0, 18)}…</code>
                 </div>
               )}
+            </div>
+          )}
+
+          {pendingOrders.length > 0 && (
+            <div className="cy-card-elevated" style={{ fontSize: 12, display: "grid", gap: 6 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <strong style={{ color: "#00D5EB" }}>Resting Limit/Stop Orders ({pendingOrders.length})</strong>
+                <button
+                  type="button"
+                  className="cy-btn cy-btn-secondary"
+                  style={{ padding: "3px 8px", fontSize: 11 }}
+                  onClick={async () => {
+                    if (!token || !activeWorkspace) return;
+                    const c = await cyrvantaApi.cancelPendingOrders(token, activeWorkspace.id);
+                    toast.success(`Cancelled ${c.cancelled_count} pending order(s).`);
+                    await loadMarket();
+                  }}
+                >
+                  Cancel All
+                </button>
+              </div>
+              {pendingOrders.map((po: any) => (
+                <div key={po.client_order_id} className="cy-tabular" style={{ display: "flex", justifyContent: "space-between" }}>
+                  <span>{po.symbol} {String(po.side).toUpperCase()} {String(po.order_type).toUpperCase()}</span>
+                  <strong>@ {po.requested_price} ({po.approved_lots}L)</strong>
+                </div>
+              ))}
             </div>
           )}
         </div>

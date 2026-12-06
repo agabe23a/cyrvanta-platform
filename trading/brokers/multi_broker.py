@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import datetime
 from typing import Any
 
@@ -16,6 +17,7 @@ from shared.constants.markets import (
 )
 from shared.models.trading import (
     AccountSnapshot,
+    ClosedTrade,
     ExecutionReport,
     OHLCVBar,
     OrderRequest,
@@ -343,6 +345,94 @@ class OandaV20DemoAdapter(BrokerAdapter):
     def cancel_pending_orders(self) -> int:
         return 0
 
+    def get_recent_closed_trades(
+        self,
+        since: datetime | None = None,
+        limit: int = 50,
+    ) -> list[ClosedTrade]:
+        resp = self._client.get(
+            f"{self._base_url}/accounts/{self._account_id}/trades",
+            params={"state": "CLOSED", "count": min(250, max(1, limit))},
+        )
+        if resp.status_code != 200:
+            return []
+        closed: list[ClosedTrade] = []
+        since_utc = ensure_utc(since) if since is not None else None
+        for tr in resp.json().get("trades") or []:
+            close_raw = tr.get("closeTime")
+            open_raw = tr.get("openTime") or close_raw
+            if not close_raw or not open_raw:
+                continue
+            closed_at = ensure_utc(datetime.fromisoformat(str(close_raw).replace("Z", "+00:00")))
+            if since_utc is not None and closed_at < since_utc:
+                continue
+            opened_at = ensure_utc(datetime.fromisoformat(str(open_raw).replace("Z", "+00:00")))
+            sym = _from_oanda_instrument(str(tr.get("instrument", "EUR_USD")))
+            try:
+                contract_size = get_instrument_spec(sym).contract_size
+            except KeyError:
+                contract_size = 100_000.0
+            initial_units = float(tr.get("initialUnits", 0.0) or 0.0)
+            lots = (
+                round(abs(initial_units) / contract_size, 5)
+                if contract_size > 0 and initial_units
+                else 0.01
+            )
+            side = OrderSide.BUY if initial_units >= 0 else OrderSide.SELL
+            entry_px = float(tr.get("price", 1.0) or 1.0)
+            exit_px = float(tr.get("averageClosePrice", entry_px) or entry_px)
+            realized = float(tr.get("realizedPL", 0.0) or 0.0)
+            financing = float(tr.get("financing", 0.0) or 0.0)
+            net_pnl = round(realized + financing, 2)
+            client_id = str(tr.get("clientExtensions", {}).get("id") or f"oanda-{tr['id']}")
+            closed.append(
+                ClosedTrade(
+                    client_order_id=client_id,
+                    symbol=sym,
+                    side=side,
+                    strategy_id="oanda_v20",
+                    strategy_version="1.0.0",
+                    volume_lots=max(0.00001, lots),
+                    entry_price=entry_px,
+                    exit_price=exit_px,
+                    opened_at=opened_at,
+                    closed_at=closed_at,
+                    close_reason="broker_closed",
+                    gross_pnl_usd=round(realized, 2),
+                    commission_usd=round(-financing if financing < 0 else 0.0, 2),
+                    net_pnl_usd=net_pnl,
+                )
+            )
+        return closed
+
+    def get_symbol_trading_terms(self, symbol: str) -> dict[str, Any]:
+        sym = symbol.upper().replace("/", "")
+        inst = _to_oanda_instrument(sym)
+        base_terms = super().get_symbol_trading_terms(sym)
+        try:
+            resp = self._client.get(
+                f"{self._base_url}/accounts/{self._account_id}/instruments",
+                params={"instruments": inst},
+            )
+            if resp.status_code == 200:
+                items = resp.json().get("instruments") or []
+                if items:
+                    margin_rate = float(items[0].get("marginRate") or base_terms["margin_rate"])
+                    eff_lev = (
+                        round(1.0 / margin_rate, 1)
+                        if margin_rate > 0
+                        else base_terms["effective_leverage"]
+                    )
+                    return {
+                        **base_terms,
+                        "margin_rate": round(margin_rate, 6),
+                        "effective_leverage": eff_lev,
+                        "source": "oanda_v20_live",
+                    }
+        except Exception as exc:
+            logging.getLogger(__name__).debug("OANDA symbol terms fallback for %s: %s", sym, exc)
+        return base_terms
+
 
 class CTraderOpenApiAdapter(BrokerAdapter):
     """cTrader Open API Demo connector blueprint with honest OAuth/gateway reachability probing."""
@@ -362,6 +452,10 @@ class CTraderOpenApiAdapter(BrokerAdapter):
     @property
     def broker_name(self) -> str:
         return "ctrader_demo"
+
+    @property
+    def execution_supported(self) -> bool:
+        return False
 
     @property
     def environment(self) -> TradingEnvironment:
@@ -427,6 +521,10 @@ class InteractiveBrokersClientPortalAdapter(BrokerAdapter):
     @property
     def broker_name(self) -> str:
         return "ibkr_paper"
+
+    @property
+    def execution_supported(self) -> bool:
+        return False
 
     @property
     def environment(self) -> TradingEnvironment:

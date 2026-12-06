@@ -29,6 +29,7 @@ from backend.database.models import (
     UserModel,
     WorkspaceModel,
 )
+from backend.database.runtime_store import save_session_shield_state
 from shared.constants.markets import (
     OrderSide,
     OrderType,
@@ -38,6 +39,8 @@ from shared.constants.markets import (
     get_instrument_spec,
 )
 from shared.models.trading import OrderRequest
+from shared.schemas.trading import MacroShockRequest, SessionShieldUpdateRequest
+from shared.utilities.exceptions import BrokerConnectionError
 from shared.utilities.logging import get_logger
 from trading.brokers.catalog import (
     TOP_BROKER_DIRECTORY,
@@ -46,7 +49,12 @@ from trading.brokers.catalog import (
 )
 from trading.brokers.mt5.bridge_client import MT5BridgeClient
 from trading.market_data.tick_replay import parse_tick_csv, replay_ticks_to_bars
-from trading.risk_engine.prop_firm_shield import get_prop_firm_profile, list_prop_firm_profiles
+from trading.risk_engine.prop_firm_shield import (
+    PROP_FIRM_PROFILES,
+    evaluate_prop_firm_tracker,
+    get_prop_firm_profile,
+    list_prop_firm_profiles,
+)
 
 logger = get_logger(__name__)
 router = APIRouter(prefix="/api/v1", tags=["Institutional Execution & Governance"])
@@ -826,3 +834,103 @@ def get_production_readiness_gate(
         "scaling_status": scaling.status() if scaling else None,
         "checks": checks,
     }
+
+
+# --- 10. TOP-TIER INNOVATIONS: PROP-FIRM TRACKER, MACRO SHOCK SANDBOX & SESSION SHIELD ---
+
+
+@router.get("/workspaces/{workspace_id}/risk/prop-tracker")
+def get_prop_firm_live_tracker(
+    request: Request,
+    profile_id: str | None = None,
+    workspace: WorkspaceModel = Depends(get_authorized_workspace),
+    db: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Track live Prop-Firm trailing drawdown headroom, daily loss buffer & consistency score."""
+    rt = _get_runtime(request, workspace, db=db)
+    pid = (profile_id or rt.active_prop_profile_id or "standard_desk").strip().lower()
+    prof = get_prop_firm_profile(pid) or PROP_FIRM_PROFILES["standard_desk"]
+    try:
+        account = rt.broker.get_account_snapshot(workspace_id=workspace.id)
+        open_pos = rt.broker.get_open_positions()
+    except BrokerConnectionError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=exc.message) from exc
+    return evaluate_prop_firm_tracker(
+        account,
+        rt.get_closed_trades(),
+        prof,
+        open_positions=open_pos,
+        environment=workspace.trading_environment,
+        limits=rt.risk_engine.limits,
+    )
+
+
+@router.get("/workspaces/{workspace_id}/risk/macro-shock/scenarios")
+def list_macro_shock_scenarios(
+    request: Request,
+    workspace: WorkspaceModel = Depends(get_authorized_workspace),
+    db: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    rt = _get_runtime(request, workspace, db=db)
+    return {"scenarios": rt.macro_shock.list_scenarios()}
+
+
+@router.post("/workspaces/{workspace_id}/risk/macro-shock")
+def simulate_macro_shock(
+    body: MacroShockRequest,
+    request: Request,
+    workspace: WorkspaceModel = Depends(get_authorized_workspace),
+    db: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Project portfolio equity, margin level, and limit breaches under sudden macro shocks."""
+    rt = _get_runtime(request, workspace, db=db)
+    try:
+        account = rt.broker.get_account_snapshot(workspace_id=workspace.id)
+        open_pos = rt.broker.get_open_positions()
+    except BrokerConnectionError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=exc.message) from exc
+    return rt.macro_shock.simulate(
+        account=account,
+        open_positions=open_pos,
+        scenario_id=body.scenario_id,
+        custom_shocks=body.custom_shocks,
+        limits=rt.risk_engine.limits,
+    )
+
+
+@router.get("/workspaces/{workspace_id}/execution/session-shield")
+def get_session_liquidity_shield(
+    request: Request,
+    symbol: str | None = None,
+    workspace: WorkspaceModel = Depends(get_authorized_workspace),
+    db: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Inspect active Session & Liquidity Shield (London Fix / NY Cut / Rollover) multiplier."""
+    rt = _get_runtime(request, workspace, db=db)
+    return rt.session_shield.evaluate(symbol=symbol)
+
+
+@router.put("/workspaces/{workspace_id}/execution/session-shield")
+def update_session_liquidity_shield(
+    body: SessionShieldUpdateRequest,
+    request: Request,
+    workspace: WorkspaceModel = Depends(get_authorized_workspace),
+    user: UserModel = Depends(require_roles(UserRole.TRADER, UserRole.ADMIN)),
+    db: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Configure Session & Liquidity Auto-De-Risker rules & rollover blocking."""
+    rt = _get_runtime(request, workspace, db=db)
+    patch = body.model_dump(exclude_none=True)
+    with rt.lock:
+        rt.session_shield.update_config(patch)
+        save_session_shield_state(db, workspace.id, rt.session_shield.export_state())
+    record_security_audit(
+        db,
+        action="execution.session_shield.update",
+        resource=f"workspace:{workspace.id}",
+        outcome="success",
+        user_id=user.id,
+        workspace_id=workspace.id,
+        details=patch,
+    )
+    return rt.session_shield.evaluate()

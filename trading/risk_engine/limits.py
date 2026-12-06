@@ -42,6 +42,11 @@ class RiskLimits(BaseModel):
     economic_blackout_enabled: bool = True
     economic_pre_event_minutes: int = Field(default=15, ge=0, le=120)
     economic_post_event_minutes: int = Field(default=15, ge=0, le=120)
+    # Execution microstructure, rollover & margin guardrails
+    max_spread_to_sl_ratio: float = Field(default=0.45, ge=0.05, le=1.0)
+    rollover_guard_enabled: bool = False
+    enforce_margin_sufficiency: bool = True
+    max_slippage_warning_pips: float = Field(default=2.0, gt=0.1, le=20.0)
     allow_live_trading: bool = False
 
     @model_validator(mode="after")

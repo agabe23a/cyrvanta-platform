@@ -185,6 +185,10 @@ class RiskConfigModel(Base):
     max_total_open_risk_pct: Mapped[float] = mapped_column(Float, default=4.0, nullable=False)
     max_consecutive_losses: Mapped[int] = mapped_column(Integer, default=3, nullable=False)
     loss_streak_pause_minutes: Mapped[int] = mapped_column(Integer, default=60, nullable=False)
+    max_spread_to_sl_ratio: Mapped[float] = mapped_column(Float, default=0.45, nullable=False)
+    rollover_guard_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    enforce_margin_sufficiency: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    max_slippage_warning_pips: Mapped[float] = mapped_column(Float, default=2.0, nullable=False)
     emergency_stop_active: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     emergency_stop_reason: Mapped[str | None] = mapped_column(String(255), nullable=True)
     new_trades_disabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
@@ -465,6 +469,7 @@ class HybridCopilotStateModel(Base):
         String(36), ForeignKey("workspaces.id", ondelete="CASCADE"), unique=True, index=True, nullable=False
     )
     state_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    session_shield_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False
     )

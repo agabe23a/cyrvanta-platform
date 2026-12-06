@@ -709,4 +709,44 @@ export const cyrvantaApi = {
     apiFetch<{ platform: string; filename: string; content: string; instructions: string }>(
       `/api/v1/brokers/mt5-connector-script?platform=${encodeURIComponent(platform)}`,
     ),
+  resendVerification: (token: string) =>
+    apiFetch<{ email_verified: boolean; sent: boolean; message?: string; dev_verification_token?: string }>(
+      "/api/v1/auth/resend-verification",
+      { method: "POST", token },
+    ),
+  adoptExternalPositions: (token: string, wsId: string) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/trading/reconcile/adopt`, { method: "POST", token }),
+  syncClosedBrokerTrades: (token: string, wsId: string) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/trading/positions/sync-closed`, { method: "POST", token }),
+  pendingOrders: (token: string, wsId: string) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/trading/orders/pending`, { token }),
+  cancelPendingOrders: (token: string, wsId: string) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/trading/orders/pending`, { method: "DELETE", token }),
+  propFirmTracker: (token: string, wsId: string, profileId?: string) =>
+    apiFetch<any>(
+      `/api/v1/workspaces/${wsId}/risk/prop-tracker${
+        profileId ? `?profile_id=${encodeURIComponent(profileId)}` : ""
+      }`,
+      { token },
+    ),
+  macroShockScenarios: (token: string, wsId: string) =>
+    apiFetch<{ scenarios: any[] }>(`/api/v1/workspaces/${wsId}/risk/macro-shock/scenarios`, { token }),
+  simulateMacroShock: (token: string, wsId: string, body: { scenario_id?: string; custom_shocks?: Record<string, number> }) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/risk/macro-shock`, {
+      method: "POST",
+      token,
+      body: JSON.stringify(body),
+    }),
+  sessionShield: (token: string, wsId: string) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/execution/session-shield`, { token }),
+  updateSessionShield: (token: string, wsId: string, patch: Record<string, unknown>) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/execution/session-shield`, {
+      method: "PUT",
+      token,
+      body: JSON.stringify(patch),
+    }),
+  tradeExecutionReplay: (token: string, wsId: string, tradeId: string) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/analytics/trade-replay/${encodeURIComponent(tradeId)}`, {
+      token,
+    }),
 };

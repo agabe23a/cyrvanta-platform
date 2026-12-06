@@ -428,5 +428,117 @@ def mt5_cancel_all() -> dict[str, Any]:
     return {"cancelled_count": cancelled}
 
 
-# Keep datetime/timedelta referenced cleanly for future history_deals lookups
+# Keep datetime/timedelta referenced cleanly for history_deals lookups
 _HISTORY_LOOKBACK_DEFAULT = timedelta(days=1)
+
+
+@app.get("/symbol-terms/{symbol}", dependencies=[Depends(_verify_bridge_auth)])
+def mt5_symbol_terms(symbol: str) -> dict[str, Any]:
+    """Return dynamic MT5 contract size, leverage, margin rate, and swap specifications."""
+    mt5 = _load_mt5()
+    sym_raw = symbol.upper().replace("/", "")
+    canon, _, _ = canonicalize_broker_symbol(sym_raw)
+    s_info = mt5.symbol_info(sym_raw)
+    if s_info is None and canon:
+        s_info = mt5.symbol_info(canon)
+    if s_info is None:
+        raise HTTPException(status_code=404, detail=f"Symbol info unavailable for {symbol}")
+    acct = mt5.account_info()
+    acct_lev = float(getattr(acct, "leverage", 30) or 30) if acct is not None else 30.0
+    contract_sz = float(getattr(s_info, "trade_contract_size", 100_000.0) or 100_000.0)
+    margin_init = float(getattr(s_info, "margin_initial", 0.0) or 0.0)
+    tick_sz = float(getattr(s_info, "trade_tick_size", 0.00001) or 0.00001)
+    # Approximate effective leverage if symbol sets margin_initial, otherwise account leverage
+    eff_lev = acct_lev
+    if margin_init > 0 and contract_sz > 0:
+        eff_lev = max(1.0, min(acct_lev, round(contract_sz / margin_init, 2)))
+    return {
+        "symbol": canon or sym_raw,
+        "broker_symbol": sym_raw,
+        "contract_size": contract_sz,
+        "effective_leverage": eff_lev,
+        "margin_rate": round(1.0 / max(1.0, eff_lev), 6),
+        "swap_long": float(getattr(s_info, "swap_long", 0.0) or 0.0),
+        "swap_short": float(getattr(s_info, "swap_short", 0.0) or 0.0),
+        "triple_swap_day": int(getattr(s_info, "swap_rollover3days", 3) or 3),
+        "tick_size": tick_sz,
+        "source": "mt5_terminal_live",
+    }
+
+
+@app.get("/history/deals", dependencies=[Depends(_verify_bridge_auth)])
+def mt5_history_deals(since: str | None = None, limit: int = 50) -> dict[str, Any]:
+    """Return recently closed MT5 deals paired by position_id (detects manual phone/terminal closes)."""
+    mt5 = _load_mt5()
+    now_utc = datetime.now(UTC)
+    if since:
+        try:
+            since_dt = datetime.fromisoformat(since.replace("Z", "+00:00"))
+        except ValueError:
+            since_dt = now_utc - _HISTORY_LOOKBACK_DEFAULT
+    else:
+        since_dt = now_utc - timedelta(days=7)
+
+    deals = list(mt5.history_deals_get(since_dt, now_utc) or [])
+    entry_in_code = getattr(mt5, "DEAL_ENTRY_IN", 0)
+    entry_out_codes = {
+        getattr(mt5, "DEAL_ENTRY_OUT", 1),
+        getattr(mt5, "DEAL_ENTRY_OUT_BY", 3),
+    }
+    buy_code = getattr(mt5, "DEAL_TYPE_BUY", 0)
+
+    entries_by_pos: dict[int, Any] = {}
+    for d in deals:
+        pos_id = int(getattr(d, "position_id", 0) or 0)
+        if pos_id > 0 and getattr(d, "entry", -1) == entry_in_code:
+            entries_by_pos[pos_id] = d
+
+    closed_items: list[dict[str, Any]] = []
+    for d in deals:
+        if getattr(d, "entry", -1) not in entry_out_codes:
+            continue
+        pos_id = int(getattr(d, "position_id", 0) or 0)
+        in_deal = entries_by_pos.get(pos_id)
+        sym_raw = str(getattr(d, "symbol", "EURUSD")).upper()
+        canon, _, _ = canonicalize_broker_symbol(sym_raw)
+        sym = canon or sym_raw
+        deal_type = int(getattr(d, "type", 1))
+        # An OUT deal of BUY closes a SELL trade; an OUT deal of SELL closes a BUY trade
+        if in_deal is not None:
+            orig_side = "buy" if int(getattr(in_deal, "type", 0)) == buy_code else "sell"
+            entry_px = float(getattr(in_deal, "price", getattr(d, "price", 1.0)) or 1.0)
+            opened_ts = datetime.fromtimestamp(int(getattr(in_deal, "time", 0)), tz=UTC)
+            cid = str(getattr(in_deal, "comment", "") or f"mt5-pos-{pos_id}")
+        else:
+            orig_side = "sell" if deal_type == buy_code else "buy"
+            entry_px = float(getattr(d, "price", 1.0) or 1.0)
+            opened_ts = datetime.fromtimestamp(int(getattr(d, "time", 0)), tz=UTC)
+            cid = str(getattr(d, "comment", "") or f"mt5-deal-{getattr(d, 'ticket', pos_id)}")
+
+        exit_px = float(getattr(d, "price", entry_px) or entry_px)
+        closed_ts = datetime.fromtimestamp(int(getattr(d, "time", 0)), tz=UTC)
+        profit = float(getattr(d, "profit", 0.0) or 0.0)
+        comm = abs(float(getattr(d, "commission", 0.0) or 0.0)) + abs(
+            float(getattr(in_deal, "commission", 0.0) or 0.0) if in_deal else 0.0
+        )
+        swap = float(getattr(d, "swap", 0.0) or 0.0)
+        net_pnl = round(profit - comm + swap, 2)
+        closed_items.append(
+            {
+                "client_order_id": cid[:64],
+                "symbol": sym,
+                "side": orig_side,
+                "strategy_id": "mt5_external",
+                "strategy_version": "1.0.0",
+                "volume_lots": max(0.00001, float(getattr(d, "volume", 0.01) or 0.01)),
+                "entry_price": entry_px,
+                "exit_price": exit_px,
+                "opened_at": opened_ts.isoformat(),
+                "closed_at": closed_ts.isoformat(),
+                "close_reason": "broker_closed",
+                "gross_pnl_usd": round(profit, 2),
+                "commission_usd": round(comm, 2),
+                "net_pnl_usd": net_pnl,
+            }
+        )
+    return {"count": len(closed_items), "closed_trades": closed_items[-max(1, limit) :]}

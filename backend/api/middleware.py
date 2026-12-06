@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ipaddress
+import logging
 import time
 from collections import deque
 from uuid import uuid4
@@ -92,6 +93,36 @@ class SlidingWindowRateLimiterMiddleware(BaseHTTPMiddleware):
             forwarded_for = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
         client_key = forwarded_for or (peer_host or "unknown")
         now = time.monotonic()
+        scaling = getattr(request.app.state, "scaling", None)
+        redis_client = getattr(scaling, "_client", None)
+        if scaling is not None and getattr(scaling, "_redis_connected", False) and redis_client is not None:
+            try:
+                key = f"cyrvanta:ratelimit:{client_key}"
+                now_ms = int(time.time() * 1000)
+                win_ms = self._window_seconds * 1000
+                cutoff_ms = now_ms - win_ms
+                pipe = redis_client.pipeline()
+                pipe.zremrangebyscore(key, 0, cutoff_ms)
+                pipe.zcard(key)
+                _, current_count = pipe.execute()
+                if int(current_count or 0) >= self._max_requests:
+                    return JSONResponse(
+                        status_code=429,
+                        headers={"Retry-After": str(max(1, self._window_seconds // 2))},
+                        content={
+                            "error": {
+                                "code": "RATE_LIMIT_EXCEEDED",
+                                "message": "Too many requests. Please slow down and retry shortly.",
+                            }
+                        },
+                    )
+                redis_client.zadd(key, {f"{now_ms}:{uuid4().hex[:6]}": now_ms})
+                redis_client.expire(key, self._window_seconds + 5)
+                return await call_next(request)
+            except Exception as exc:
+                # Fail gracefully back to bounded local sliding window if Redis glitches
+                logging.getLogger(__name__).debug("Redis rate-limiter fallback: %s", exc)
+
         self._evict_stale(now)
         bucket = self._hits.setdefault(client_key, deque())
         cutoff = now - self._window_seconds

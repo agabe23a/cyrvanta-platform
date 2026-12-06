@@ -18,6 +18,7 @@ export default function StrategiesPage() {
   const [metaSymbol, setMetaSymbol] = useState("EURUSD");
   const [arena, setArena] = useState<any>(null);
   const [capital, setCapital] = useState(10000);
+  const [arenaSource, setArenaSource] = useState<"auto" | "broker_or_live" | "synthetic_reference">("auto");
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
 
@@ -54,6 +55,7 @@ export default function StrategiesPage() {
         symbol: metaSymbol,
         num_bars: 1800,
         initial_capital_usd: Number(capital),
+        data_source: arenaSource,
       });
       setArena(res);
     } finally {
@@ -369,7 +371,12 @@ export default function StrategiesPage() {
                   Competes registered strategies on identical out-of-sample data with spread, commission & slippage drag.
                 </p>
               </div>
-              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                <select className="cy-select" style={{ width: 165, padding: 7, fontSize: 12 }} value={arenaSource} onChange={(e) => setArenaSource(e.target.value as any)}>
+                  <option value="auto">Auto (Real Feed -&gt; Synth)</option>
+                  <option value="broker_or_live">Real Historical Only</option>
+                  <option value="synthetic_reference">Synthetic Reference</option>
+                </select>
                 <label style={{ fontSize: 12 }}>Capital ($):</label>
                 <input className="cy-input" type="number" min={10} style={{ width: 96, padding: 7 }} value={capital} onChange={(e) => setCapital(Number(e.target.value))} />
                 <button type="button" className="cy-btn cy-btn-primary" disabled={busy} onClick={runArena}>
@@ -381,6 +388,12 @@ export default function StrategiesPage() {
             {busy && <CyrvantaLoader compact label="Running out-of-sample competition with spread & commission drag..." />}
 
             {!busy && arena && (
+              <>
+              <div style={{ marginBottom: 10, display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                <span className={`cy-badge ${arena.is_synthetic_data ? "cy-badge-amber" : "cy-badge-green"}`}>
+                  Candle Source: {arena.candle_source || "synthetic_reference"} ({arena.bars_count ?? 1800} bars)
+                </span>
+              </div>
               <div className="cy-table-wrap">
                 <table className="cy-table cy-tabular">
                   <thead>
@@ -417,6 +430,7 @@ export default function StrategiesPage() {
                   </tbody>
                 </table>
               </div>
+              </>
             )}
           </div>
         </>

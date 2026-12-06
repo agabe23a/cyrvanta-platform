@@ -94,6 +94,7 @@ class OrderStatus(StrEnum):
     RISK_APPROVED = "risk_approved"
     RISK_REJECTED = "risk_rejected"
     SUBMITTED = "submitted"
+    PENDING = "pending"
     PARTIALLY_FILLED = "partially_filled"
     FILLED = "filled"
     CLOSED = "closed"

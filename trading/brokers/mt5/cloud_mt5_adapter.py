@@ -7,7 +7,8 @@ Windows Python worker. Strictly enforces DEMO-only account verification by defau
 
 from __future__ import annotations
 
-from datetime import datetime
+import logging
+from datetime import datetime, timedelta
 from typing import Any
 
 import httpx
@@ -22,6 +23,7 @@ from shared.constants.markets import (
 )
 from shared.models.trading import (
     AccountSnapshot,
+    ClosedTrade,
     ExecutionReport,
     OHLCVBar,
     OrderRequest,
@@ -380,3 +382,93 @@ class CloudMT5BridgeAdapter(BrokerAdapter):
 
     def list_symbols(self) -> list[str]:
         return list(ALL_GLOBAL_INSTRUMENTS)
+
+    def get_recent_closed_trades(
+        self,
+        since: datetime | None = None,
+        limit: int = 50,
+    ) -> list[ClosedTrade]:
+        if not self.account_id or not self.auth_token:
+            return []
+        end_dt = utc_now()
+        start_dt = since if since is not None else (end_dt - timedelta(days=7))
+        try:
+            r = self._get_client().get(
+                f"{self.gateway_url}/users/current/accounts/{self.account_id}/history-deals/time/"
+                f"{start_dt.isoformat()}/{end_dt.isoformat()}",
+                headers=self._headers(),
+            )
+            if r.status_code != 200:
+                return []
+            deals = r.json()
+        except Exception:
+            return []
+        if not isinstance(deals, list):
+            return []
+        out: list[ClosedTrade] = []
+        for d in deals:
+            if str(d.get("entryType", "")).upper() != "DEAL_ENTRY_OUT":
+                continue
+            sym = str(d.get("symbol", "EURUSD")).upper().replace("/", "")
+            deal_type = str(d.get("type", "")).upper()
+            orig_side = OrderSide.SELL if "BUY" in deal_type else OrderSide.BUY
+            px = float(d.get("price", 1.0) or 1.0)
+            profit = float(d.get("profit", 0.0) or 0.0)
+            comm = abs(float(d.get("commission", 0.0) or 0.0))
+            swap = float(d.get("swap", 0.0) or 0.0)
+            t_raw = str(d.get("time") or end_dt.isoformat()).replace("Z", "+00:00")
+            try:
+                dt = datetime.fromisoformat(t_raw)
+            except ValueError:
+                dt = end_dt
+            out.append(
+                ClosedTrade(
+                    client_order_id=str(d.get("clientId") or f"cloud-mt5-{d.get('id', 'deal')}"),
+                    symbol=sym,
+                    side=orig_side,
+                    strategy_id="cloud_mt5_external",
+                    strategy_version="1.0.0",
+                    volume_lots=max(0.00001, float(d.get("volume", 0.01) or 0.01)),
+                    entry_price=px,
+                    exit_price=px,
+                    opened_at=dt,
+                    closed_at=dt,
+                    close_reason="broker_closed",
+                    gross_pnl_usd=round(profit, 2),
+                    commission_usd=round(comm, 2),
+                    net_pnl_usd=round(profit - comm + swap, 2),
+                )
+            )
+        return out[-max(1, limit) :]
+
+    def get_symbol_trading_terms(self, symbol: str) -> dict[str, Any]:
+        sym = symbol.upper().replace("/", "")
+        base_terms = super().get_symbol_trading_terms(sym)
+        if not self.account_id or not self.auth_token:
+            return base_terms
+        try:
+            acct_r = self._get_client().get(
+                f"{self.gateway_url}/users/current/accounts/{self.account_id}/account-information",
+                headers=self._headers(),
+            )
+            spec_r = self._get_client().get(
+                f"{self.gateway_url}/users/current/accounts/{self.account_id}/symbols/{sym}/specification",
+                headers=self._headers(),
+            )
+            eff_lev = base_terms["effective_leverage"]
+            if acct_r.status_code == 200:
+                eff_lev = float(acct_r.json().get("leverage") or eff_lev)
+            if spec_r.status_code == 200:
+                sdata = spec_r.json()
+                return {
+                    **base_terms,
+                    "contract_size": float(sdata.get("contractSize") or base_terms["contract_size"]),
+                    "effective_leverage": eff_lev,
+                    "margin_rate": round(1.0 / max(1.0, eff_lev), 6),
+                    "swap_long": float(sdata.get("swapLong") or base_terms["swap_long"]),
+                    "swap_short": float(sdata.get("swapShort") or base_terms["swap_short"]),
+                    "source": "cloud_mt5_live",
+                }
+        except Exception as exc:
+            logging.getLogger(__name__).debug("Cloud MT5 symbol terms fallback for %s: %s", sym, exc)
+        return base_terms

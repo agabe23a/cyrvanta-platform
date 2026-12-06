@@ -76,8 +76,9 @@ export default function ObservatoryPage() {
             </div>
           </div>
           <div className="cy-card-elevated">
-            <div style={{ fontSize: 11, color: "var(--cy-text-secondary)" }}>MEMORY UTILIZATION</div>
-            <div style={{ fontSize: 20, fontWeight: 800, marginTop: 4 }}>
+            <div style={{ fontSize: 11, color: "var(--cy-text-secondary)" }}>RATE LIMITER / MEM</div>
+            <div style={{ fontSize: 15, fontWeight: 800, marginTop: 5 }}>
+              {obs?.rate_limit_backend === "redis_distributed" ? "Redis" : "Local"} ·{" "}
               {obs?.resources?.memory_used_pct != null ? `${obs.resources.memory_used_pct}%` : "N/A"}
             </div>
           </div>

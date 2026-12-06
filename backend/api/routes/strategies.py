@@ -16,9 +16,9 @@ from shared.schemas.trading import (
     SimulationLabRequest,
     StrategyToggleRequest,
 )
+from shared.utilities.exceptions import BrokerConnectionError
 from trading.backtesting.competition import StrategyCompetitionArena
 from trading.backtesting.simulation_lab import MarketSimulationLab
-from trading.market_data.historical import generate_synthetic_eurusd_m15
 
 router = APIRouter(prefix="/api/v1/workspaces/{workspace_id}/strategies", tags=["Strategies & Arena"])
 
@@ -79,7 +79,15 @@ def run_strategy_competition_arena(
 ) -> dict[str, Any]:
     """Compare all 6 core CYRVANTA strategies head-to-head on identical data & cost assumptions."""
     rt = _get_runtime(request, workspace, db=db)
-    bars = generate_synthetic_eurusd_m15(num_bars=body.num_bars, seed=body.seed)
+    try:
+        bars, candle_source, is_synthetic = rt.resolve_research_bars(
+            symbol=body.symbol,
+            num_bars=body.num_bars,
+            seed=body.seed,
+            data_source=body.data_source,
+        )
+    except BrokerConnectionError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=exc.message) from exc
     arena = StrategyCompetitionArena(
         initial_capital_usd=body.initial_capital_usd,
         cost_model=BacktestCostModel(
@@ -91,7 +99,11 @@ def run_strategy_competition_arena(
     )
     competitors = rt.strategy_registry.core_six_competitors()
     report = arena.compete(competitors, bars, symbol=body.symbol, split_ratio=body.split_ratio)
-    return report.model_dump(mode="json")
+    out = report.model_dump(mode="json")
+    out["candle_source"] = candle_source
+    out["is_synthetic_data"] = is_synthetic
+    out["bars_count"] = len(bars)
+    return out
 
 
 @router.post("/simulation/run")
@@ -109,7 +121,15 @@ def run_simulation_lab(
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
-    bars = generate_synthetic_eurusd_m15(num_bars=body.num_bars, seed=body.seed)
+    try:
+        bars, candle_source, is_synthetic = rt.resolve_research_bars(
+            symbol=body.symbol,
+            num_bars=body.num_bars,
+            seed=body.seed,
+            data_source=body.data_source,
+        )
+    except BrokerConnectionError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=exc.message) from exc
     lab = MarketSimulationLab()
     report = lab.run_experiment(
         strategy,
@@ -118,4 +138,8 @@ def run_simulation_lab(
         initial_capital_usd=body.initial_capital_usd,
         base_risk_pct=body.base_risk_pct,
     )
-    return report.model_dump(mode="json")
+    out = report.model_dump(mode="json")
+    out["candle_source"] = candle_source
+    out["is_synthetic_data"] = is_synthetic
+    out["bars_count"] = len(bars)
+    return out

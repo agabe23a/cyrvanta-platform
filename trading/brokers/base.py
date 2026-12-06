@@ -4,10 +4,12 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from datetime import datetime
+from typing import Any
 
-from shared.constants.markets import Timeframe, TradingEnvironment
+from shared.constants.markets import Timeframe, TradingEnvironment, get_instrument_spec
 from shared.models.trading import (
     AccountSnapshot,
+    ClosedTrade,
     ExecutionReport,
     OHLCVBar,
     OrderRequest,
@@ -70,3 +72,32 @@ class BrokerAdapter(ABC):
     @abstractmethod
     def cancel_pending_orders(self) -> int:
         """Cancel all unfilled pending orders and return count cancelled."""
+
+    @property
+    def execution_supported(self) -> bool:
+        """Whether live/demo order placement is implemented on this adapter (False = probe-only)."""
+        return True
+
+    def get_recent_closed_trades(
+        self,
+        since: datetime | None = None,
+        limit: int = 50,
+    ) -> list[ClosedTrade]:
+        """Return recently closed broker trades (including manual phone/terminal closes)."""
+        _ = since, limit
+        return []
+
+    def get_symbol_trading_terms(self, symbol: str) -> dict[str, Any]:
+        """Return dynamic margin, leverage, contract-size, and swap terms for a symbol."""
+        sym = symbol.upper().replace("/", "")
+        spec = get_instrument_spec(sym)
+        return {
+            "symbol": sym,
+            "contract_size": spec.contract_size,
+            "effective_leverage": 30.0,
+            "margin_rate": round(1.0 / 30.0, 6),
+            "swap_long": spec.swap_long,
+            "swap_short": spec.swap_short,
+            "triple_swap_day": "Wednesday",
+            "source": "catalog_reference",
+        }

@@ -323,7 +323,7 @@ export default function SettingsHubPage() {
                       }
                     }}
                   >
-                    {b.short_name} · {b.typical_eurusd_spread_pips}p
+                    {b.short_name} · {b.typical_eurusd_spread_pips}p{b.execution_supported === false ? " · Probe" : ""}
                   </button>
                 ))}
               </div>
@@ -386,8 +386,8 @@ export default function SettingsHubPage() {
                   <option value="xm_mt5_demo">XM Global — Ultra Low / Micro MT5</option>
                   <option value="hfm_mt5_demo">HFM (HotForex) — Zero / Pro / Cent MT5</option>
                   <option value="oanda_demo">OANDA v20 fxTrade REST API</option>
-                  <option value="ctrader_demo" disabled={brokerEnv === "live"}>cTrader Open API Demo</option>
-                  <option value="ibkr_paper" disabled={brokerEnv === "live"}>Interactive Brokers Client Portal Paper</option>
+                  <option value="ctrader_demo" disabled={brokerEnv === "live"}>cTrader Open API Demo (Probe Only)</option>
+                  <option value="ibkr_paper" disabled={brokerEnv === "live"}>Interactive Brokers Client Portal Paper (Probe Only)</option>
                   <option value="mt5_bridge">Custom MetaTrader 5 Bridge (Windows MT5)</option>
                   <option value="cloud_mt5_demo">Cloud MT5 Gateway (MetaAPI)</option>
                   <option value="simulated_demo" disabled={brokerEnv === "live"}>CYRVANTA Paper Broker Engine (112 Global Instruments)</option>
@@ -1771,8 +1771,10 @@ export default function SettingsHubPage() {
               <div style={{ fontSize: 18, fontWeight: 700, marginTop: 3 }}>{obs?.resources?.cpu_load_1m ?? 0}</div>
             </div>
             <div className="cy-card-elevated">
-              <div style={{ fontSize: 11, color: "var(--cy-text-secondary)" }}>PROMETHEUS METRICS</div>
-              <div style={{ fontSize: 13, fontWeight: 700, marginTop: 6, color: "#00D5EB" }}>/metrics (live)</div>
+              <div style={{ fontSize: 11, color: "var(--cy-text-secondary)" }}>RATE LIMITER BACKEND</div>
+              <div style={{ fontSize: 13, fontWeight: 700, marginTop: 6, color: "#00D5EB" }}>
+                {obs?.rate_limit_backend === "redis_distributed" ? "Redis Distributed" : "In-Memory Sliding"}
+              </div>
             </div>
           </div>
           <div className="cy-grid-2">

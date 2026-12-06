@@ -26,7 +26,13 @@ from backend.database.runtime_store import (
     upsert_price_alert,
     upsert_proposal,
 )
-from shared.constants.markets import Timeframe, TradingEnvironment, UserRole, get_instrument_spec
+from shared.constants.markets import (
+    OrderType,
+    Timeframe,
+    TradingEnvironment,
+    UserRole,
+    get_instrument_spec,
+)
 from shared.models.trading import AccountSnapshot, OrderRequest
 from shared.schemas.trading import (
     AutonomyModeUpdateRequest,
@@ -107,6 +113,12 @@ def trading_status(
         "demo_only": ws_env == TradingEnvironment.DEMO or not settings.allow_live_trading,
         "autonomy_mode": rt.risk_engine.state.autonomy_mode.value,
         "broker_adapter": rt.broker.broker_name,
+        "broker_execution_supported": getattr(rt.broker, "execution_supported", True),
+        "pending_orders_count": (
+            len(rt.broker.get_pending_orders())
+            if broker_healthy and hasattr(rt.broker, "get_pending_orders")
+            else 0
+        ),
         "broker_healthy": broker_healthy,
         "broker_error": broker_error,
         "active_broker_connection_id": rt.active_broker_connection_id,
@@ -202,7 +214,11 @@ def submit_order(
 ) -> dict[str, Any]:
     rt = _get_runtime(request, workspace, db=db)
     tick = rt.broker.get_latest_tick(body.symbol)
-    ref_price = tick.ask if body.side.value == "buy" else tick.bid
+    ref_price = (
+        float(body.requested_price)
+        if (body.order_type != OrderType.MARKET and body.requested_price is not None)
+        else (tick.ask if body.side.value == "buy" else tick.bid)
+    )
 
     # Enforce user-compiled Custom Guardrails BEFORE submitting to Risk Engine (can only tighten safety)
     m15_bars = rt.get_bars_resilient(body.symbol, Timeframe.M15, limit=120)
@@ -337,6 +353,77 @@ def reconcile(
         "is_clean": report.is_clean,
         "report": report.model_dump(mode="json"),
     }
+
+
+@router.post("/reconcile/adopt")
+def adopt_external_broker_positions(
+    request: Request,
+    workspace: WorkspaceModel = Depends(get_authorized_workspace),
+    user: UserModel = Depends(require_roles(UserRole.TRADER, UserRole.ADMIN)),
+    db: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Adopt manually opened phone/terminal broker positions cleanly and resume trading."""
+    rt = _get_runtime(request, workspace, db=db)
+    result = rt.execution_engine.adopt_external_positions(actor=user.id)
+    if workspace.risk_config is not None:
+        workspace.risk_config.new_trades_disabled = False
+        db.commit()
+    request.app.state.runtime_manager.persist_broker_state(db, rt)
+    record_security_audit(
+        db,
+        action="trading.reconcile.adopt",
+        resource=f"workspace:{workspace.id}",
+        outcome="success",
+        user_id=user.id,
+        workspace_id=workspace.id,
+        details={"adopted_count": result["adopted_count"]},
+    )
+    return result
+
+
+@router.post("/positions/sync-closed")
+def sync_external_closed_trades(
+    request: Request,
+    workspace: WorkspaceModel = Depends(get_authorized_workspace),
+    user: UserModel = Depends(require_roles(UserRole.TRADER, UserRole.ADMIN)),
+    db: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Pull recently closed trades directly from connected MT5 / OANDA / Cloud MT5 brokers."""
+    rt = _get_runtime(request, workspace, db=db)
+    imported = request.app.state.runtime_manager.sync_external_broker_trades(db, rt, workspace)
+    return {
+        "imported_count": imported,
+        "total_closed_trades": len(rt.get_closed_trades()),
+    }
+
+
+@router.get("/orders/pending")
+def list_pending_orders(
+    request: Request,
+    symbol: str | None = None,
+    workspace: WorkspaceModel = Depends(get_authorized_workspace),
+    db: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    rt = _get_runtime(request, workspace, db=db)
+    items = (
+        rt.broker.get_pending_orders(symbol=symbol)
+        if hasattr(rt.broker, "get_pending_orders")
+        else []
+    )
+    return {"count": len(items), "pending_orders": items}
+
+
+@router.delete("/orders/pending")
+def cancel_all_pending_orders(
+    request: Request,
+    workspace: WorkspaceModel = Depends(get_authorized_workspace),
+    user: UserModel = Depends(require_roles(UserRole.TRADER, UserRole.ADMIN)),
+    db: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    rt = _get_runtime(request, workspace, db=db)
+    cancelled = rt.broker.cancel_pending_orders()
+    request.app.state.runtime_manager.persist_broker_state(db, rt)
+    return {"cancelled_count": cancelled}
 
 
 @router.put("/demo-capital")

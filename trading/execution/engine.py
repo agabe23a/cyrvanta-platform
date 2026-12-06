@@ -27,6 +27,7 @@ from shared.utilities.time_utils import utc_now
 from trading.brokers.base import BrokerAdapter
 from trading.execution.audit import TradeAuditLedger
 from trading.execution.reconciler import PositionReconciler
+from trading.execution.session_shield import SessionLiquidityShield
 from trading.portfolio.manager import PortfolioManager
 from trading.risk_engine.engine import RiskEngine
 
@@ -43,6 +44,7 @@ class ExecutionEngine:
         portfolio: PortfolioManager,
         *,
         audit_ledger: TradeAuditLedger | None = None,
+        session_shield: SessionLiquidityShield | None = None,
         max_retries: int = 3,
         retry_backoff_seconds: float = 0.05,
     ) -> None:
@@ -50,6 +52,7 @@ class ExecutionEngine:
         self.risk_engine = risk_engine
         self.portfolio = portfolio
         self.audit_ledger = audit_ledger or TradeAuditLedger()
+        self.session_shield = session_shield
         self.reconciler = PositionReconciler()
         self.max_retries = max(1, min(max_retries, 5))
         self.retry_backoff_seconds = retry_backoff_seconds
@@ -77,7 +80,21 @@ class ExecutionEngine:
     ) -> tuple[RiskApproval, ExecutionReport, TradeAuditRecord]:
         account = self.broker.get_account_snapshot(workspace_id=order.workspace_id)
         latest_tick = self.broker.get_latest_tick(order.symbol)
-        approval = self.risk_engine.evaluate(order, account, latest_tick)
+        try:
+            symbol_terms = self.broker.get_symbol_trading_terms(order.symbol)
+        except Exception:
+            symbol_terms = None
+        session_mult = 1.0
+        if self.session_shield is not None and self.session_shield.config.enabled:
+            shield_snap = self.session_shield.evaluate(symbol=order.symbol)
+            session_mult = float(shield_snap.get("risk_multiplier", 1.0))
+        approval = self.risk_engine.evaluate(
+            order,
+            account,
+            latest_tick,
+            symbol_terms=symbol_terms,
+            session_risk_multiplier=session_mult,
+        )
 
         if not approval.approved:
             rejected_report = ExecutionReport(
@@ -156,6 +173,19 @@ class ExecutionEngine:
                 report.retry_count = retries_used
                 self._order_history[order.client_order_id] = report
                 self._sync_new_position()
+                if (
+                    report.status == OrderStatus.FILLED
+                    and abs(report.slippage_pips) > self.risk_engine.limits.max_slippage_warning_pips
+                ):
+                    logger.warning(
+                        "High execution slippage detected",
+                        extra={
+                            "client_order_id": order.client_order_id,
+                            "symbol": order.symbol,
+                            "slippage_pips": report.slippage_pips,
+                            "threshold_pips": self.risk_engine.limits.max_slippage_warning_pips,
+                        },
+                    )
                 logger.info(
                     "Demo order executed",
                     extra={
@@ -284,6 +314,21 @@ class ExecutionEngine:
                     extra={"discrepancy_count": len(report.discrepancies)},
                 )
             return report
+
+    def adopt_external_positions(self, *, actor: str = "operator") -> dict[str, Any]:
+        """Adopt manual/external broker open positions cleanly into the internal portfolio ledger."""
+        with self._lock:
+            broker_positions = self.broker.get_open_positions()
+            self.portfolio.sync_from_broker(broker_positions)
+            if self.risk_engine.state.new_trades_disabled:
+                self.risk_engine.set_new_trades_disabled(False, actor=f"reconcile_adopt:{actor}")
+            report = self.reconciler.reconcile(self.portfolio.get_positions(), broker_positions)
+            return {
+                "adopted_count": len(broker_positions),
+                "is_clean": report.is_clean,
+                "new_trades_disabled": self.risk_engine.state.new_trades_disabled,
+                "report": report.model_dump(mode="json"),
+            }
 
     def trigger_emergency_stop(
         self,

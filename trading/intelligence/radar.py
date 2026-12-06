@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import logging
 import math
+from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
@@ -369,11 +371,13 @@ class CyrvantaRadar:
         intelligence: MarketIntelligenceEngine,
         *,
         max_data_age_seconds: int = 3600,
+        bar_fetcher: Callable[[str, Timeframe, int], list[OHLCVBar]] | None = None,
     ) -> None:
         self.broker = broker
         self.symbol_mapper = symbol_mapper
         self.coordinator = coordinator
         self.intelligence = intelligence
+        self.bar_fetcher = bar_fetcher
         self.validator = DataValidator(max_data_age_seconds=max_data_age_seconds)
 
         self.status: str = "scanning"  # "scanning" | "paused" | "idle"
@@ -452,6 +456,16 @@ class CyrvantaRadar:
             "strict_grade_filter": self.strict_grade_filter,
         }
 
+    def _fetch_bars(self, symbol: str, timeframe: Timeframe, limit: int) -> list[OHLCVBar]:
+        if self.bar_fetcher is not None:
+            try:
+                bars = self.bar_fetcher(symbol, timeframe, limit)
+                if bars:
+                    return bars
+            except Exception as exc:
+                logging.getLogger(__name__).debug("Radar bar_fetcher fallback for %s: %s", symbol, exc)
+        return self.broker.get_historical_bars(symbol, timeframe, limit=limit)
+
     def scan(
         self,
         *,
@@ -502,7 +516,7 @@ class CyrvantaRadar:
                 tick = self.broker.get_latest_tick(sym)
                 # Validate against each instrument's actual asset-class spread cap (not a flat 3p EURUSD cap)
                 self.validator.validate_tick(tick, now=ref_now, max_spread_pips=spec.default_max_spread_pips)
-                m15 = self.broker.get_historical_bars(sym, Timeframe.M15, limit=180)
+                m15 = self._fetch_bars(sym, Timeframe.M15, 180)
                 if len(m15) < 40:
                     data_issues.append(
                         {"symbol": sym, "issue": "insufficient_bars", "message": f"Only {len(m15)} M15 bars."}
@@ -547,7 +561,7 @@ class CyrvantaRadar:
                     sym_anomalies.append(f"unusual_move_z={z:+.2f}")
                     anomalies.append({"symbol": sym, "z_score": round(z, 2), "type": "unusual_price_move"})
 
-            h4_bars = self.broker.get_historical_bars(sym, Timeframe.H4, limit=120)
+            h4_bars = self._fetch_bars(sym, Timeframe.H4, 120)
             ctx = self.intelligence.analyze(sym, m15_bars, h4_bars)
             if ctx.volatility_regime == "high":
                 sym_anomalies.append("volatility_expansion")
@@ -558,9 +572,7 @@ class CyrvantaRadar:
             # Collect causal signals across selected timeframes
             causal_signals: list[Any] = []
             for tf in self.timeframes:
-                tf_bars = (
-                    m15_bars if tf == Timeframe.M15 else self.broker.get_historical_bars(sym, tf, limit=140)
-                )
+                tf_bars = m15_bars if tf == Timeframe.M15 else self._fetch_bars(sym, tf, 140)
                 if len(tf_bars) < 35:
                     continue
                 causal_signals.extend(

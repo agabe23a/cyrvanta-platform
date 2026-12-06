@@ -81,7 +81,26 @@ export default function AccountPage() {
           <h3 style={{ margin: "0 0 10px", fontSize: 15 }}>Identity & Security</h3>
           <div style={{ fontSize: 13, display: "grid", gap: 6, marginBottom: 14 }}>
             <div><strong>Name:</strong> {user?.full_name}</div>
-            <div><strong>Email:</strong> {user?.email} ({user?.email_verified ? "Verified" : "Unverified"})</div>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+              <span><strong>Email:</strong> {user?.email} ({user?.email_verified ? "Verified" : "Unverified"})</span>
+              {!user?.email_verified && token && (
+                <button
+                  type="button"
+                  className="cy-btn cy-btn-secondary"
+                  style={{ padding: "3px 8px", fontSize: 11 }}
+                  onClick={async () => {
+                    const res = await cyrvantaApi.resendVerification(token);
+                    setMsg(
+                      res.dev_verification_token
+                        ? `Verification token issued (dev): ${res.dev_verification_token}`
+                        : "Verification email dispatched.",
+                    );
+                  }}
+                >
+                  Resend Verification
+                </button>
+              )}
+            </div>
             <div><strong>Role:</strong> <span className="cy-badge cy-badge-cyan">{user?.role}</span></div>
             <div><strong>MFA Status:</strong> <span className={`cy-badge ${user?.mfa_enabled ? "cy-badge-green" : "cy-badge-amber"}`}>{user?.mfa_enabled ? "ENABLED" : "NOT ENABLED"}</span></div>
           </div>

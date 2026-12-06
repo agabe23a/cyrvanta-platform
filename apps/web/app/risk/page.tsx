@@ -16,6 +16,10 @@ export default function RiskCentrePage() {
   const [audits, setAudits] = useState<any[]>([]);
   const [guardrails, setGuardrails] = useState<any[]>([]);
   const [propData, setPropData] = useState<any>(null);
+  const [propTracker, setPropTracker] = useState<any>(null);
+  const [shockScenarios, setShockScenarios] = useState<any[]>([]);
+  const [shockScenarioId, setShockScenarioId] = useState("usd_surge");
+  const [shockResult, setShockResult] = useState<any>(null);
   const [corrShield, setCorrShield] = useState<any>(null);
   const [corrSymbol, setCorrSymbol] = useState("EURUSD");
   const [corrSide, setCorrSide] = useState<"buy" | "sell">("buy");
@@ -30,24 +34,33 @@ export default function RiskCentrePage() {
   const [maxConsecLosses, setMaxConsecLosses] = useState(3);
   const [lossPauseMinutes, setLossPauseMinutes] = useState(60);
   const [accountCurrency, setAccountCurrency] = useState("USD");
+  const [maxSpreadSlRatio, setMaxSpreadSlRatio] = useState(0.45);
+  const [rolloverGuard, setRolloverGuard] = useState(false);
+  const [marginCheck, setMarginCheck] = useState(true);
   const [msg, setMsg] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     if (!token || !activeWorkspace) return;
     setLoading(true);
     try {
-      const [r, a, g, ps, cs] = await Promise.all([
+      const [r, a, g, ps, cs, pt, sc, sr] = await Promise.all([
         cyrvantaApi.riskStatus(token, activeWorkspace.id),
         cyrvantaApi.auditDecisions(token, activeWorkspace.id),
         cyrvantaApi.listGuardrails(token, activeWorkspace.id),
         cyrvantaApi.propFirmShield(token, activeWorkspace.id).catch(() => null),
         cyrvantaApi.correlationShield(token, activeWorkspace.id, { proposed_symbol: "EURUSD", proposed_side: "buy" }).catch(() => null),
+        cyrvantaApi.propFirmTracker(token, activeWorkspace.id).catch(() => null),
+        cyrvantaApi.macroShockScenarios(token, activeWorkspace.id).catch(() => ({ scenarios: [] })),
+        cyrvantaApi.simulateMacroShock(token, activeWorkspace.id, { scenario_id: shockScenarioId }).catch(() => null),
       ]);
       setRisk(r);
       setAudits(a.records ?? []);
       setGuardrails(g.rules ?? []);
       setPropData(ps);
       setCorrShield(cs);
+      setPropTracker(pt);
+      setShockScenarios(sc?.scenarios ?? []);
+      setShockResult(sr);
       if (r.limits) {
         setMaxTradePct(r.limits.max_per_trade_pct);
         setMaxDailyPct(r.limits.max_daily_loss_pct);
@@ -70,11 +83,20 @@ export default function RiskCentrePage() {
         if (typeof r.limits.account_currency === "string") {
           setAccountCurrency(r.limits.account_currency);
         }
+        if (typeof r.limits.max_spread_to_sl_ratio === "number") {
+          setMaxSpreadSlRatio(r.limits.max_spread_to_sl_ratio);
+        }
+        if (typeof r.limits.rollover_guard_enabled === "boolean") {
+          setRolloverGuard(r.limits.rollover_guard_enabled);
+        }
+        if (typeof r.limits.enforce_margin_sufficiency === "boolean") {
+          setMarginCheck(r.limits.enforce_margin_sufficiency);
+        }
       }
     } finally {
       setLoading(false);
     }
-  }, [token, activeWorkspace]);
+  }, [token, activeWorkspace, shockScenarioId]);
 
   useEffect(() => {
     load().catch(() => {});
@@ -252,6 +274,101 @@ export default function RiskCentrePage() {
               );
             })}
           </div>
+          {propTracker && (
+            <div className="cy-card-elevated cy-tabular" style={{ marginTop: 12, padding: 12 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8, marginBottom: 8 }}>
+                <strong style={{ fontSize: 13 }}>Prop-Firm Live Rulebook &amp; Consistency Sentinel</strong>
+                <span className={`cy-badge ${propTracker.verdict === "COMPLIANT" ? "cy-badge-green" : propTracker.verdict === "CAUTION" ? "cy-badge-amber" : "cy-badge-red"}`}>
+                  {propTracker.verdict}
+                </span>
+              </div>
+              <div className="cy-grid-4" style={{ gap: 10, fontSize: 12 }}>
+                <div>
+                  <div style={{ color: "var(--cy-text-secondary)" }}>Daily Buffer Left</div>
+                  <div style={{ fontWeight: 700, fontSize: 14, color: "#4ADE80" }}>
+                    ${propTracker.daily_loss?.remaining_buffer_usd ?? 0}
+                  </div>
+                </div>
+                <div>
+                  <div style={{ color: "var(--cy-text-secondary)" }}>Max DD Buffer Left</div>
+                  <div style={{ fontWeight: 700, fontSize: 14, color: "#00D5EB" }}>
+                    ${propTracker.max_drawdown?.remaining_buffer_usd ?? 0}
+                  </div>
+                </div>
+                <div>
+                  <div style={{ color: "var(--cy-text-secondary)" }}>Best Day Profit Share</div>
+                  <div style={{ fontWeight: 700, fontSize: 14, color: propTracker.consistency?.compliant ? "#4ADE80" : "#F59E0B" }}>
+                    {propTracker.consistency?.best_day_share_pct ?? 0}% (cap 30%)
+                  </div>
+                </div>
+                <div>
+                  <div style={{ color: "var(--cy-text-secondary)" }}>Active Trading Days</div>
+                  <div style={{ fontWeight: 700, fontSize: 14 }}>
+                    {propTracker.consistency?.active_trading_days ?? 0} days
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Portfolio Macro-Factor Shock Sandbox */}
+      {shockResult && (
+        <div className="cy-card" style={{ marginBottom: 16 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, marginBottom: 10 }}>
+            <div>
+              <h3 style={{ margin: 0, fontSize: 15.5 }}>Portfolio Macro-Factor Shock Sandbox</h3>
+              <div style={{ fontSize: 12, color: "var(--cy-text-secondary)", marginTop: 2 }}>
+                Projects open-book MTM impact, spread drought drag, margin level &amp; DD breach survival under macro shocks.
+              </div>
+            </div>
+            <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+              <select
+                className="cy-select"
+                value={shockScenarioId}
+                onChange={async (e) => {
+                  const id = e.target.value;
+                  setShockScenarioId(id);
+                  if (token && activeWorkspace) {
+                    setShockResult(await cyrvantaApi.simulateMacroShock(token, activeWorkspace.id, { scenario_id: id }));
+                  }
+                }}
+                style={{ width: 260, padding: "6px 10px", fontSize: 12 }}
+              >
+                {shockScenarios.map((sc: any) => (
+                  <option key={sc.scenario_id} value={sc.scenario_id}>{sc.name}</option>
+                ))}
+              </select>
+              <span className={`cy-badge ${shockResult.verdict === "RESILIENT" ? "cy-badge-green" : shockResult.verdict === "STRESSED" ? "cy-badge-amber" : "cy-badge-red"}`}>
+                {shockResult.verdict}
+              </span>
+            </div>
+          </div>
+          <div className="cy-grid-4 cy-tabular" style={{ gap: 10 }}>
+            <div className="cy-card-elevated">
+              <div style={{ fontSize: 11, color: "var(--cy-text-secondary)" }}>PROJECTED SHOCK P&amp;L</div>
+              <div style={{ fontSize: 18, fontWeight: 800, marginTop: 3, color: shockResult.projected_shock_pnl_usd >= 0 ? "#4ADE80" : "#F87171" }}>
+                {shockResult.projected_shock_pnl_usd >= 0 ? "+" : ""}${shockResult.projected_shock_pnl_usd}
+              </div>
+            </div>
+            <div className="cy-card-elevated">
+              <div style={{ fontSize: 11, color: "var(--cy-text-secondary)" }}>POST-SHOCK EQUITY</div>
+              <div style={{ fontSize: 18, fontWeight: 800, marginTop: 3 }}>${shockResult.projected_equity_usd}</div>
+            </div>
+            <div className="cy-card-elevated">
+              <div style={{ fontSize: 11, color: "var(--cy-text-secondary)" }}>PROJECTED DRAWDOWN</div>
+              <div style={{ fontSize: 18, fontWeight: 800, marginTop: 3, color: shockResult.breaches_drawdown_limit ? "#EF4444" : "#00D5EB" }}>
+                {shockResult.projected_drawdown_pct}%
+              </div>
+            </div>
+            <div className="cy-card-elevated">
+              <div style={{ fontSize: 11, color: "var(--cy-text-secondary)" }}>0.05 EURUSD / 0.02 GOLD SENSITIVITY</div>
+              <div style={{ fontSize: 13.5, fontWeight: 700, marginTop: 6 }}>
+                ${shockResult.reference_sensitivity?.eurusd_long_0_05_lot_usd ?? 0} / ${shockResult.reference_sensitivity?.xauusd_long_0_02_lot_usd ?? 0}
+              </div>
+            </div>
+          </div>
         </div>
       )}
 
@@ -425,6 +542,20 @@ export default function RiskCentrePage() {
                   ))}
                 </select>
               </div>
+              <div>
+                <label style={{ fontSize: 11.5, color: "var(--cy-text-secondary)" }}>Max Spread/SL Ratio</label>
+                <input className="cy-input" type="number" step={0.05} min={0.1} max={1.0} value={maxSpreadSlRatio} onChange={(e) => setMaxSpreadSlRatio(Number(e.target.value))} />
+              </div>
+            </div>
+            <div style={{ display: "flex", gap: 16, flexWrap: "wrap", marginTop: 10, fontSize: 12 }}>
+              <label style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
+                <input type="checkbox" checked={marginCheck} onChange={(e) => setMarginCheck(e.target.checked)} />
+                Enforce Broker Margin Sufficiency (92% Cap)
+              </label>
+              <label style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
+                <input type="checkbox" checked={rolloverGuard} onChange={(e) => setRolloverGuard(e.target.checked)} />
+                Block 21:50–22:15 UTC Rollover Window
+              </label>
             </div>
             <button
               type="button"
@@ -446,6 +577,9 @@ export default function RiskCentrePage() {
                     max_consecutive_losses: maxConsecLosses,
                     loss_streak_pause_minutes: lossPauseMinutes,
                     account_currency: accountCurrency,
+                    max_spread_to_sl_ratio: maxSpreadSlRatio,
+                    rollover_guard_enabled: rolloverGuard,
+                    enforce_margin_sufficiency: marginCheck,
                   });
                   setMsg("Server-side risk limits & guardrails updated and audited.");
                   toast.success("Server-side risk limits & guardrails updated.", "Risk Limits Applied");

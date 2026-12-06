@@ -215,6 +215,14 @@ class ShadowPlaybookEngine:
             self._skipped_a_plus = self._skipped_a_plus[-100:]
         return item
 
+    def list_records(
+        self,
+        *,
+        environment: TradingEnvironment = TradingEnvironment.DEMO,
+    ) -> list[dict[str, Any]]:
+        env = environment.value
+        return [r.model_dump(mode="json") for (e, _), r in self._records.items() if e == env]
+
     def summary(self, *, environment: TradingEnvironment = TradingEnvironment.DEMO) -> dict[str, Any]:
         env = environment.value
         all_recs = [r for (e, _), r in self._records.items() if e == env]

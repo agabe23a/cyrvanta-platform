@@ -39,6 +39,7 @@ class Settings(BaseSettings):
     # Trading safety defaults (DEMO ONLY BY DEFAULT)
     trading_environment: TradingEnvironment = Field(default=TradingEnvironment.DEMO)
     allow_live_trading: bool = Field(default=False)
+    require_verified_email_for_live: bool = Field(default=True)
     default_autonomy_mode: AutonomyMode = Field(default=AutonomyMode.ASSISTED)
     broker_adapter: str = Field(default="simulated_demo")  # simulated_demo | mt5_bridge
 

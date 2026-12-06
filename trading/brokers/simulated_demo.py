@@ -10,6 +10,7 @@ from shared.constants.markets import (
     ALL_GLOBAL_INSTRUMENTS,
     OrderSide,
     OrderStatus,
+    OrderType,
     Timeframe,
     TradingEnvironment,
     get_instrument_spec,
@@ -68,6 +69,7 @@ class SimulatedDemoBrokerAdapter(BrokerAdapter):
         self._connected = True
         self._transient_failures_remaining = 0
         self._orders_by_client_id: dict[str, ExecutionReport] = {}
+        self._pending_orders: dict[str, tuple[OrderRequest, float, datetime]] = {}
         self._positions: dict[str, Position] = {}
         self._closed_trades: list[ClosedTrade] = []
         self._ticks: dict[str, Tick] = {}
@@ -293,18 +295,13 @@ class SimulatedDemoBrokerAdapter(BrokerAdapter):
     def find_order_by_client_id(self, client_order_id: str) -> ExecutionReport | None:
         return self._orders_by_client_id.get(client_order_id)
 
-    def submit_order(self, order: OrderRequest, approved_lots: float) -> ExecutionReport:
-        if order.environment != TradingEnvironment.DEMO:
-            raise LiveTradingBlockedError()
-        self._check_connection()
-
-        # Broker-side idempotency guard
-        if order.client_order_id in self._orders_by_client_id:
-            return self._orders_by_client_id[order.client_order_id]
-
-        spec = get_instrument_spec(order.symbol)
-        tick = self.get_latest_tick(order.symbol)
-
+    def _execute_fill(
+        self,
+        order: OrderRequest,
+        approved_lots: float,
+        spec: Any,
+        tick: Tick,
+    ) -> ExecutionReport:
         # Apply realistic bid/ask + adverse slippage
         slip_price = self._slippage_pips * spec.pip_size
         if order.side == OrderSide.BUY:
@@ -361,6 +358,56 @@ class SimulatedDemoBrokerAdapter(BrokerAdapter):
         )
         self._orders_by_client_id[order.client_order_id] = report
         return report
+
+    def submit_order(self, order: OrderRequest, approved_lots: float) -> ExecutionReport:
+        if order.environment != TradingEnvironment.DEMO:
+            raise LiveTradingBlockedError()
+        self._check_connection()
+
+        # Broker-side idempotency guard
+        if order.client_order_id in self._orders_by_client_id:
+            return self._orders_by_client_id[order.client_order_id]
+
+        spec = get_instrument_spec(order.symbol)
+        tick = self.get_latest_tick(order.symbol)
+
+        if order.order_type in (OrderType.LIMIT, OrderType.STOP):
+            should_rest = False
+            if order.order_type == OrderType.LIMIT:
+                should_rest = (
+                    (order.side == OrderSide.BUY and order.requested_price < tick.ask)
+                    or (order.side == OrderSide.SELL and order.requested_price > tick.bid)
+                )
+            elif order.order_type == OrderType.STOP:
+                should_rest = (
+                    (order.side == OrderSide.BUY and order.requested_price > tick.ask)
+                    or (order.side == OrderSide.SELL and order.requested_price < tick.bid)
+                )
+            if should_rest:
+                now = utc_now()
+                broker_order_id = f"DEMO-PND-{uuid4().hex[:10].upper()}"
+                self._pending_orders[order.client_order_id] = (order, approved_lots, now)
+                report = ExecutionReport(
+                    client_order_id=order.client_order_id,
+                    broker_order_id=broker_order_id,
+                    position_id=None,
+                    symbol=order.symbol,
+                    side=order.side,
+                    status=OrderStatus.PENDING,
+                    requested_lots=approved_lots,
+                    filled_lots=0.0,
+                    requested_price=order.requested_price,
+                    fill_price=None,
+                    stop_loss=order.stop_loss,
+                    take_profit=order.take_profit,
+                    slippage_pips=0.0,
+                    commission_usd=0.0,
+                    executed_at=now,
+                )
+                self._orders_by_client_id[order.client_order_id] = report
+                return report
+
+        return self._execute_fill(order, approved_lots, spec, tick)
 
     def get_open_positions(self, symbol: str | None = None) -> list[Position]:
         self._check_connection()
@@ -441,23 +488,111 @@ class SimulatedDemoBrokerAdapter(BrokerAdapter):
             executed_at=now,
         )
 
+    def get_pending_orders(self, symbol: str | None = None) -> list[dict[str, Any]]:
+        self._check_connection()
+        target = symbol.upper().replace("/", "") if symbol else None
+        out: list[dict[str, Any]] = []
+        for cid, (ord_req, lots, created_at) in self._pending_orders.items():
+            if target and ord_req.symbol != target:
+                continue
+            out.append(
+                {
+                    "client_order_id": cid,
+                    "symbol": ord_req.symbol,
+                    "side": ord_req.side.value,
+                    "order_type": ord_req.order_type.value,
+                    "requested_price": ord_req.requested_price,
+                    "stop_loss": ord_req.stop_loss,
+                    "take_profit": ord_req.take_profit,
+                    "approved_lots": lots,
+                    "submitted_at": created_at.isoformat(),
+                }
+            )
+        return out
+
+    def evaluate_pending_orders(self, symbol: str | None = None) -> list[ExecutionReport]:
+        """Trigger resting LIMIT/STOP orders when live market ticks cross requested entry prices."""
+        self._check_connection()
+        target = symbol.upper().replace("/", "") if symbol else None
+        filled: list[ExecutionReport] = []
+        for cid, (ord_req, lots, _) in list(self._pending_orders.items()):
+            if target and ord_req.symbol != target:
+                continue
+            tick = self.get_latest_tick(ord_req.symbol)
+            triggered = False
+            if ord_req.order_type == OrderType.LIMIT:
+                triggered = (
+                    (ord_req.side == OrderSide.BUY and tick.ask <= ord_req.requested_price)
+                    or (ord_req.side == OrderSide.SELL and tick.bid >= ord_req.requested_price)
+                )
+            elif ord_req.order_type == OrderType.STOP:
+                triggered = (
+                    (ord_req.side == OrderSide.BUY and tick.ask >= ord_req.requested_price)
+                    or (ord_req.side == OrderSide.SELL and tick.bid <= ord_req.requested_price)
+                )
+            if triggered:
+                self._pending_orders.pop(cid, None)
+                spec = get_instrument_spec(ord_req.symbol)
+                filled.append(self._execute_fill(ord_req, lots, spec, tick))
+        return filled
+
     def cancel_pending_orders(self) -> int:
         self._check_connection()
-        return 0
+        count = len(self._pending_orders)
+        for cid in list(self._pending_orders.keys()):
+            self._pending_orders.pop(cid, None)
+            existing = self._orders_by_client_id.get(cid)
+            if existing is not None:
+                self._orders_by_client_id[cid] = existing.model_copy(
+                    update={"status": OrderStatus.CANCELLED}
+                )
+        return count
+
+    def get_recent_closed_trades(
+        self,
+        since: datetime | None = None,
+        limit: int = 50,
+    ) -> list[ClosedTrade]:
+        trades = list(self._closed_trades)
+        if since is not None:
+            trades = [t for t in trades if t.closed_at >= since]
+        return trades[-max(1, limit) :]
+
+    def get_symbol_trading_terms(self, symbol: str) -> dict[str, Any]:
+        sym = symbol.upper().replace("/", "")
+        spec = get_instrument_spec(sym)
+        return {
+            "symbol": sym,
+            "contract_size": spec.contract_size,
+            "effective_leverage": self._leverage,
+            "margin_rate": round(1.0 / max(1.0, self._leverage), 6),
+            "swap_long": spec.swap_long,
+            "swap_short": spec.swap_short,
+            "triple_swap_day": "Wednesday",
+            "source": "simulated_demo_broker",
+        }
 
     def export_state(self) -> dict[str, Any]:
-        """Serialize simulated demo account balance, open positions, and closed trades for DB persistence."""
+        """Serialize simulated demo account balance, open positions, pending orders, and closed trades."""
         return {
             "balance_usd": self._balance_usd,
             "start_of_day_equity_usd": self._start_of_day_equity_usd,
             "high_water_mark_usd": self._high_water_mark_usd,
             "daily_realized_pnl_usd": self._daily_realized_pnl_usd,
             "positions": [p.model_dump(mode="json") for p in self._positions.values()],
+            "pending_orders": [
+                {
+                    "order": ord_req.model_dump(mode="json"),
+                    "approved_lots": lots,
+                    "submitted_at": created_at.isoformat(),
+                }
+                for ord_req, lots, created_at in self._pending_orders.values()
+            ],
             "closed_trades": [t.model_dump(mode="json") for t in self._closed_trades[-250:]],
         }
 
     def import_state(self, state: dict[str, Any]) -> None:
-        """Restore persisted demo balance, open positions, and closed trades across server restarts."""
+        """Restore persisted demo balance, open positions, pending orders, and closed trades."""
         if not state:
             return
         if "balance_usd" in state:
@@ -474,6 +609,12 @@ class SimulatedDemoBrokerAdapter(BrokerAdapter):
             self._positions[pos.position_id] = pos
             if pos.symbol in self._ticks:
                 self._mark_positions_to_market(pos.symbol, self._ticks[pos.symbol])
+        self._pending_orders = {}
+        for raw_po in state.get("pending_orders") or []:
+            ord_req = OrderRequest.model_validate(raw_po["order"])
+            lots = float(raw_po.get("approved_lots", 0.01))
+            created_at = datetime.fromisoformat(str(raw_po.get("submitted_at") or utc_now().isoformat()))
+            self._pending_orders[ord_req.client_order_id] = (ord_req, lots, created_at)
         self._closed_trades = [
             ClosedTrade.model_validate(raw_t) for raw_t in (state.get("closed_trades") or [])
         ]

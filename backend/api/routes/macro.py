@@ -148,10 +148,14 @@ def system_observatory(
         except Exception:
             tick_age = None
 
-    return request.app.state.observatory.snapshot(
+    snap = request.app.state.observatory.snapshot(
         db_engine=request.app.state.db_engine,
         broker_healthy=broker_ok,
         latest_tick_age_seconds=tick_age,
         radar_status=rt.radar.status if broker_ok else "disconnected",
         calendar_health=rt.calendar_service.provider.health_status(),
     )
+    scaling = getattr(request.app.state, "scaling", None)
+    redis_ok = bool(scaling and getattr(scaling, "_redis_connected", False))
+    snap["rate_limit_backend"] = "redis_distributed" if redis_ok else "in_memory_local"
+    return snap

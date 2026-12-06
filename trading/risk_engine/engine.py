@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+from typing import Any
 
 from shared.constants.markets import (
     AutonomyMode,
@@ -213,6 +214,8 @@ class RiskEngine:
         strategy_exposure_usd: float = 0.0,
         current_open_risk_pct: float = 0.0,
         account_to_usd_rate: float = 1.0,
+        symbol_terms: dict[str, Any] | None = None,
+        session_risk_multiplier: float = 1.0,
     ) -> RiskApproval:
         """Run all deterministic risk checks and issue a RiskApproval verdict."""
         ref_now = ensure_utc(now) if now is not None else utc_now()
@@ -343,6 +346,52 @@ class RiskEngine:
             else "Directional Stop Loss verified.",
             observed=order.stop_loss,
         )
+
+        # 7B. Microstructure guard: spread-to-SL ratio & optional daily rollover liquidity gate
+        if sl_valid and order.stop_loss is not None:
+            sl_pips_for_ratio = abs(order.requested_price - order.stop_loss) / spec.pip_size
+            spread_sl_ratio = (
+                round(latest_tick.spread_pips / sl_pips_for_ratio, 3) if sl_pips_for_ratio > 0 else 1.0
+            )
+            ratio_ok = spread_sl_ratio <= self.limits.max_spread_to_sl_ratio
+            record(
+                "SPREAD_TO_SL_RATIO",
+                ratio_ok,
+                f"Spread consumes {spread_sl_ratio:.2f}x of SL "
+                f"({latest_tick.spread_pips:.2f}p / {sl_pips_for_ratio:.1f}p), "
+                f"exceeding max {self.limits.max_spread_to_sl_ratio:.2f}x."
+                if not ratio_ok
+                else f"Spread-to-SL ratio {spread_sl_ratio:.2f}x within safe threshold.",
+                observed=spread_sl_ratio,
+                threshold=self.limits.max_spread_to_sl_ratio,
+            )
+
+        ref_utc = ensure_utc(ref_now)
+        minute_of_day = ref_utc.hour * 60 + ref_utc.minute
+        in_rollover = (21 * 60 + 50) <= minute_of_day <= (22 * 60 + 15)
+        rollover_ok = (not self.limits.rollover_guard_enabled) or (not in_rollover)
+        record(
+            "ROLLOVER_LIQUIDITY_GUARD",
+            rollover_ok,
+            "Order blocked during 21:50-22:15 UTC daily rollover liquidity trough."
+            if not rollover_ok
+            else "Outside restricted daily rollover window.",
+            observed=f"{ref_utc.hour:02d}:{ref_utc.minute:02d} UTC",
+            threshold="21:50-22:15 UTC",
+        )
+
+        session_mult = max(0.0, min(1.0, float(session_risk_multiplier)))
+        session_ok = session_mult > 0.0
+        if session_mult < 1.0 or not session_ok:
+            record(
+                "SESSION_LIQUIDITY_GUARD",
+                session_ok,
+                "Blocked by active Session & Liquidity Shield window."
+                if not session_ok
+                else f"Session & Liquidity Shield active ({session_mult:.2f}x size scaling).",
+                observed=session_mult,
+                threshold=1.0,
+            )
 
         is_scalp_burst_leg = bool(
             order.metadata.get("scalp_burst_id") and order.metadata.get("scalp_burst_grade") == "A+"
@@ -491,7 +540,10 @@ class RiskEngine:
             configured_max_risk_pct=self.limits.max_per_trade_pct,
             environment=env_key,
         )
-        effective_per_trade_risk_pct = throttle_snap.effective_risk_pct
+        effective_per_trade_risk_pct = round(
+            throttle_snap.effective_risk_pct * max(0.0, min(1.0, float(session_risk_multiplier))),
+            4,
+        )
         record(
             "DRAWDOWN_THROTTLE",
             True,
@@ -614,6 +666,38 @@ class RiskEngine:
             observed=size.lots,
             threshold=effective_min_lot,
         )
+
+        # 12C. Broker Margin Sufficiency Check (accounts for symbol leverage & free margin buffer)
+        if size.lots > 0 and account.equity_usd > 0:
+            terms = symbol_terms or {}
+            eff_margin_rate = float(terms.get("margin_rate") or (1.0 / max(1.0, self.limits.leverage)))
+            contract_mult = float(terms.get("contract_size") or spec.contract_size)
+            notional_usd = (
+                size.lots * contract_mult * order.requested_price
+                if spec.quote_currency == "USD"
+                else (
+                    size.lots * contract_mult
+                    if spec.base_currency == "USD"
+                    else size.lots * spec.notional_usd_per_standard_lot(order.requested_price)
+                )
+            )
+            req_margin_usd = round(notional_usd * eff_margin_rate, 2)
+            eff_free_margin = (
+                account.free_margin_usd
+                if (account.free_margin_usd > 0.0 or account.margin_used_usd > 0.0)
+                else max(0.0, account.equity_usd - account.total_exposure_usd)
+            )
+            max_usable_margin = round(max(0.0, eff_free_margin) * 0.92, 2)
+            margin_ok = (not self.limits.enforce_margin_sufficiency) or (req_margin_usd <= max_usable_margin)
+            record(
+                "MARGIN_SUFFICIENCY_CHECK",
+                margin_ok,
+                f"Required margin ${req_margin_usd:.2f} exceeds 92% of free margin (${eff_free_margin:.2f})."
+                if not margin_ok
+                else f"Margin check passed (req ${req_margin_usd:.2f} <= buffer ${max_usable_margin:.2f}).",
+                observed=req_margin_usd,
+                threshold=max_usable_margin,
+            )
 
         # 13. Exposure Caps (Total & Single-Instrument)
         projected_total_usd = account.total_exposure_usd + size.notional_exposure_usd

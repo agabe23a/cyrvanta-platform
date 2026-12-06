@@ -12,6 +12,7 @@ export default function PortfolioPage() {
   const [status, setStatus] = useState<any>(null);
   const [risk, setRisk] = useState<any>(null);
   const [copilot, setCopilot] = useState<any>(null);
+  const [shield, setShield] = useState<any>(null);
   const [copyPlan, setCopyPlan] = useState<any>(null);
   const [copySymbol, setCopySymbol] = useState("XAUUSD");
   const [copySide, setCopySide] = useState<"buy" | "sell">("buy");
@@ -24,14 +25,16 @@ export default function PortfolioPage() {
     if (!token || !activeWorkspace) return;
     setLoading(true);
     try {
-      const [st, rk, hc] = await Promise.all([
+      const [st, rk, hc, ss] = await Promise.all([
         cyrvantaApi.tradingStatus(token, activeWorkspace.id),
         cyrvantaApi.riskStatus(token, activeWorkspace.id),
         cyrvantaApi.hybridCopilot(token, activeWorkspace.id).catch(() => null),
+        cyrvantaApi.sessionShield(token, activeWorkspace.id).catch(() => null),
       ]);
       setStatus(st);
       setRisk(rk);
       setCopilot(hc);
+      setShield(ss);
     } finally {
       setLoading(false);
     }
@@ -259,6 +262,78 @@ export default function PortfolioPage() {
               )}
             </div>
           </div>
+
+          {shield && (
+            <div className="cy-card" style={{ marginTop: 16 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, marginBottom: 10 }}>
+                <div>
+                  <h3 style={{ margin: 0, fontSize: 15.5 }}>Session &amp; Liquidity Auto-De-Risker (London Fix / NY Cut Shield)</h3>
+                  <div style={{ fontSize: 12, color: "var(--cy-text-secondary)", marginTop: 2 }}>
+                    {(shield.reasons ?? []).join(" · ")}
+                  </div>
+                </div>
+                <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                  <span className={`cy-badge ${shield.status === "BLOCKED" ? "cy-badge-red" : shield.status === "REDUCED_SIZE" ? "cy-badge-amber" : "cy-badge-green"}`}>
+                    {shield.status} · {shield.risk_multiplier}x SIZE
+                  </span>
+                  <button
+                    type="button"
+                    className="cy-btn cy-btn-secondary"
+                    style={{ padding: "5px 10px", fontSize: 12 }}
+                    onClick={async () => {
+                      if (!token || !activeWorkspace) return;
+                      const res = await cyrvantaApi.adoptExternalPositions(token, activeWorkspace.id);
+                      setMsg(`Adopted ${res.adopted_count} broker position(s); ledger synced.`);
+                      await load();
+                    }}
+                  >
+                    Adopt External Positions
+                  </button>
+                  <button
+                    type="button"
+                    className="cy-btn cy-btn-secondary"
+                    style={{ padding: "5px 10px", fontSize: 12 }}
+                    onClick={async () => {
+                      if (!token || !activeWorkspace) return;
+                      const res = await cyrvantaApi.syncClosedBrokerTrades(token, activeWorkspace.id);
+                      setMsg(`Synced ${res.imported_count} newly closed external broker deal(s).`);
+                      await load();
+                    }}
+                  >
+                    Sync Closed Deals
+                  </button>
+                </div>
+              </div>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(195px, 1fr))", gap: 8, marginBottom: 10 }}>
+                {[
+                  ["enabled", "Auto-De-Risk Size Scaling"],
+                  ["scale_london_fix", "Scale London 16:00 Fix"],
+                  ["scale_ny_cut", "Scale NY 15:00 Cut"],
+                  ["avoid_rollover_window", "Block Rollover (21:50-22:15)"],
+                ].map(([field, label]) => (
+                  <label key={field} className="cy-card-elevated" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", cursor: "pointer", fontSize: 12 }}>
+                    <span>{label}</span>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(shield.config?.[field])}
+                      onChange={async (e) => {
+                        if (!token || !activeWorkspace) return;
+                        await cyrvantaApi.updateSessionShield(token, activeWorkspace.id, { [field]: e.target.checked });
+                        await load();
+                      }}
+                    />
+                  </label>
+                ))}
+              </div>
+              <div style={{ display: "flex", gap: 10, flexWrap: "wrap", fontSize: 11.5, color: "var(--cy-text-secondary)" }}>
+                {(shield.upcoming_events ?? []).map((ev: any) => (
+                  <span key={ev.event} className="cy-badge cy-badge-cyan">
+                    {ev.event}: {ev.minutes_away}m
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
         </>
       )}
     </AppShell>

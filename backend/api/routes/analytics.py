@@ -16,12 +16,12 @@ from backend.authentication.dependencies import (
     require_roles,
 )
 from backend.database.models import BacktestRunModel, UserModel, WorkspaceModel
-from shared.constants.markets import UserRole
+from shared.constants.markets import Timeframe, TradingEnvironment, UserRole
 from shared.models.trading import BacktestCostModel
 from shared.schemas.trading import BacktestRunRequest
+from shared.utilities.exceptions import BrokerConnectionError
 from shared.utilities.time_utils import utc_now
 from trading.backtesting.engine import BacktestEngine
-from trading.market_data.historical import generate_synthetic_eurusd_m15
 
 router = APIRouter(prefix="/api/v1/workspaces/{workspace_id}", tags=["Analytics & Audit"])
 
@@ -86,7 +86,15 @@ def run_backtest(
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
-    bars = generate_synthetic_eurusd_m15(num_bars=body.num_bars, seed=body.seed)
+    try:
+        bars, candle_source, is_synthetic = rt.resolve_research_bars(
+            symbol=body.symbol,
+            num_bars=body.num_bars,
+            seed=body.seed,
+            data_source=body.data_source,
+        )
+    except BrokerConnectionError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=exc.message) from exc
     engine = BacktestEngine(
         initial_capital_usd=body.initial_capital_usd,
         cost_model=BacktestCostModel(
@@ -112,11 +120,80 @@ def run_backtest(
 
     return {
         "backtest_run_id": run_row.id,
+        "candle_source": candle_source,
+        "is_synthetic_data": is_synthetic,
+        "bars_count": len(bars),
         "config_hash": report.config_hash,
         "dataset_hash": report.dataset_hash,
         "in_sample_summary": report.in_sample.summary.model_dump(mode="json"),
         "out_of_sample_summary": report.out_of_sample.summary.model_dump(mode="json"),
         "robustness_notes": report.robustness_notes,
+    }
+
+
+@router.get("/analytics/trade-replay/{trade_id}")
+def get_trade_execution_replay(
+    trade_id: str,
+    request: Request,
+    workspace: WorkspaceModel = Depends(get_authorized_workspace),
+    db: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Return Execution Slippage & MFE/MAE Candlestick Replay Forensics for any closed trade."""
+    rt = _get_runtime(request, workspace, db=db)
+    trades = rt.get_closed_trades()
+    trade = next(
+        (t for t in trades if t.trade_id == trade_id or t.client_order_id == trade_id),
+        None,
+    )
+    if trade is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Closed trade '{trade_id}' not found in workspace history.",
+        )
+
+    bars: list[Any] = []
+    try:
+        raw_bars = rt.get_bars_resilient(trade.symbol, Timeframe.M15, limit=80)
+        bars = [
+            {
+                "timestamp": b.timestamp.isoformat(),
+                "open": b.open,
+                "high": b.high,
+                "low": b.low,
+                "close": b.close,
+                "volume": b.volume,
+            }
+            for b in raw_bars[-48:]
+        ]
+    except Exception:
+        bars = []
+
+    env = TradingEnvironment(workspace.trading_environment)
+    shadow_entry = next(
+        (
+            r
+            for r in rt.shadow_playbook.list_records(environment=env)
+            if r.get("symbol") == trade.symbol
+            and abs(float(r.get("entry_price", 0.0)) - trade.entry_price) < 1e-4
+        ),
+        None,
+    )
+    total_cost_usd = round(trade.spread_cost_usd + trade.commission_usd + trade.slippage_cost_usd, 2)
+    duration_seconds = max(0, int((trade.closed_at - trade.opened_at).total_seconds()))
+    return {
+        "trade": trade.model_dump(mode="json"),
+        "duration_seconds": duration_seconds,
+        "execution_cost_attribution": {
+            "gross_pnl_usd": trade.gross_pnl_usd,
+            "spread_cost_usd": trade.spread_cost_usd,
+            "commission_usd": trade.commission_usd,
+            "slippage_cost_usd": trade.slippage_cost_usd,
+            "total_cost_drag_usd": total_cost_usd,
+            "slippage_pips": trade.slippage_pips,
+            "net_pnl_usd": trade.net_pnl_usd,
+        },
+        "shadow_counterfactual": shadow_entry,
+        "bars": bars,
     }
 
 

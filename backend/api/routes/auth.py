@@ -341,6 +341,44 @@ def verify_email(
     return {"email_verified": True, "user_id": user.id}
 
 
+@router.post("/auth/resend-verification")
+def resend_email_verification(
+    background_tasks: BackgroundTasks,
+    user: UserModel = Depends(get_current_user),
+    settings: Settings = Depends(get_app_settings),
+    db: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Generate a fresh email verification token for an unverified user account."""
+    if user.email_verified:
+        return {"email_verified": True, "sent": False, "message": "Email is already verified."}
+    raw_verify_token, token_digest = generate_action_token()
+    db.add(
+        AuthActionTokenModel(
+            user_id=user.id,
+            purpose="email_verification",
+            token_hash=token_digest,
+            expires_at=utc_now() + timedelta(hours=24),
+        )
+    )
+    db.commit()
+    if settings.app_env != "test" and settings.smtp_host.strip():
+        disp = NotificationDispatcher(settings)
+        background_tasks.add_task(
+            disp.send_email_smtp,
+            to_email=user.email,
+            subject="Verify your CYRVANTA trading account",
+            body=(
+                f"Hello {user.full_name},\n\n"
+                f"Your fresh email verification token:\n{raw_verify_token}\n\n"
+                "This token expires in 24 hours."
+            ),
+        )
+    payload: dict[str, Any] = {"email_verified": False, "sent": True}
+    if settings.app_env in ("development", "test"):
+        payload["dev_verification_token"] = raw_verify_token
+    return payload
+
+
 @router.post("/auth/password-reset/request")
 def request_password_reset(
     body: PasswordResetRequest,
@@ -832,6 +870,18 @@ def update_workspace_environment(
 
     active_conn: BrokerConnectionModel | None = None
     if target_env == TradingEnvironment.LIVE:
+        if (
+            settings.app_env == "production"
+            and settings.require_verified_email_for_live
+            and not user.email_verified
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=(
+                    "Email verification is required in production before unlocking LIVE trading. "
+                    "Verify your email address via Account / resend-verification."
+                ),
+            )
         if not settings.allow_live_trading:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
