@@ -93,8 +93,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
       loadSession(e.newValue).catch(() => {});
     };
+    const onSessionRefreshed = (e: Event) => {
+      const newTok = (e as CustomEvent<string>).detail;
+      if (newTok) setToken(newTok);
+    };
     window.addEventListener("storage", onStorageSync);
-    return () => window.removeEventListener("storage", onStorageSync);
+    window.addEventListener("cyrvanta:session-refreshed", onSessionRefreshed);
+    return () => {
+      window.removeEventListener("storage", onStorageSync);
+      window.removeEventListener("cyrvanta:session-refreshed", onSessionRefreshed);
+    };
   }, [loadSession]);
 
   const markStartupDone = useCallback(() => {

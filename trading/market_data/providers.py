@@ -20,7 +20,7 @@ import httpx
 
 from shared.constants.markets import Timeframe, get_instrument_spec
 from shared.models.trading import OHLCVBar, Tick
-from shared.utilities.logging import get_logger
+from shared.utilities.logging import get_logger, redact_secret_params
 from shared.utilities.time_utils import ensure_utc, utc_now
 
 logger = get_logger(__name__)
@@ -102,10 +102,10 @@ class ProviderQuotaGuard:
     def trip_cooldown(self, reason: str, seconds: int | None = None) -> None:
         dur = seconds if seconds is not None else self.budget.cooldown_seconds
         self._cooldown_until = time.monotonic() + dur
-        self._last_error = reason
+        self._last_error = redact_secret_params(reason)
 
     def record_error(self, reason: str) -> None:
-        self._last_error = reason
+        self._last_error = redact_secret_params(reason)
 
     def snapshot(self, *, configured: bool, keyless: bool = False) -> dict[str, Any]:
         now_mono = time.monotonic()

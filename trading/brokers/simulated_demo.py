@@ -73,6 +73,7 @@ class SimulatedDemoBrokerAdapter(BrokerAdapter):
         self._positions: dict[str, Position] = {}
         self._closed_trades: list[ClosedTrade] = []
         self._ticks: dict[str, Tick] = {}
+        self._pinned_timestamp_symbols: set[str] = set()
         self.symbol_mapper = BrokerSymbolMapper()
 
         if data_store is None:
@@ -170,6 +171,10 @@ class SimulatedDemoBrokerAdapter(BrokerAdapter):
             ask=round(mid_price + half, spec.digits),
             pip_size=spec.pip_size,
         )
+        if timestamp is not None:
+            self._pinned_timestamp_symbols.add(sym)
+        else:
+            self._pinned_timestamp_symbols.discard(sym)
         self._ticks[sym] = tick
         self._mark_positions_to_market(sym, tick)
         return tick
@@ -192,8 +197,12 @@ class SimulatedDemoBrokerAdapter(BrokerAdapter):
         self._check_connection()
         sym = symbol.upper().replace("/", "")
         if sym in self._ticks:
-            return self._ticks[sym]
-        return self._data_store.get_latest_tick(sym)
+            t = self._ticks[sym]
+            if sym in self._pinned_timestamp_symbols:
+                return t
+            return t.model_copy(update={"timestamp": utc_now()})
+        t = self._data_store.get_latest_tick(sym)
+        return t.model_copy(update={"timestamp": utc_now()})
 
     def get_historical_bars(
         self,

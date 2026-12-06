@@ -642,9 +642,16 @@ class BacktestEngine:
         split_idx = int(len(m15_bars) * split_ratio)
         in_sample_bars = m15_bars[:split_idx]
         out_sample_bars = m15_bars[split_idx:]
+        full_h4 = resample_bars_causal(m15_bars, Timeframe.H4)
+        in_h4 = [b for b in full_h4 if b.timestamp <= in_sample_bars[-1].timestamp] if in_sample_bars else []
+        out_h4 = (
+            [b for b in full_h4 if b.timestamp <= out_sample_bars[-1].timestamp]
+            if out_sample_bars
+            else []
+        )
 
-        in_res = self.run(strategy, in_sample_bars, symbol=symbol)
-        out_res = self.run(strategy, out_sample_bars, symbol=symbol)
+        in_res = self.run(strategy, in_sample_bars, h4_bars=in_h4, symbol=symbol)
+        out_res = self.run(strategy, out_sample_bars, h4_bars=out_h4, symbol=symbol)
 
         notes: list[str] = []
         if out_res.summary.total_trades == 0:

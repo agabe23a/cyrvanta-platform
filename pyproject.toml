@@ -41,6 +41,9 @@ dev = [
 postgres = [
     "psycopg[binary]>=3.2.0",
 ]
+redis = [
+    "redis>=5.0.0",
+]
 research = [
     "scikit-learn>=1.5.0",
 ]

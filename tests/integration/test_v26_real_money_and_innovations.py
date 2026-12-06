@@ -21,7 +21,10 @@ from shared.constants.markets import (
 )
 from shared.models.trading import AccountSnapshot, OrderRequest, Position, Tick
 from shared.utilities.crypto import CredentialCipher
+from shared.utilities.logging import redact_secret_params
 from shared.utilities.time_utils import utc_now
+from trading.backtesting.engine import BacktestEngine
+from trading.backtesting.walk_forward import WalkForwardValidator
 from trading.brokers.catalog import get_broker_profile
 from trading.brokers.mt5.cloud_mt5_adapter import CloudMT5BridgeAdapter
 from trading.brokers.multi_broker import (
@@ -569,3 +572,48 @@ def test_prop_tracker_macro_shock_session_shield_and_trade_replay(tmp_path: Path
     assert rep_res.status_code == 200
     assert len(rep_res.json()["bars"]) > 5
     assert "total_cost_drag_usd" in rep_res.json()["execution_cost_attribution"]
+
+
+def test_secret_redaction_continuous_demo_ticks_and_causal_h4_oos() -> None:
+    # 1. Raw API key / token query parameters must be redacted from telemetry error strings
+    leaked = (
+        "Client error '403 Forbidden' for url "
+        "'https://financialmodelingprep.com/api/v3/economic_calendar?from=2026-12-01&apikey=SECRETKEY123&token=TOK999'"
+    )
+    cleaned = redact_secret_params(leaked)
+    assert "SECRETKEY123" not in cleaned
+    assert "TOK999" not in cleaned
+    assert "***REDACTED***" in cleaned
+
+    # 2. SimulatedDemo ticks remain continuously fresh while explicit injected stale ticks stay pinned
+    broker = SimulatedDemoBrokerAdapter(initial_balance_usd=10_000.0)
+    broker._ticks["EURUSD"] = Tick(
+        symbol="EURUSD",
+        timestamp=utc_now() - timedelta(seconds=300),
+        bid=1.0870,
+        ask=1.0871,
+        pip_size=0.0001,
+    )
+    assert (utc_now() - broker.get_latest_tick("EURUSD").timestamp).total_seconds() < 5.0
+
+    broker.set_market_price("GBPUSD", 1.2650, timestamp=utc_now() - timedelta(seconds=300))
+    assert (utc_now() - broker.get_latest_tick("GBPUSD").timestamp).total_seconds() > 200.0
+
+    # 3. Causal H4 warmup restores OOS and Walk-Forward trade generation on standard windows
+    bars = generate_synthetic_eurusd_m15(num_bars=1800, seed=42)
+    strat = StrategyRegistry().get("eurusd_trend_following")
+    oos_report = BacktestEngine(initial_capital_usd=10_000.0).run_out_of_sample(
+        strat,
+        bars,
+        split_ratio=0.70,
+        symbol="EURUSD",
+    )
+    assert oos_report.out_of_sample.summary.total_trades > 0
+
+    wf_report = WalkForwardValidator(initial_capital_usd=10_000.0).run(
+        strat,
+        generate_synthetic_eurusd_m15(num_bars=2000, seed=42),
+        symbol="EURUSD",
+        folds=3,
+    )
+    assert wf_report.aggregate_oos_trades > 0

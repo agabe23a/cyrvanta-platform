@@ -14,6 +14,7 @@ from shared.models.trading import BacktestCostModel, OHLCVBar
 from shared.utilities.time_utils import ensure_utc, utc_now
 from trading.analytics.metrics import PerformanceSummary
 from trading.backtesting.engine import BacktestEngine
+from trading.market_data.historical import resample_bars_causal
 from trading.risk_engine.limits import RiskLimits
 from trading.strategies.base import BaseStrategy
 
@@ -146,6 +147,7 @@ class WalkForwardValidator:
         oos_returns: list[float] = []
         total_oos_pnl = 0.0
         total_oos_trades = 0
+        full_h4 = resample_bars_causal(bars, Timeframe.H4)
 
         for idx in range(k):
             start = idx * window_size
@@ -155,8 +157,10 @@ class WalkForwardValidator:
             is_bars = segment[:split]
             oos_bars = segment[split:]
 
-            is_res = engine.run(strategy, is_bars, symbol=symbol)
-            oos_res = engine.run(strategy, oos_bars, symbol=symbol)
+            is_h4 = [b for b in full_h4 if b.timestamp <= is_bars[-1].timestamp] if is_bars else []
+            oos_h4 = [b for b in full_h4 if b.timestamp <= oos_bars[-1].timestamp] if oos_bars else []
+            is_res = engine.run(strategy, is_bars, h4_bars=is_h4, symbol=symbol)
+            oos_res = engine.run(strategy, oos_bars, h4_bars=oos_h4, symbol=symbol)
 
             # Estimate overnight swap/rollover drag from OOS holding durations
             overnight_days = sum(

@@ -129,35 +129,51 @@ export function TradingViewChart({
   useEffect(() => {
     if (mode !== "tradingview" || !tvContainerRef.current) return;
     const container = tvContainerRef.current;
-    container.innerHTML = "";
-    const script = document.createElement("script");
-    script.src = "https://s3.tradingview.com/external-embedding/embed-widget-advanced-chart.js";
-    script.type = "text/javascript";
-    script.async = true;
-    script.innerHTML = JSON.stringify({
-      autosize: true,
-      symbol: resolvedTvSymbol,
-      interval: TV_INTERVALS[timeframe] ?? "15",
-      timezone: "Etc/UTC",
-      theme: "dark",
-      style: "1",
-      locale: "en",
-      backgroundColor: "#071426",
-      gridColor: "rgba(30, 58, 95, 0.35)",
-      hide_top_toolbar: false,
-      hide_side_toolbar: false,
-      allow_symbol_change: true,
-      withdateranges: true,
-      details: true,
-      hotlist: false,
-      calendar: false,
-      save_image: true,
-      watchlist: TV_WATCHLIST,
-      studies: ["STD;EMA", "STD;RSI", "STD;MACD"],
-      support_host: "https://www.tradingview.com",
+    let cancelled = false;
+    const rafId = requestAnimationFrame(() => {
+      if (cancelled || !container.isConnected) return;
+      container.innerHTML = "";
+      const wrapper = document.createElement("div");
+      wrapper.className = "tradingview-widget-container";
+      wrapper.style.height = "100%";
+      wrapper.style.width = "100%";
+      const widgetEl = document.createElement("div");
+      widgetEl.className = "tradingview-widget-container__widget";
+      widgetEl.style.height = "100%";
+      widgetEl.style.width = "100%";
+      const script = document.createElement("script");
+      script.src = "https://s3.tradingview.com/external-embedding/embed-widget-advanced-chart.js";
+      script.type = "text/javascript";
+      script.async = true;
+      script.innerHTML = JSON.stringify({
+        autosize: true,
+        symbol: resolvedTvSymbol,
+        interval: TV_INTERVALS[timeframe] ?? "15",
+        timezone: "Etc/UTC",
+        theme: "dark",
+        style: "1",
+        locale: "en",
+        backgroundColor: "#071426",
+        gridColor: "rgba(30, 58, 95, 0.35)",
+        hide_top_toolbar: false,
+        hide_side_toolbar: false,
+        allow_symbol_change: true,
+        withdateranges: true,
+        details: true,
+        hotlist: false,
+        calendar: false,
+        save_image: true,
+        watchlist: TV_WATCHLIST,
+        studies: ["STD;EMA", "STD;RSI", "STD;MACD"],
+        support_host: "https://www.tradingview.com",
+      });
+      wrapper.appendChild(widgetEl);
+      wrapper.appendChild(script);
+      container.appendChild(wrapper);
     });
-    container.appendChild(script);
     return () => {
+      cancelled = true;
+      cancelAnimationFrame(rafId);
       container.innerHTML = "";
     };
   }, [resolvedTvSymbol, timeframe, mode]);

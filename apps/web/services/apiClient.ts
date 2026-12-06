@@ -13,28 +13,75 @@ export interface ApiErrorShape {
   error?: { code?: string; message?: string };
 }
 
+let _refreshInFlight: Promise<string | null> | null = null;
+
+async function tryRefreshAccessToken(): Promise<string | null> {
+  if (typeof window === "undefined") return null;
+  if (_refreshInFlight) return _refreshInFlight;
+  const refreshTok = localStorage.getItem("cyrvanta_refresh_token");
+  if (!refreshTok) return null;
+
+  _refreshInFlight = (async () => {
+    try {
+      const rr = await fetch(`${API_BASE_URL}/api/v1/auth/refresh`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ refresh_token: refreshTok }),
+        cache: "no-store",
+      });
+      if (!rr.ok) {
+        localStorage.removeItem("cyrvanta_access_token");
+        localStorage.removeItem("cyrvanta_refresh_token");
+        return null;
+      }
+      const data = (await rr.json()) as { access_token?: string; refresh_token?: string };
+      if (!data.access_token) return null;
+      localStorage.setItem("cyrvanta_access_token", data.access_token);
+      if (data.refresh_token) localStorage.setItem("cyrvanta_refresh_token", data.refresh_token);
+      window.dispatchEvent(new CustomEvent("cyrvanta:session-refreshed", { detail: data.access_token }));
+      return data.access_token;
+    } catch {
+      return null;
+    } finally {
+      _refreshInFlight = null;
+    }
+  })();
+
+  return _refreshInFlight;
+}
+
 export async function apiFetch<T = any>(
   path: string,
   options: RequestInit & { token?: string | null; silent?: boolean } = {},
 ): Promise<T> {
   const { token, headers, silent, ...rest } = options;
-  let res: Response;
-  try {
-    res = await fetch(`${API_BASE_URL}${path}`, {
+  const executeFetch = (bearer: string | null | undefined) =>
+    fetch(`${API_BASE_URL}${path}`, {
       ...rest,
       headers: {
         "Content-Type": "application/json",
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}),
         ...(headers ?? {}),
       },
       cache: "no-store",
     });
+
+  let res: Response;
+  try {
+    res = await executeFetch(token);
   } catch (networkErr: any) {
     const netMsg = networkErr?.message || "Unable to reach CYRVANTA backend API.";
     if (!silent && typeof window !== "undefined") {
       pushToast({ kind: "error", title: "Connection Error", message: netMsg });
     }
     throw new Error(netMsg);
+  }
+
+  if (res.status === 401 && token && !path.startsWith("/api/v1/auth/")) {
+    const freshToken = await tryRefreshAccessToken();
+    if (freshToken) {
+      res = await executeFetch(freshToken);
+    }
   }
 
   if (!res.ok) {

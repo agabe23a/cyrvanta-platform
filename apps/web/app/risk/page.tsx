@@ -84,7 +84,7 @@ export default function RiskCentrePage() {
           setAccountCurrency(r.limits.account_currency);
         }
         if (typeof r.limits.max_spread_to_sl_ratio === "number") {
-          setMaxSpreadSlRatio(r.limits.max_spread_to_sl_ratio);
+          setMaxSpreadSlRatio(Number(r.limits.max_spread_to_sl_ratio.toFixed(2)));
         }
         if (typeof r.limits.rollover_guard_enabled === "boolean") {
           setRolloverGuard(r.limits.rollover_guard_enabled);
@@ -501,7 +501,7 @@ export default function RiskCentrePage() {
         <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
           <div className="cy-card">
             <h3 style={{ margin: "0 0 12px", fontSize: 15 }}>Adjust Bounded Risk Limits & Guardrails</h3>
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 10 }}>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 10, alignItems: "end" }}>
               <div>
                 <label style={{ fontSize: 11.5, color: "var(--cy-text-secondary)" }}>Per-Trade %</label>
                 <input className="cy-input" type="number" step={0.25} min={0.25} max={5} value={maxTradePct} onChange={(e) => setMaxTradePct(Number(e.target.value))} />
@@ -532,7 +532,7 @@ export default function RiskCentrePage() {
               </div>
               <div>
                 <label style={{ fontSize: 11.5, color: "var(--cy-text-secondary)" }}>Cooldown (min)</label>
-                <input className="cy-input" type="number" step={15} min={5} max={1440} value={lossPauseMinutes} onChange={(e) => setLossPauseMinutes(Number(e.target.value))} />
+                <input className="cy-input" type="number" step={15} min={0} max={1440} value={lossPauseMinutes} onChange={(e) => setLossPauseMinutes(Number(e.target.value))} />
               </div>
               <div>
                 <label style={{ fontSize: 11.5, color: "var(--cy-text-secondary)" }}>Account CCY</label>

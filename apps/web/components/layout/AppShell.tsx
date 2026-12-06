@@ -603,6 +603,29 @@ export function AppShell({
                 <X size={16} />
               </button>
             </div>
+            {workspaces.length > 0 && (
+              <div style={{ marginBottom: 12 }}>
+                <label style={{ fontSize: 11, color: "var(--cy-text-secondary)", display: "block", marginBottom: 4 }}>
+                  Active Workspace
+                </label>
+                <select
+                  aria-label="Mobile workspace selector"
+                  className="cy-select"
+                  style={{ width: "100%", padding: "7px 10px", fontSize: 12 }}
+                  value={activeWorkspace.id}
+                  onChange={(e) => {
+                    selectWorkspace(e.target.value);
+                    setDrawerOpen(false);
+                  }}
+                >
+                  {workspaces.map((w) => (
+                    <option key={w.id} value={w.id}>
+                      {w.name} ({w.trading_environment.toUpperCase()})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
             <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
               {ALL_JUMP_ITEMS.map((item) => {
                 const Icon = item.icon;

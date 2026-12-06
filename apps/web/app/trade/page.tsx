@@ -699,7 +699,12 @@ export default function TradePage() {
             <input
               className="cy-input cy-tabular"
               style={{ padding: "6px 7px", fontSize: 12 }}
-              placeholder={tick ? String(tick.mid) : "1.0900"}
+              aria-label="Alert threshold price"
+              placeholder={
+                tick && typeof tick.bid === "number" && typeof tick.ask === "number"
+                  ? ((tick.bid + tick.ask) / 2).toFixed(symbol.endsWith("JPY") ? 3 : 5)
+                  : "1.0900"
+              }
               value={alertThreshold}
               onChange={(e) => setAlertThreshold(e.target.value)}
             />
@@ -709,10 +714,14 @@ export default function TradePage() {
               style={{ padding: "6px 9px", fontSize: 12 }}
               onClick={async () => {
                 if (!token || !activeWorkspace) return;
+                const fallbackMid =
+                  tick && typeof tick.bid === "number" && typeof tick.ask === "number"
+                    ? Number(((tick.bid + tick.ask) / 2).toFixed(symbol.endsWith("JPY") ? 3 : 5))
+                    : 1.09;
                 await cyrvantaApi.createAlert(token, activeWorkspace.id, {
                   symbol,
                   condition: alertCond,
-                  threshold: Number(alertThreshold) || (tick ? tick.mid : 1.09),
+                  threshold: Number(alertThreshold) || fallbackMid,
                   note: alertNote,
                 });
                 toast.success(`Price alert armed on ${symbol}.`, "Alert Created");

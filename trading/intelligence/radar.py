@@ -6,7 +6,7 @@ import logging
 import math
 from collections.abc import Callable
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pandas as pd
@@ -28,7 +28,9 @@ from trading.intelligence.indicators import compute_ema, compute_rsi
 from trading.intelligence.regime import MarketIntelligenceEngine
 from trading.market_data.symbol_mapper import BrokerSymbolMapper
 from trading.market_data.validator import DataValidator
-from trading.strategies.registry import StrategyCoordinator
+
+if TYPE_CHECKING:
+    from trading.strategies.registry import StrategyCoordinator
 
 INSTITUTIONAL_STRATEGY_NAMES: dict[str, str] = {
     "eurusd_trend_following": "Institutional Trend Engine",

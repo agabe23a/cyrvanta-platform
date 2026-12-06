@@ -9,6 +9,7 @@ from typing import Any
 
 import httpx
 
+from shared.utilities.logging import redact_secret_params
 from shared.utilities.time_utils import ensure_utc, utc_now
 from trading.economic_calendar.models import EconomicEvent, EconomicImpact, ReleaseStatus
 
@@ -58,12 +59,12 @@ class EconomicCalendarProvider(ABC):
             self._last_success_utc = utc_now()
             return events
         except httpx.HTTPStatusError as exc:
-            self._last_error = str(exc)
+            self._last_error = redact_secret_params(str(exc))
             if exc.response.status_code in (401, 402, 403, 429):
                 self._cooldown_until = now_mono + 600.0
             raise
         except Exception as exc:
-            self._last_error = str(exc)
+            self._last_error = redact_secret_params(str(exc))
             raise
 
     def health_status(self) -> dict[str, Any]:
@@ -601,7 +602,7 @@ class FREDMacroAdapter:
                         }
                     )
             except Exception as exc:
-                self._last_error = str(exc)
+                self._last_error = redact_secret_params(str(exc))
         if indicators:
             self._cached = indicators
             self._cache_exp = now_m + self._cache_ttl

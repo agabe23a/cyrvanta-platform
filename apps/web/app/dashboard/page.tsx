@@ -6,6 +6,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ShieldCheck, BrainCircuit, Radar, CalendarDays, Activity, RefreshCw, Bot, Bell, Check, X } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
+import { useToast } from "@/components/common/ToastProvider";
 import { EmergencyStopPanel } from "@/components/risk/EmergencyStopPanel";
 import { CyrvantaLoader } from "@/components/motion/CyrvantaLoader";
 
@@ -23,6 +24,7 @@ const CAPITAL_PRESETS = [10, 50, 250, 1000, 10000];
 
 export default function DashboardPage() {
   const router = useRouter();
+  const toast = useToast();
   const { token, activeWorkspace } = useAuth();
   const [symbol, setSymbol] = useUrlParam<string>("symbol", "EURUSD");
   const [tf, setTf] = useUrlParam<string>("tf", "M15");
@@ -483,8 +485,15 @@ export default function DashboardPage() {
                         style={{ flex: 1, padding: "4px 8px", fontSize: 11 }}
                         onClick={async () => {
                           if (!token || !activeWorkspace) return;
-                          await cyrvantaApi.approveProposal(token, activeWorkspace.id, p.proposal_id);
-                          setFeedback(`Approved proposal ${p.symbol} via Risk Engine.`);
+                          const res = await cyrvantaApi.approveProposal(token, activeWorkspace.id, p.proposal_id);
+                          if (res.risk_approval?.approved) {
+                            setFeedback(`Approved & executed proposal ${p.symbol} via Risk Engine.`);
+                            toast.success(`Executed ${p.symbol} proposal.`, "Proposal Executed");
+                          } else {
+                            const reason = (res.risk_approval?.rejection_reasons ?? []).join(" | ") || res.proposal?.resolution_note || "Blocked by Risk Engine.";
+                            setFeedback(`Blocked proposal ${p.symbol}: ${reason}`);
+                            toast.notApplied(reason, "Risk Engine Blocked Proposal");
+                          }
                           await loadAll();
                         }}
                       >

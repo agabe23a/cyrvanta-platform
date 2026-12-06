@@ -119,8 +119,18 @@ export function useWorkspaceStream(
     return () => {
       closed = true;
       if (timer) clearTimeout(timer);
-      wsRef.current?.close();
+      const sock = wsRef.current;
       wsRef.current = null;
+      if (sock) {
+        sock.onmessage = null;
+        sock.onclose = null;
+        sock.onerror = null;
+        if (sock.readyState === WebSocket.CONNECTING) {
+          sock.onopen = () => sock.close();
+        } else if (sock.readyState === WebSocket.OPEN) {
+          sock.close();
+        }
+      }
     };
   }, [token, workspaceId, symbolsKey]);
 

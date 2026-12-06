@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import sys
 from datetime import UTC, datetime
 from typing import Any
@@ -19,6 +20,19 @@ SENSITIVE_KEY_FRAGMENTS = (
     "private_key",
     "encrypted_credentials",
 )
+
+
+_URL_SECRET_RE = re.compile(
+    r"([?&](?:apikey|api_key|token|auth_token|auth-token|key|secret|password)=)([^&\s'\"]+)",
+    re.IGNORECASE,
+)
+
+
+def redact_secret_params(text: str) -> str:
+    """Redact API keys, tokens, and secrets embedded in HTTP error/URL strings."""
+    if not text:
+        return text
+    return _URL_SECRET_RE.sub(r"\1***REDACTED***", str(text))
 
 
 def scrub_sensitive_data(payload: Any) -> Any:
