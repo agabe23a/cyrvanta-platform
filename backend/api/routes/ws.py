@@ -101,33 +101,38 @@ async def workspace_live_stream(
     ] or ["EURUSD"]
 
     def _build_frame(frame_type: str) -> dict[str, Any]:
-        acct = rt.broker.get_account_snapshot(workspace_id=workspace_id)
-        tick_map: dict[str, Any] = {}
-        for sym in watched:
-            try:
-                t = rt.broker.get_latest_tick(sym)
-                tick_map[sym] = {
-                    **t.model_dump(mode="json"),
-                    "mid": t.mid,
-                    "spread_pips": round(t.spread_pips, 2),
+        with rt.lock:
+            acct = rt.broker.get_account_snapshot(workspace_id=workspace_id)
+            tick_map: dict[str, Any] = {}
+            for sym in watched:
+                try:
+                    t = rt.broker.get_latest_tick(sym)
+                    tick_map[sym] = {
+                        **t.model_dump(mode="json"),
+                        "mid": t.mid,
+                        "spread_pips": round(t.spread_pips, 2),
+                    }
+                except Exception as exc:
+                    logger.debug("WS tick lookup skipped for %s: %s", sym, exc)
+            eur_tick = tick_map.get("EURUSD")
+            if eur_tick is None:
+                t0 = rt.broker.get_latest_tick("EURUSD")
+                eur_tick = {
+                    **t0.model_dump(mode="json"),
+                    "mid": t0.mid,
+                    "spread_pips": round(t0.spread_pips, 2),
                 }
-            except Exception as exc:
-                logger.debug("WS tick lookup skipped for %s: %s", sym, exc)
-        eur_tick = tick_map.get("EURUSD")
-        if eur_tick is None:
-            t0 = rt.broker.get_latest_tick("EURUSD")
-            eur_tick = {**t0.model_dump(mode="json"), "mid": t0.mid, "spread_pips": round(t0.spread_pips, 2)}
-        return {
-            "type": frame_type,
-            "workspace_id": workspace_id,
-            "timestamp": utc_now().isoformat(),
-            "broker_adapter": rt.broker.broker_name,
-            "eurusd": eur_tick,
-            "ticks": tick_map,
-            "equity_usd": acct.equity_usd,
-            "open_positions": [p.model_dump(mode="json") for p in rt.broker.get_open_positions()],
-            "pending_proposals_count": len(rt.bot_orchestrator.list_proposals(only_pending=True)),
-        }
+            return {
+                "type": frame_type,
+                "workspace_id": workspace_id,
+                "timestamp": utc_now().isoformat(),
+                "broker_adapter": rt.broker.broker_name,
+                "eurusd": eur_tick,
+                "ticks": tick_map,
+                "equity_usd": acct.equity_usd,
+                "open_positions": [p.model_dump(mode="json") for p in rt.broker.get_open_positions()],
+                "pending_proposals_count": len(rt.bot_orchestrator.list_proposals(only_pending=True)),
+            }
 
     await hub.connect(workspace_id, websocket)
     try:

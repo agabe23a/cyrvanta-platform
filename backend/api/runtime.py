@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import threading
+from dataclasses import dataclass, field
 from typing import Any
 
 from sqlalchemy.orm import Session
@@ -133,6 +134,7 @@ class WorkspaceRuntime:
     active_prop_profile_id: str = "standard_desk"
     active_broker_connection_id: str | None = None
     hydrated_from_db: bool = False
+    lock: threading.RLock = field(default_factory=threading.RLock)
 
 
 class TradingRuntimeManager:
@@ -493,6 +495,7 @@ class TradingRuntimeManager:
             execution_engine=execution_engine,
             calendar_service=calendar_service,
             position_manager=position_manager,
+            environment=TradingEnvironment(workspace.trading_environment),
         )
         alert_engine = PriceAlertEngine()
         adaptive_learner = AdaptiveStrategyLearner()

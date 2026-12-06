@@ -5,6 +5,7 @@ from __future__ import annotations
 import smtplib
 from email.message import EmailMessage
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 
@@ -13,6 +14,10 @@ from shared.utilities.logging import get_logger
 from shared.utilities.time_utils import utc_now
 
 logger = get_logger(__name__)
+
+_ALLOWED_DISCORD_HOSTS: frozenset[str] = frozenset(
+    {"discord.com", "discordapp.com", "canary.discord.com", "ptb.discord.com"}
+)
 
 
 class NotificationDispatcher:
@@ -48,8 +53,20 @@ class NotificationDispatcher:
 
     def send_discord(self, *, webhook_url: str, text: str) -> dict[str, Any]:
         url = webhook_url.strip()
-        if not url.startswith("https://"):
-            return {"delivered": False, "channel": "discord", "reason": "Invalid HTTPS Discord webhook URL."}
+        parsed = urlparse(url)
+        host = (parsed.hostname or "").lower()
+        if (
+            parsed.scheme != "https"
+            or parsed.username is not None
+            or parsed.password is not None
+            or host not in _ALLOWED_DISCORD_HOSTS
+            or not parsed.path.startswith("/api/webhooks/")
+        ):
+            return {
+                "delivered": False,
+                "channel": "discord",
+                "reason": "Invalid Discord webhook URL (must be https://discord.com/api/webhooks/...).",
+            }
         try:
             resp = self._client.post(url, json={"content": f"**[CYRVANTA DEMO]** {text}"})
             return {

@@ -2,6 +2,16 @@
 
 All notable changes to the CYRVANTA platform are documented in this file.
 
+## [1.2.4] — 2026-12-06 — Full Algorithmic Trading Production-Readiness Audit & Hardening
+
+### Fixed — Critical & High Algorithmic, Execution, Broker & Concurrency Findings
+- **Windows MT5 Bridge Execution Routes (`trading/brokers/mt5/windows_mt5_worker.py`)**: Implemented the 6 endpoints expected by `MT5BridgeClient` (`/bars/{symbol}`, `/positions`, `/orders`, `/orders/{client_order_id}`, `/positions/{position_id}/close`, `/orders/cancel-all`) with `_DEMO_ONLY_ENFORCED` blocking, constant-time `hmac.compare_digest` key verification, retcode checks, and instrument-spec `pip_size` resolution.
+- **Cross-Currency Margin / Exposure Accuracy (`shared/constants/markets.py`, `sizer.py`, `simulated_demo.py`, `portfolio/manager.py`, `backtesting/engine.py`)**: Added `InstrumentSpec.notional_usd_per_standard_lot()` so USD-base and cross pairs (e.g., `USDJPY`, `EURJPY`, `GBPJPY`) compute true USD margin exposure instead of ~150x quote-currency overstatement.
+- **Atomic Redis Leader Lock & Cloud MT5 Demo Safety (`backend/infrastructure/scaling.py`, `trading/brokers/mt5/cloud_mt5_adapter.py`)**: Replaced `get()` + `expire()` with an atomic Lua script failing **closed** when Redis scaling is enabled and unavailable; enforced `LiveTradingBlockedError`, remote Demo check, MT5 retcode verification, connection pooling, and close-position metadata resolution in `CloudMT5BridgeAdapter`.
+- **Thread-Safe Runtime Locking & Strict Bot Env Isolation (`runtime.py`, `execution/engine.py`, `background_engine.py`, `ws.py`, `bot_runner.py`, routes)**: Added `WorkspaceRuntime.lock` (`RLock`) and `ExecutionEngine._lock` across concurrent HTTP/daemon/WebSocket flows, and bound `AutomationBotOrchestrator.environment` per workspace so global `allow_live_trading=true` never leaks into Demo workspaces.
+- **OANDA Adapter, Volatility SL Scaling, Backtest Parity & Security Hardening (`multi_broker.py`, `strategies/*.py`, `backtesting/engine.py`, `metrics.py`, `drawdown_throttle.py`, `validator.py`, `dispatchers.py`, `middleware.py`, `v23_institutional.py`, `scalp_burst.py`)**: Added OANDA non-FX instrument mapping + retry `find_order_by_client_id()` + contract sizing, shared `BaseStrategy.compute_volatility_stop_pips()` preventing sub-0.1% `BTCUSD`/index SL choking, backtest `record_trade_outcome()` + open-risk + micro precision + time-annualized Sharpe, isolated `DrawdownThrottle` by environment, added OHLC validator checks, blocked Discord SSRF, hardened `X-Forwarded-For` proxy trust, added TradingView webhook validation/dedup, and added nano-lot support to `SmartScalpBurstEngine`.
+- **Audit Regression Suite (`tests/trading/test_production_audit_fixes.py`, `docs/audit/production-readiness-audit.md`)**: Added 10 regression tests locking every Critical/High/Medium/Low fix (`80/80 pytest`, `14/14` frontend tests, `0 ruff`, `0 mypy`).
+
 ## [1.2.3] — 2026-12-06 — Final Algo Audit, Demo SL/TP Execution, Bot Sync, Global Toasts, 112-Asset TradingView & Responsive Landing
 
 ### Fixed — Critical Algo-Trading & Persistence Bugs

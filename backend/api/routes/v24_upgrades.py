@@ -339,10 +339,11 @@ def execute_tap_to_trade_signal(
         approved_by_user_id=user.id,
         environment=TradingEnvironment(workspace.trading_environment),
     )
-    before_ids = {p.position_id for p in rt.broker.get_open_positions()}
-    approval, report, audit = rt.execution_engine.submit_with_risk_check(order)
-    after_pos = rt.broker.get_open_positions()
-    new_pos = [p for p in after_pos if p.position_id not in before_ids]
+    with rt.lock:
+        before_ids = {p.position_id for p in rt.broker.get_open_positions()}
+        approval, report, audit = rt.execution_engine.submit_with_risk_check(order)
+        after_pos = rt.broker.get_open_positions()
+        new_pos = [p for p in after_pos if p.position_id not in before_ids]
     passport_hash = request.app.state.runtime_manager.record_order_outcome(
         db,
         rt,
@@ -743,71 +744,74 @@ def execute_a_plus_scalp_burst(
             immediate_cut_adverse_r=body.immediate_cut_adverse_r,
             max_hold_seconds=body.max_hold_seconds,
             environment=env,
+            min_lot_override=sizing.effective_lot_mode.min_standard_lot_equivalent,
+            lot_step_override=sizing.effective_lot_mode.standard_lot_step_equivalent,
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
     leg_reports: list[dict[str, Any]] = []
     opened_ids: list[str] = []
-    for leg in plan.legs:
-        before_ids = {p.position_id for p in rt.broker.get_open_positions()}
-        order = OrderRequest(
-            workspace_id=workspace.id,
-            symbol=sym,
-            side=body.side,
-            order_type=OrderType.MARKET,
-            requested_price=entry_px,
-            stop_loss=leg.stop_loss,
-            take_profit=leg.take_profit,
-            requested_lots=leg.lots,
-            trailing_stop=leg.role == "RUNNER",
-            strategy_id="smart_a_plus_scalp_burst",
-            approved_by_user_id=user.id,
-            environment=env,
-            metadata={
-                "scalp_burst_id": plan.burst_id,
-                "scalp_burst_grade": "A+",
-                "scalp_burst_leg_index": leg.leg_index,
-                "scalp_burst_role": leg.role,
-                "scalp_burst_existing_legs": len(opened_ids),
-            },
-        )
-        approval, report, audit = rt.execution_engine.submit_with_risk_check(order)
-        after_pos = rt.broker.get_open_positions()
-        new_pos = [p for p in after_pos if p.position_id not in before_ids]
-        pos_id = new_pos[0].position_id if new_pos else None
-        if approval.approved and pos_id:
-            opened_ids.append(pos_id)
-        request.app.state.runtime_manager.record_order_outcome(
-            db,
-            rt,
-            workspace,
-            order=order,
-            approval=approval,
-            report=report,
-            audit=audit,
-            event_type="scalp_burst_leg",
-            desk_id="desk_breakout",
-            summary=f"Scalp Burst {sym} {body.side.value.upper()} Leg {leg.leg_index} ({leg.role})",
-            position_id_hint=pos_id,
-            extra_passport_payload={
-                "burst_id": plan.burst_id,
-                "leg_index": leg.leg_index,
-                "role": leg.role,
-            },
-        )
-        leg_reports.append(
-            {
-                "leg_index": leg.leg_index,
-                "role": leg.role,
-                "approved": approval.approved,
-                "lots": report.filled_lots,
-                "fill_price": report.fill_price,
-                "take_profit": leg.take_profit,
-                "rejections": approval.rejection_reasons,
-            }
-        )
-    active_burst = rt.scalp_burst.register_active(plan, opened_ids)
+    with rt.lock:
+        for leg in plan.legs:
+            before_ids = {p.position_id for p in rt.broker.get_open_positions()}
+            order = OrderRequest(
+                workspace_id=workspace.id,
+                symbol=sym,
+                side=body.side,
+                order_type=OrderType.MARKET,
+                requested_price=entry_px,
+                stop_loss=leg.stop_loss,
+                take_profit=leg.take_profit,
+                requested_lots=leg.lots,
+                trailing_stop=leg.role == "RUNNER",
+                strategy_id="smart_a_plus_scalp_burst",
+                approved_by_user_id=user.id,
+                environment=env,
+                metadata={
+                    "scalp_burst_id": plan.burst_id,
+                    "scalp_burst_grade": "A+",
+                    "scalp_burst_leg_index": leg.leg_index,
+                    "scalp_burst_role": leg.role,
+                    "scalp_burst_existing_legs": len(opened_ids),
+                },
+            )
+            approval, report, audit = rt.execution_engine.submit_with_risk_check(order)
+            after_pos = rt.broker.get_open_positions()
+            new_pos = [p for p in after_pos if p.position_id not in before_ids]
+            pos_id = new_pos[0].position_id if new_pos else None
+            if approval.approved and pos_id:
+                opened_ids.append(pos_id)
+            request.app.state.runtime_manager.record_order_outcome(
+                db,
+                rt,
+                workspace,
+                order=order,
+                approval=approval,
+                report=report,
+                audit=audit,
+                event_type="scalp_burst_leg",
+                desk_id="desk_breakout",
+                summary=f"Scalp Burst {sym} {body.side.value.upper()} Leg {leg.leg_index} ({leg.role})",
+                position_id_hint=pos_id,
+                extra_passport_payload={
+                    "burst_id": plan.burst_id,
+                    "leg_index": leg.leg_index,
+                    "role": leg.role,
+                },
+            )
+            leg_reports.append(
+                {
+                    "leg_index": leg.leg_index,
+                    "role": leg.role,
+                    "approved": approval.approved,
+                    "lots": report.filled_lots,
+                    "fill_price": report.fill_price,
+                    "take_profit": leg.take_profit,
+                    "rejections": approval.rejection_reasons,
+                }
+            )
+        active_burst = rt.scalp_burst.register_active(plan, opened_ids)
     request.app.state.runtime_manager.persist_broker_state(db, rt)
     request.app.state.runtime_manager.persist_intelligence_state(db, rt)
     return {
@@ -834,25 +838,26 @@ def immediate_cut_scalp_burst(
         )
 
     closed_count = 0
-    open_ids = {p.position_id for p in rt.broker.get_open_positions()}
-    for pid in list(burst.position_ids):
-        if pid not in open_ids:
-            continue
-        try:
-            rt.execution_engine.close_position(pid, reason=f"scalp_immediate_cut:{user.id}")
-            request.app.state.runtime_manager.record_close_outcome(
-                db,
-                rt,
-                workspace,
-                position_id=pid,
-            )
-            closed_count += 1
-        except Exception as exc:
-            logger.debug("Non-fatal tick/position item skipped: %s", exc)
+    with rt.lock:
+        open_ids = {p.position_id for p in rt.broker.get_open_positions()}
+        for pid in list(burst.position_ids):
+            if pid not in open_ids:
+                continue
+            try:
+                rt.execution_engine.close_position(pid, reason=f"scalp_immediate_cut:{user.id}")
+                request.app.state.runtime_manager.record_close_outcome(
+                    db,
+                    rt,
+                    workspace,
+                    position_id=pid,
+                )
+                closed_count += 1
+            except Exception as exc:
+                logger.debug("Non-fatal tick/position item skipped: %s", exc)
 
-    updated = rt.scalp_burst.mark_cut(
-        burst_id, f"Manual immediate cut by user ({closed_count} leg(s) exited)."
-    )
+        updated = rt.scalp_burst.mark_cut(
+            burst_id, f"Manual immediate cut by user ({closed_count} leg(s) exited)."
+        )
     request.app.state.runtime_manager.persist_intelligence_state(db, rt)
     return {
         "burst_id": burst_id,

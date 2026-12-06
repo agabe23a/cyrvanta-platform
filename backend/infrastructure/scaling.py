@@ -49,21 +49,33 @@ class DistributedScalingCoordinator:
             logger.warning("Redis scaling fallback to single-node mode (%s)", exc)
 
     def acquire_worker_leader_lock(self, ttl_seconds: int = 30) -> bool:
-        """Ensure only one worker container executes background trading ticks in multi-replica deployments."""
-        if not self._enabled or not self._redis_connected or self._client is None:
+        """Ensure only one worker container executes background trading ticks in multi-replica deployments.
+
+        Fails CLOSED when distributed Redis scaling is explicitly enabled and Redis is unavailable
+        or raises an error, preventing split-brain duplicate order execution across replicas.
+        """
+        if not self._enabled:
             return True
+        if not self._redis_connected or self._client is None:
+            self._try_connect()
+            if not self._redis_connected or self._client is None:
+                logger.error("Redis leader lock unavailable in distributed mode; failing closed.")
+                return False
         key = "cyrvanta:worker:leader_lock"
+        renew_lua = (
+            "if redis.call('get', KEYS[1]) == ARGV[1] then "
+            "return redis.call('expire', KEYS[1], tonumber(ARGV[2])) "
+            "else return 0 end"
+        )
         try:
             acquired = bool(self._client.set(key, self._node_id, nx=True, ex=ttl_seconds))
             if acquired:
                 return True
-            current = self._client.get(key)
-            if current == self._node_id:
-                self._client.expire(key, ttl_seconds)
-                return True
+            renewed = int(self._client.eval(renew_lua, 1, key, self._node_id, str(ttl_seconds)) or 0)
+            return renewed == 1
+        except Exception as exc:
+            logger.warning("Redis leader lock error (failing closed): %s", exc)
             return False
-        except Exception:
-            return True
 
     def publish_workspace_event(self, workspace_id: str, payload: dict[str, Any]) -> bool:
         """Publish workspace event to Redis Pub/Sub channel for multi-replica WebSocket fan-out."""

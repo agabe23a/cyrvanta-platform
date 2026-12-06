@@ -97,72 +97,77 @@ class BackgroundTradingDaemon:
                     ws_dirty = False
                     cut_closed_ids: list[str] = []
                     auto_exec_events: list[tuple[Any, Any, Any, Any]] = []
-                    if rt.bot_orchestrator.config.enabled:
-                        rep = rt.bot_orchestrator.run_cycle()
-                        bot_cycles += 1
-                        pos_adjustments += rep.position_adjustments
-                        cut_closed_ids.extend(rt.bot_orchestrator.drain_sl_tp_closed_ids())
-                        auto_exec_events.extend(rt.bot_orchestrator.drain_executed_events())
-                        if (
-                            rep.autonomous_orders_submitted > 0
-                            or rep.position_adjustments > 0
-                            or rep.proposals_staged > 0
-                            or cut_closed_ids
-                            or auto_exec_events
-                        ):
-                            ws_dirty = True
-                    else:
-                        if rt.broker.health_check():
-                            if hasattr(rt.broker, "evaluate_sl_tp_triggers"):
-                                try:
-                                    hit_ids = rt.broker.evaluate_sl_tp_triggers()
-                                    if hit_ids:
-                                        pos_adjustments += len(hit_ids)
-                                        cut_closed_ids.extend(hit_ids)
-                                        ws_dirty = True
-                                except Exception as exc:
-                                    logger.debug("Daemon SL/TP check skipped: %s", exc)
-                            open_positions = rt.broker.get_open_positions()
-                            for pos in open_positions:
-                                try:
-                                    t = rt.broker.get_latest_tick(pos.symbol)
-                                    evts = rt.position_manager.evaluate_position(pos, t)
-                                    if evts:
-                                        pos_adjustments += len(evts)
-                                        ws_dirty = True
-                                    cur_px = t.bid if pos.side.value == "buy" else t.ask
-                                    rt.shadow_playbook.update_excursion(
-                                        trade_id=pos.position_id,
-                                        current_price=cur_px,
-                                    )
-                                except Exception as exc:
-                                    logger.debug("Daemon position adjust error on %s: %s", pos.symbol, exc)
-                            # Enforce server-side Immediate Cut guard on any active A+ 4-Leg Scalp Bursts
-                            for burst in rt.scalp_burst.list_bursts():
-                                if burst.get("status") != "ACTIVE":
-                                    continue
-                                try:
-                                    bt = rt.broker.get_latest_tick(burst["symbol"])
-                                    should_cut, cut_reason = rt.scalp_burst.check_immediate_cut(
-                                        burst_id=burst["burst_id"],
-                                        tick=bt,
-                                        open_positions=open_positions,
-                                    )
-                                    if should_cut and cut_reason:
-                                        for pid in burst.get("position_ids", []):
-                                            try:
-                                                rt.execution_engine.close_position(
-                                                    pid, reason="scalp_immediate_cut"
-                                                )
-                                                pos_adjustments += 1
-                                                cut_closed_ids.append(pid)
-                                                ws_dirty = True
-                                            except Exception as exc:
-                                                logger.debug("Scalp burst leg close skipped: %s", exc)
-                                        rt.scalp_burst.mark_cut(burst["burst_id"], cut_reason)
-                                        ws_dirty = True
-                                except Exception as exc:
-                                    logger.debug("Daemon scalp burst cut check error: %s", exc)
+                    with rt.lock:
+                        if rt.bot_orchestrator.config.enabled:
+                            rep = rt.bot_orchestrator.run_cycle()
+                            bot_cycles += 1
+                            pos_adjustments += rep.position_adjustments
+                            cut_closed_ids.extend(rt.bot_orchestrator.drain_sl_tp_closed_ids())
+                            auto_exec_events.extend(rt.bot_orchestrator.drain_executed_events())
+                            if (
+                                rep.autonomous_orders_submitted > 0
+                                or rep.position_adjustments > 0
+                                or rep.proposals_staged > 0
+                                or cut_closed_ids
+                                or auto_exec_events
+                            ):
+                                ws_dirty = True
+                        else:
+                            if rt.broker.health_check():
+                                if hasattr(rt.broker, "evaluate_sl_tp_triggers"):
+                                    try:
+                                        hit_ids = rt.broker.evaluate_sl_tp_triggers()
+                                        if hit_ids:
+                                            pos_adjustments += len(hit_ids)
+                                            cut_closed_ids.extend(hit_ids)
+                                            ws_dirty = True
+                                    except Exception as exc:
+                                        logger.debug("Daemon SL/TP check skipped: %s", exc)
+                                open_positions = rt.broker.get_open_positions()
+                                for pos in open_positions:
+                                    try:
+                                        t = rt.broker.get_latest_tick(pos.symbol)
+                                        evts = rt.position_manager.evaluate_position(pos, t)
+                                        if evts:
+                                            pos_adjustments += len(evts)
+                                            ws_dirty = True
+                                        cur_px = t.bid if pos.side.value == "buy" else t.ask
+                                        rt.shadow_playbook.update_excursion(
+                                            trade_id=pos.position_id,
+                                            current_price=cur_px,
+                                        )
+                                    except Exception as exc:
+                                        logger.debug(
+                                            "Daemon position adjust error on %s: %s", pos.symbol, exc
+                                        )
+                                # Enforce server-side Immediate Cut guard on any active A+ 4-Leg Scalp Bursts
+                                for burst in rt.scalp_burst.list_bursts(
+                                    environment=rt.bot_orchestrator.environment
+                                ):
+                                    if burst.get("status") != "ACTIVE":
+                                        continue
+                                    try:
+                                        bt = rt.broker.get_latest_tick(burst["symbol"])
+                                        should_cut, cut_reason = rt.scalp_burst.check_immediate_cut(
+                                            burst_id=burst["burst_id"],
+                                            tick=bt,
+                                            open_positions=open_positions,
+                                        )
+                                        if should_cut and cut_reason:
+                                            for pid in burst.get("position_ids", []):
+                                                try:
+                                                    rt.execution_engine.close_position(
+                                                        pid, reason="scalp_immediate_cut"
+                                                    )
+                                                    pos_adjustments += 1
+                                                    cut_closed_ids.append(pid)
+                                                    ws_dirty = True
+                                                except Exception as exc:
+                                                    logger.debug("Scalp burst leg close skipped: %s", exc)
+                                            rt.scalp_burst.mark_cut(burst["burst_id"], cut_reason)
+                                            ws_dirty = True
+                                    except Exception as exc:
+                                        logger.debug("Daemon scalp burst cut check error: %s", exc)
 
                     if ws_dirty:
                         factory = getattr(self._app.state, "session_factory", None)

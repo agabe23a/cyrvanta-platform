@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 import time
 from typing import Any
 
@@ -51,6 +52,7 @@ class ExecutionEngine:
         self.max_retries = max(1, min(max_retries, 5))
         self.retry_backoff_seconds = retry_backoff_seconds
         self._order_history: dict[str, ExecutionReport] = {}
+        self._lock = threading.RLock()
 
     def submit_with_risk_check(
         self,
@@ -60,6 +62,16 @@ class ExecutionEngine:
         market_context: MarketContext | None = None,
     ) -> tuple[RiskApproval, ExecutionReport, TradeAuditRecord]:
         """Standard safe pipeline: fetch account & tick -> RiskEngine -> ExecutionEngine -> Audit."""
+        with self._lock:
+            return self._submit_with_risk_check_locked(order, signal=signal, market_context=market_context)
+
+    def _submit_with_risk_check_locked(
+        self,
+        order: OrderRequest,
+        *,
+        signal: TradeSignal | None = None,
+        market_context: MarketContext | None = None,
+    ) -> tuple[RiskApproval, ExecutionReport, TradeAuditRecord]:
         account = self.broker.get_account_snapshot(workspace_id=order.workspace_id)
         latest_tick = self.broker.get_latest_tick(order.symbol)
         approval = self.risk_engine.evaluate(order, account, latest_tick)
@@ -103,6 +115,14 @@ class ExecutionEngine:
         approval: RiskApproval,
     ) -> ExecutionReport:
         """Execute an order ONLY when backed by a genuine, verified RiskApproval."""
+        with self._lock:
+            return self._execute_approved_order_locked(order, approval)
+
+    def _execute_approved_order_locked(
+        self,
+        order: OrderRequest,
+        approval: RiskApproval,
+    ) -> ExecutionReport:
         if self.risk_engine.state.emergency_stop_active:
             raise EmergencyStopActiveError()
         if not approval.approved or not self.risk_engine.verify_approval(approval):
@@ -184,26 +204,28 @@ class ExecutionEngine:
             logger.error("Failed to sync portfolio after execution", extra={"error": str(exc)})
 
     def close_position(self, position_id: str, reason: str = "manual") -> ExecutionReport:
-        report = self.broker.close_position(position_id, reason=reason)
-        self.portfolio.remove_position(position_id)
-        self.audit_ledger.attach_close_outcome(
-            report.client_order_id,
-            close_reason=reason,
-            exit_price=report.fill_price or report.requested_price,
-        )
-        return report
+        with self._lock:
+            report = self.broker.close_position(position_id, reason=reason)
+            self.portfolio.remove_position(position_id)
+            self.audit_ledger.attach_close_outcome(
+                report.client_order_id,
+                close_reason=reason,
+                exit_price=report.fill_price or report.requested_price,
+            )
+            return report
 
     def reconcile_positions(self, *, halt_on_mismatch: bool = True) -> ReconciliationReport:
-        broker_positions = self.broker.get_open_positions()
-        internal_positions = self.portfolio.get_positions()
-        report = self.reconciler.reconcile(internal_positions, broker_positions)
-        if not report.is_clean and halt_on_mismatch:
-            self.risk_engine.set_new_trades_disabled(True, actor="system.reconciler")
-            logger.error(
-                "Position reconciliation discrepancy detected; new trades disabled",
-                extra={"discrepancy_count": len(report.discrepancies)},
-            )
-        return report
+        with self._lock:
+            broker_positions = self.broker.get_open_positions()
+            internal_positions = self.portfolio.get_positions()
+            report = self.reconciler.reconcile(internal_positions, broker_positions)
+            if not report.is_clean and halt_on_mismatch:
+                self.risk_engine.set_new_trades_disabled(True, actor="system.reconciler")
+                logger.error(
+                    "Position reconciliation discrepancy detected; new trades disabled",
+                    extra={"discrepancy_count": len(report.discrepancies)},
+                )
+            return report
 
     def trigger_emergency_stop(
         self,
@@ -213,36 +235,37 @@ class ExecutionEngine:
         flatten_positions: bool = True,
     ) -> dict[str, Any]:
         """Immediately halt all trading, cancel pending orders, and optionally close open positions."""
-        self.risk_engine.engage_emergency_stop(reason=reason, actor=actor)
-        cancelled = 0
-        closed_reports: list[ExecutionReport] = []
-        errors: list[str] = []
+        with self._lock:
+            self.risk_engine.engage_emergency_stop(reason=reason, actor=actor)
+            cancelled = 0
+            closed_reports: list[ExecutionReport] = []
+            errors: list[str] = []
 
-        try:
-            cancelled = self.broker.cancel_pending_orders()
-        except Exception as exc:
-            errors.append(f"cancel_pending_orders failed: {exc}")
-
-        if flatten_positions:
             try:
-                open_positions = self.broker.get_open_positions()
-                for pos in open_positions:
-                    try:
-                        rep = self.close_position(pos.position_id, reason="emergency_stop")
-                        closed_reports.append(rep)
-                    except Exception as exc:
-                        errors.append(f"close_position({pos.position_id}) failed: {exc}")
+                cancelled = self.broker.cancel_pending_orders()
             except Exception as exc:
-                errors.append(f"get_open_positions failed: {exc}")
+                errors.append(f"cancel_pending_orders failed: {exc}")
 
-        return {
-            "emergency_stop_active": True,
-            "reason": reason,
-            "actor": actor,
-            "cancelled_pending_orders": cancelled,
-            "closed_positions_count": len(closed_reports),
-            "errors": errors,
-        }
+            if flatten_positions:
+                try:
+                    open_positions = self.broker.get_open_positions()
+                    for pos in open_positions:
+                        try:
+                            rep = self.close_position(pos.position_id, reason="emergency_stop")
+                            closed_reports.append(rep)
+                        except Exception as exc:
+                            errors.append(f"close_position({pos.position_id}) failed: {exc}")
+                except Exception as exc:
+                    errors.append(f"get_open_positions failed: {exc}")
+
+            return {
+                "emergency_stop_active": True,
+                "reason": reason,
+                "actor": actor,
+                "cancelled_pending_orders": cancelled,
+                "closed_positions_count": len(closed_reports),
+                "errors": errors,
+            }
 
     def list_orders(self) -> list[ExecutionReport]:
         return list(self._order_history.values())

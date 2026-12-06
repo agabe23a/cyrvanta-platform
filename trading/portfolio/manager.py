@@ -30,12 +30,16 @@ class PortfolioManager:
         """Synchronize internal position mirror after verified reconciliation."""
         self._positions = {p.position_id: p for p in broker_positions}
 
+    def _margin_notional(self, pos: Position) -> float:
+        spec = get_instrument_spec(pos.symbol)
+        return (pos.volume_lots * spec.notional_usd_per_standard_lot(pos.current_price)) / self._leverage
+
     def exposure_by_asset_class(self) -> dict[str, float]:
         """Compute leveraged notional exposure grouped by asset class."""
         totals: dict[str, float] = {ac.value: 0.0 for ac in AssetClass}
         for pos in self._positions.values():
             spec = get_instrument_spec(pos.symbol)
-            notional = (pos.volume_lots * spec.contract_size * pos.current_price) / self._leverage
+            notional = self._margin_notional(pos)
             totals[spec.asset_class.value] = round(totals[spec.asset_class.value] + notional, 2)
         return totals
 
@@ -43,8 +47,7 @@ class PortfolioManager:
         """Compute leveraged notional exposure grouped by strategy_id."""
         totals: dict[str, float] = {}
         for pos in self._positions.values():
-            spec = get_instrument_spec(pos.symbol)
-            notional = (pos.volume_lots * spec.contract_size * pos.current_price) / self._leverage
+            notional = self._margin_notional(pos)
             totals[pos.strategy_id] = round(totals.get(pos.strategy_id, 0.0) + notional, 2)
         return totals
 
@@ -55,7 +58,7 @@ class PortfolioManager:
         ccy_usd: dict[str, float] = {}
         for pos in self._positions.values():
             spec = get_instrument_spec(pos.symbol)
-            notional = (pos.volume_lots * spec.contract_size * pos.current_price) / self._leverage
+            notional = self._margin_notional(pos)
             ccy_usd[spec.base_currency] = ccy_usd.get(spec.base_currency, 0.0) + notional
             ccy_usd[spec.quote_currency] = ccy_usd.get(spec.quote_currency, 0.0) + notional
         return {

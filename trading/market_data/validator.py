@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections import deque
 from dataclasses import dataclass
 from datetime import datetime
@@ -132,6 +133,22 @@ class DataValidator:
                     f"Bar timeframe mismatch at index {idx}: {bar.timeframe} != {expected_timeframe}"
                 )
 
+            ohlc_vals = (bar.open, bar.high, bar.low, bar.close)
+            if any((not math.isfinite(v)) or v <= 0.0 for v in ohlc_vals):
+                raise DataValidationError(
+                    f"Non-positive or non-finite OHLC price at index {idx} ({bar.timestamp}).",
+                    details={"symbol": symbol, "index": idx},
+                )
+            if (
+                bar.high < max(bar.open, bar.close)
+                or bar.low > min(bar.open, bar.close)
+                or bar.high < bar.low
+            ):
+                raise DataValidationError(
+                    f"Inconsistent OHLC high/low envelope at index {idx} ({bar.timestamp}).",
+                    details={"symbol": symbol, "index": idx},
+                )
+
             max_spread = max(max_spread, bar.spread_pips)
 
             if prev_bar is not None:
@@ -145,6 +162,11 @@ class DataValidator:
                 if expected_sec * 1.5 < delta_sec < 36 * 3600:
                     gaps += 1
 
+                if prev_bar.close <= 0.0:
+                    raise DataValidationError(
+                        f"Non-positive reference close at index {idx - 1}.",
+                        details={"symbol": symbol, "index": idx - 1},
+                    )
                 pct_move = abs(bar.close - prev_bar.close) / prev_bar.close * 100.0
                 if pct_move > self.max_single_bar_move_pct:
                     raise DataValidationError(

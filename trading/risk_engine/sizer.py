@@ -68,11 +68,12 @@ class PositionSizer:
         if risk_per_lot <= 0:
             return PositionSizeResult(0.0, 0.0, 0.0, 0.0, round(sl_pips, 2), 0.0, account_lot_mode)
 
+        notional_per_lot_usd = spec.notional_usd_per_standard_lot(entry_price)
         computed_lots = max_risk_usd / risk_per_lot
         if requested_lots is not None:
             computed_lots = min(requested_lots, computed_lots)
         elif max_additional_exposure_usd is not None:
-            margin_per_lot = (spec.contract_size * entry_price) / leverage
+            margin_per_lot = notional_per_lot_usd / leverage
             if margin_per_lot > 0:
                 exposure_capped_lots = max(0.0, max_additional_exposure_usd) / margin_per_lot
                 computed_lots = min(computed_lots, exposure_capped_lots)
@@ -124,7 +125,7 @@ class PositionSizer:
         units = round(stepped_lots * spec.contract_size, 2)
         actual_risk_usd = round(stepped_lots * risk_per_lot, 4)
         actual_risk_pct = round((actual_risk_usd / eff_equity_usd) * 100.0, 4)
-        notional_exposure_usd = round((stepped_lots * spec.contract_size * entry_price) / leverage, 4)
+        notional_exposure_usd = round((stepped_lots * notional_per_lot_usd) / leverage, 4)
 
         return PositionSizeResult(
             lots=stepped_lots,

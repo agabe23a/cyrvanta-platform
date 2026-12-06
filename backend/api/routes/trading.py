@@ -196,10 +196,11 @@ def submit_order(
         order_kwargs["client_order_id"] = body.client_order_id
 
     order = OrderRequest(**order_kwargs)
-    before_ids = {p.position_id for p in rt.broker.get_open_positions()}
-    approval, report, audit = rt.execution_engine.submit_with_risk_check(order)
-    after_pos = rt.broker.get_open_positions()
-    new_pos = [p for p in after_pos if p.position_id not in before_ids]
+    with rt.lock:
+        before_ids = {p.position_id for p in rt.broker.get_open_positions()}
+        approval, report, audit = rt.execution_engine.submit_with_risk_check(order)
+        after_pos = rt.broker.get_open_positions()
+        new_pos = [p for p in after_pos if p.position_id not in before_ids]
     passport_hash = request.app.state.runtime_manager.record_order_outcome(
         db,
         rt,
@@ -243,7 +244,8 @@ def close_position(
 ) -> dict[str, Any]:
     rt = _get_runtime(request, workspace, db=db)
     try:
-        report = rt.execution_engine.close_position(position_id, reason=f"manual:{user.id}")
+        with rt.lock:
+            report = rt.execution_engine.close_position(position_id, reason=f"manual:{user.id}")
     except Exception as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 

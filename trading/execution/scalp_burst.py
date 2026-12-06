@@ -83,6 +83,8 @@ class SmartScalpBurstEngine:
         immediate_cut_adverse_r: float = 0.45,
         max_hold_seconds: int = 600,
         environment: TradingEnvironment = TradingEnvironment.DEMO,
+        min_lot_override: float | None = None,
+        lot_step_override: float | None = None,
     ) -> ScalpBurstPlan:
         """Validate strict A+ eligibility and split the single-trade risk budget across 2–4 scalp legs."""
         if setup_grade.upper() != "A+" or confluence_pct < 80.0:
@@ -100,16 +102,23 @@ class SmartScalpBurstEngine:
             raise ValueError("Risk Engine approved 0 lots — equity or risk cap insufficient for Scalp Burst.")
 
         # Split single-trade lot budget strictly evenly so SUM(leg lots) <= total_approved_lots
-        step = spec.lot_step if spec.lot_step > 0 else 0.01
+        eff_min_lot = (
+            min_lot_override if (min_lot_override is not None and min_lot_override > 0) else spec.min_lot
+        )
+        step = (
+            lot_step_override
+            if (lot_step_override is not None and lot_step_override > 0)
+            else (spec.lot_step if spec.lot_step > 0 else 0.01)
+        )
         raw_per_leg = total_approved_lots / count
         per_leg = round(int((raw_per_leg / step) + 1e-9) * step, 5)
-        if per_leg < spec.min_lot:
-            # Auto-reduce leg count if account size only supports 2–3 legs at min_lot
-            affordable = int((total_approved_lots / spec.min_lot) + 1e-9)
+        if per_leg < eff_min_lot:
+            # Auto-reduce leg count if account size only supports 2–3 legs at effective min_lot
+            affordable = int((total_approved_lots / eff_min_lot) + 1e-9)
             if affordable < 2:
                 raise ValueError(
                     f"Single-trade safe lot size ({total_approved_lots}) is below "
-                    f"2× min lot ({spec.min_lot}); use standard single-entry execution."
+                    f"2× min lot ({eff_min_lot}); use standard single-entry execution."
                 )
             count = min(count, affordable)
             per_leg = round(int(((total_approved_lots / count) / step) + 1e-9) * step, 5)

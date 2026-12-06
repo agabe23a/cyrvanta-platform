@@ -28,7 +28,7 @@ from shared.models.trading import (
     Position,
     Tick,
 )
-from shared.utilities.exceptions import BrokerConnectionError
+from shared.utilities.exceptions import BrokerConnectionError, LiveTradingBlockedError
 from shared.utilities.time_utils import utc_now
 from trading.brokers.base import BrokerAdapter
 
@@ -53,6 +53,17 @@ class CloudMT5BridgeAdapter(BrokerAdapter):
         self.auth_token = auth_token.strip()
         self.demo_only_enforced = demo_only_enforced
         self.timeout_seconds = timeout_seconds
+        self._client: httpx.Client | None = None
+        self._verified_demo_account: bool = False
+
+    def _get_client(self) -> httpx.Client:
+        if self._client is None or self._client.is_closed:
+            self._client = httpx.Client(timeout=self.timeout_seconds)
+        return self._client
+
+    def close(self) -> None:
+        if self._client is not None and not self._client.is_closed:
+            self._client.close()
 
     def _headers(self) -> dict[str, str]:
         return {"auth-token": self.auth_token, "Accept": "application/json"}
@@ -67,17 +78,21 @@ class CloudMT5BridgeAdapter(BrokerAdapter):
         if not self.account_id or not self.auth_token:
             return False
         try:
-            with httpx.Client(timeout=min(5.0, self.timeout_seconds)) as client:
-                r = client.get(
-                    f"{self.gateway_url}/users/current/accounts/{self.account_id}/account-information",
-                    headers=self._headers(),
-                )
-                if r.status_code != 200:
-                    return False
-                data = r.json()
-                if self.demo_only_enforced and str(data.get("type", "")).upper() == "ACCOUNT_TRADE_MODE_REAL":
-                    return False
-                return True
+            r = self._get_client().get(
+                f"{self.gateway_url}/users/current/accounts/{self.account_id}/account-information",
+                headers=self._headers(),
+                timeout=min(5.0, self.timeout_seconds),
+            )
+            if r.status_code != 200:
+                return False
+            data = r.json()
+            if self.demo_only_enforced and str(data.get("type", "")).upper() == "ACCOUNT_TRADE_MODE_REAL":
+                self._verified_demo_account = False
+                return False
+            self._verified_demo_account = (
+                str(data.get("type", "")).upper() == "ACCOUNT_TRADE_MODE_DEMO"
+            )
+            return True
         except Exception:
             return False
 
@@ -136,11 +151,10 @@ class CloudMT5BridgeAdapter(BrokerAdapter):
         self._require_configured()
         sym = symbol.upper().replace("/", "")
         spec = get_instrument_spec(sym)
-        with httpx.Client(timeout=self.timeout_seconds) as client:
-            r = client.get(
-                f"{self.gateway_url}/users/current/accounts/{self.account_id}/symbols/{sym}/current-price",
-                headers=self._headers(),
-            )
+        r = self._get_client().get(
+            f"{self.gateway_url}/users/current/accounts/{self.account_id}/symbols/{sym}/current-price",
+            headers=self._headers(),
+        )
         if r.status_code != 200:
             raise BrokerConnectionError(f"Cloud MT5 tick fetch failed ({r.status_code}) for {sym}.")
         d = r.json()
@@ -166,11 +180,10 @@ class CloudMT5BridgeAdapter(BrokerAdapter):
 
     def get_account_snapshot(self, workspace_id: str = "default") -> AccountSnapshot:
         self._require_configured()
-        with httpx.Client(timeout=self.timeout_seconds) as client:
-            r = client.get(
-                f"{self.gateway_url}/users/current/accounts/{self.account_id}/account-information",
-                headers=self._headers(),
-            )
+        r = self._get_client().get(
+            f"{self.gateway_url}/users/current/accounts/{self.account_id}/account-information",
+            headers=self._headers(),
+        )
         if r.status_code != 200:
             raise BrokerConnectionError(f"Cloud MT5 account fetch failed ({r.status_code}).")
         d = r.json()
@@ -193,11 +206,10 @@ class CloudMT5BridgeAdapter(BrokerAdapter):
 
     def get_open_positions(self, symbol: str | None = None) -> list[Position]:
         self._require_configured()
-        with httpx.Client(timeout=self.timeout_seconds) as client:
-            r = client.get(
-                f"{self.gateway_url}/users/current/accounts/{self.account_id}/positions",
-                headers=self._headers(),
-            )
+        r = self._get_client().get(
+            f"{self.gateway_url}/users/current/accounts/{self.account_id}/positions",
+            headers=self._headers(),
+        )
         if r.status_code != 200:
             raise BrokerConnectionError(f"Cloud MT5 positions fetch failed ({r.status_code}).")
         filter_sym = symbol.upper().replace("/", "") if symbol else None
@@ -225,7 +237,14 @@ class CloudMT5BridgeAdapter(BrokerAdapter):
         return out
 
     def submit_order(self, order: OrderRequest, approved_lots: float) -> ExecutionReport:
+        if self.demo_only_enforced and order.environment != TradingEnvironment.DEMO:
+            raise LiveTradingBlockedError()
         self._require_configured()
+        if self.demo_only_enforced and not self._verified_demo_account:
+            if not self.health_check():
+                raise BrokerConnectionError(
+                    "Cloud MT5 DEMO-only verification failed before order submission."
+                )
         if approved_lots <= 0:
             raise BrokerConnectionError("Cannot submit order with non-positive approved lots.")
         action_type = "ORDER_TYPE_BUY" if order.side == OrderSide.BUY else "ORDER_TYPE_SELL"
@@ -237,26 +256,44 @@ class CloudMT5BridgeAdapter(BrokerAdapter):
             "takeProfit": order.take_profit,
             "clientId": order.client_order_id[:32],
         }
-        with httpx.Client(timeout=self.timeout_seconds) as client:
-            r = client.post(
-                f"{self.gateway_url}/users/current/accounts/{self.account_id}/trade",
-                headers=self._headers(),
-                json=payload,
-            )
+        r = self._get_client().post(
+            f"{self.gateway_url}/users/current/accounts/{self.account_id}/trade",
+            headers=self._headers(),
+            json=payload,
+        )
         if r.status_code not in (200, 201):
             raise BrokerConnectionError(f"Cloud MT5 trade failed ({r.status_code}): {r.text}")
         res = r.json()
+        numeric_code = res.get("numericCode")
+        string_code = str(res.get("stringCode") or "")
+        if numeric_code not in (None, 0, 10008, 10009) or (
+            string_code and string_code not in ("ERR_NO_ERROR", "TRADE_RETCODE_PLACED", "TRADE_RETCODE_DONE")
+        ):
+            raise BrokerConnectionError(
+                f"Cloud MT5 broker rejected trade ({string_code or numeric_code}): "
+                f"{res.get('message', 'unknown retcode')}"
+            )
+        spec = get_instrument_spec(order.symbol)
+        fill_px = float(res.get("openPrice") or res.get("price") or order.requested_price)
+        if order.side == OrderSide.BUY:
+            slip_pips = round((fill_px - order.requested_price) / spec.pip_size, 3)
+        else:
+            slip_pips = round((order.requested_price - fill_px) / spec.pip_size, 3)
+        pos_id = str(res.get("positionId") or res.get("orderId") or "")
         return ExecutionReport(
             client_order_id=order.client_order_id,
-            broker_order_id=str(res.get("orderId") or res.get("positionId") or ""),
+            broker_order_id=str(res.get("orderId") or pos_id),
+            position_id=pos_id or None,
             symbol=order.symbol,
             side=order.side,
             requested_lots=approved_lots,
-            filled_lots=approved_lots,
+            filled_lots=float(res.get("volume") or approved_lots),
             requested_price=order.requested_price,
-            fill_price=order.requested_price,
-            slippage_pips=0.0,
-            commission_usd=0.0,
+            fill_price=fill_px,
+            slippage_pips=slip_pips,
+            commission_usd=float(res.get("commission") or 0.0),
+            stop_loss=order.stop_loss,
+            take_profit=order.take_profit,
             status=OrderStatus.FILLED,
         )
 
@@ -304,23 +341,38 @@ class CloudMT5BridgeAdapter(BrokerAdapter):
 
     def close_position(self, position_id: str, reason: str = "manual") -> ExecutionReport:
         self._require_configured()
-        with httpx.Client(timeout=self.timeout_seconds) as client:
-            r = client.post(
-                f"{self.gateway_url}/users/current/accounts/{self.account_id}/trade",
-                headers=self._headers(),
-                json={"actionType": "POSITION_CLOSE_ID", "positionId": position_id},
-            )
+        prior_pos = None
+        try:
+            for pos in self.get_open_positions():
+                if pos.position_id == position_id:
+                    prior_pos = pos
+                    break
+        except Exception:
+            prior_pos = None
+
+        r = self._get_client().post(
+            f"{self.gateway_url}/users/current/accounts/{self.account_id}/trade",
+            headers=self._headers(),
+            json={"actionType": "POSITION_CLOSE_ID", "positionId": position_id},
+        )
         if r.status_code not in (200, 201):
             raise BrokerConnectionError(f"Cloud MT5 close failed ({r.status_code}): {r.text}")
+        res = r.json() if r.content else {}
+        sym = prior_pos.symbol if prior_pos else str(res.get("symbol") or "UNKNOWN")
+        side = prior_pos.side if prior_pos else OrderSide.SELL
+        lots = prior_pos.volume_lots if prior_pos else float(res.get("volume") or 0.0)
+        req_px = prior_pos.current_price if prior_pos else 1.0
+        fill_px = float(res.get("closePrice") or res.get("price") or req_px)
         return ExecutionReport(
-            client_order_id=f"close-{position_id}",
-            broker_order_id=position_id,
-            symbol="UNKNOWN",
-            side=OrderSide.SELL,
-            requested_lots=0.0,
-            filled_lots=0.0,
-            requested_price=1.0,
-            fill_price=1.0,
+            client_order_id=prior_pos.client_order_id if prior_pos else f"close-{position_id}",
+            broker_order_id=str(res.get("orderId") or position_id),
+            position_id=position_id,
+            symbol=sym,
+            side=side,
+            requested_lots=lots,
+            filled_lots=lots,
+            requested_price=req_px,
+            fill_price=fill_px,
             status=OrderStatus.CLOSED,
         )
 

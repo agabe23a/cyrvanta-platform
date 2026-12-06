@@ -57,7 +57,7 @@ class RiskEngine:
             TradingEnvironment.LIVE.value: None,
         }
         self._seen_client_order_ids: set[str] = set()
-        self._last_trade_by_symbol_side: dict[tuple[str, str], datetime] = {}
+        self._last_trade_by_symbol_side: dict[tuple[str, str, str], datetime] = {}
         self._issued_approvals: dict[str, RiskApproval] = {}
 
     def record_trade_outcome(
@@ -75,7 +75,9 @@ class RiskEngine:
             self._consecutive_losses_by_env[env_key] = 0
             self._loss_pause_until_by_env[env_key] = None
             throttle = self.drawdown_throttle.record_winning_recovery(
-                current_drawdown_pct, self.limits.max_per_trade_pct
+                current_drawdown_pct,
+                self.limits.max_per_trade_pct,
+                environment=env_key,
             )
         else:
             streak = self._consecutive_losses_by_env.get(env_key, 0) + 1
@@ -87,6 +89,7 @@ class RiskEngine:
             throttle = self.drawdown_throttle.evaluate(
                 drawdown_pct=current_drawdown_pct,
                 configured_max_risk_pct=self.limits.max_per_trade_pct,
+                environment=env_key,
             )
         paused_dt = self._loss_pause_until_by_env.get(env_key)
         return {
@@ -118,6 +121,7 @@ class RiskEngine:
         snap: DrawdownThrottleSnapshot = self.drawdown_throttle.evaluate(
             drawdown_pct=account.drawdown_pct,
             configured_max_risk_pct=self.limits.max_per_trade_pct,
+            environment=env_key,
         )
         pause_until = self._loss_pause_until_by_env.get(env_key)
         pause_active = bool(pause_until is not None and ref_now < pause_until)
@@ -386,7 +390,7 @@ class RiskEngine:
             observed=order.client_order_id,
         )
 
-        cooldown_key = (order.symbol, order.side.value)
+        cooldown_key = (order.environment.value, order.symbol, order.side.value)
         last_ts = self._last_trade_by_symbol_side.get(cooldown_key)
         cooldown_ok = True
         elapsed_cd = None
@@ -485,6 +489,7 @@ class RiskEngine:
         throttle_snap = self.drawdown_throttle.evaluate(
             drawdown_pct=account.drawdown_pct,
             configured_max_risk_pct=self.limits.max_per_trade_pct,
+            environment=env_key,
         )
         effective_per_trade_risk_pct = throttle_snap.effective_risk_pct
         record(

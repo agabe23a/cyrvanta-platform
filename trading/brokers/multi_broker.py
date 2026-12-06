@@ -7,7 +7,13 @@ from typing import Any
 
 import httpx
 
-from shared.constants.markets import OrderSide, OrderStatus, Timeframe, TradingEnvironment
+from shared.constants.markets import (
+    OrderSide,
+    OrderStatus,
+    Timeframe,
+    TradingEnvironment,
+    get_instrument_spec,
+)
 from shared.models.trading import (
     AccountSnapshot,
     ExecutionReport,
@@ -20,10 +26,63 @@ from shared.utilities.exceptions import BrokerConnectionError, ExecutionError
 from shared.utilities.time_utils import ensure_utc
 from trading.brokers.base import BrokerAdapter
 
+_OANDA_NON_FX_MAP: dict[str, str] = {
+    "XAUUSD": "XAU_USD",
+    "XAGUSD": "XAG_USD",
+    "XPTUSD": "XPT_USD",
+    "XPDUSD": "XPD_USD",
+    "US100": "NAS100_USD",
+    "NAS100": "NAS100_USD",
+    "US30": "US30_USD",
+    "US500": "SPX500_USD",
+    "SPX500": "SPX500_USD",
+    "GER40": "DE30_EUR",
+    "DE40": "DE30_EUR",
+    "UK100": "UK100_GBP",
+    "JP225": "JP225_USD",
+    "AUS200": "AU200_AUD",
+    "WTICO": "WTICO_USD",
+    "USOIL": "WTICO_USD",
+    "UKOIL": "BCO_USD",
+    "BRENT": "BCO_USD",
+    "NATGAS": "NATGAS_USD",
+    "BTCUSD": "BTC_USD",
+    "ETHUSD": "ETH_USD",
+}
+
+
+_OANDA_REVERSE_MAP: dict[str, str] = {
+    "XAU_USD": "XAUUSD",
+    "XAG_USD": "XAGUSD",
+    "XPT_USD": "XPTUSD",
+    "XPD_USD": "XPDUSD",
+    "NAS100_USD": "US100",
+    "US30_USD": "US30",
+    "SPX500_USD": "US500",
+    "DE30_EUR": "GER40",
+    "UK100_GBP": "UK100",
+    "JP225_USD": "JP225",
+    "AU200_AUD": "AUS200",
+    "WTICO_USD": "WTICO",
+    "BCO_USD": "BRENT",
+    "NATGAS_USD": "NATGAS",
+    "BTC_USD": "BTCUSD",
+    "ETH_USD": "ETHUSD",
+}
+
 
 def _to_oanda_instrument(symbol: str) -> str:
     clean = symbol.upper().replace("/", "").replace("_", "")
+    if clean in _OANDA_NON_FX_MAP:
+        return _OANDA_NON_FX_MAP[clean]
     return f"{clean[:3]}_{clean[3:6]}" if len(clean) >= 6 else clean
+
+
+def _from_oanda_instrument(instrument: str) -> str:
+    raw = instrument.strip().upper()
+    if raw in _OANDA_REVERSE_MAP:
+        return _OANDA_REVERSE_MAP[raw]
+    return raw.replace("_", "")
 
 
 class OandaV20DemoAdapter(BrokerAdapter):
@@ -148,9 +207,13 @@ class OandaV20DemoAdapter(BrokerAdapter):
         target_sym = symbol.upper().replace("/", "") if symbol else None
         positions: list[Position] = []
         for tr in resp.json().get("trades") or []:
-            sym = str(tr["instrument"]).replace("_", "")
+            sym = _from_oanda_instrument(str(tr["instrument"]))
             if target_sym and sym != target_sym:
                 continue
+            try:
+                contract_size = get_instrument_spec(sym).contract_size
+            except KeyError:
+                contract_size = 100_000.0
             units = float(tr.get("currentUnits", 0.0))
             side = OrderSide.BUY if units >= 0 else OrderSide.SELL
             positions.append(
@@ -159,7 +222,7 @@ class OandaV20DemoAdapter(BrokerAdapter):
                     client_order_id=str(tr.get("clientExtensions", {}).get("id", tr["id"])),
                     symbol=sym,
                     side=side,
-                    volume_lots=round(abs(units) / 100_000.0, 5),
+                    volume_lots=round(abs(units) / contract_size, 5) if contract_size > 0 else 0.0,
                     entry_price=float(tr["price"]),
                     current_price=float(tr["price"]),
                     unrealized_pnl_usd=float(tr.get("unrealizedPL", 0.0)),
@@ -171,6 +234,24 @@ class OandaV20DemoAdapter(BrokerAdapter):
         return positions
 
     def find_order_by_client_id(self, client_order_id: str) -> ExecutionReport | None:
+        target = client_order_id[:128]
+        try:
+            for pos in self.get_open_positions():
+                if pos.client_order_id == target:
+                    return ExecutionReport(
+                        client_order_id=client_order_id,
+                        broker_order_id=pos.position_id,
+                        position_id=pos.position_id,
+                        symbol=pos.symbol,
+                        side=pos.side,
+                        status=OrderStatus.FILLED,
+                        requested_lots=pos.volume_lots,
+                        filled_lots=pos.volume_lots,
+                        requested_price=pos.entry_price,
+                        fill_price=pos.entry_price,
+                    )
+        except Exception:
+            return None
         return None
 
     def submit_order(self, order: OrderRequest, approved_lots: float) -> ExecutionReport:
@@ -179,7 +260,11 @@ class OandaV20DemoAdapter(BrokerAdapter):
         if self._demo_only and order.environment != TradingEnvironment.DEMO:
             raise ExecutionError("OANDA live execution blocked while demo_only_enforced=True.")
 
-        units = int(round(approved_lots * 100_000.0))
+        try:
+            contract_size = get_instrument_spec(order.symbol).contract_size
+        except KeyError:
+            contract_size = 100_000.0
+        units = max(1, int(round(approved_lots * contract_size)))
         if order.side == OrderSide.SELL:
             units = -units
         payload: dict[str, Any] = {
@@ -201,9 +286,12 @@ class OandaV20DemoAdapter(BrokerAdapter):
         if resp.status_code not in (200, 201):
             raise ExecutionError(f"OANDA order rejected ({resp.status_code}): {resp.text[:200]}")
         fill = resp.json().get("orderFillTransaction") or {}
+        trade_opened = fill.get("tradeOpened") or {}
+        pos_id = str(trade_opened.get("tradeID") or fill.get("id") or "")
         return ExecutionReport(
             client_order_id=order.client_order_id,
             broker_order_id=str(fill.get("id", "oanda-fill")),
+            position_id=pos_id or None,
             symbol=order.symbol,
             side=order.side,
             status=OrderStatus.FILLED,
@@ -220,15 +308,23 @@ class OandaV20DemoAdapter(BrokerAdapter):
         if resp.status_code != 200:
             raise ExecutionError(f"OANDA close failed ({resp.status_code}).")
         tx = resp.json().get("orderFillTransaction") or {}
+        sym = _from_oanda_instrument(str(tx.get("instrument", "EUR_USD")))
+        try:
+            contract_size = get_instrument_spec(sym).contract_size
+        except KeyError:
+            contract_size = 100_000.0
+        raw_units = float(tx.get("units", 0.0) or 0.0)
+        filled_lots = round(abs(raw_units) / contract_size, 5) if contract_size > 0 else 0.0
+        close_side = OrderSide.BUY if raw_units < 0 else OrderSide.SELL
         return ExecutionReport(
             client_order_id=f"close-{position_id}",
             broker_order_id=str(tx.get("id", position_id)),
             position_id=position_id,
-            symbol=str(tx.get("instrument", "EURUSD")).replace("_", ""),
-            side=OrderSide.SELL,
-            status=OrderStatus.FILLED,
-            requested_lots=0.0,
-            filled_lots=0.0,
+            symbol=sym,
+            side=close_side,
+            status=OrderStatus.CLOSED,
+            requested_lots=filled_lots,
+            filled_lots=filled_lots,
             requested_price=float(tx.get("price", 0.0)),
             fill_price=float(tx.get("price", 0.0)),
         )
@@ -311,10 +407,11 @@ class InteractiveBrokersClientPortalAdapter(BrokerAdapter):
         *,
         gateway_url: str = "https://127.0.0.1:5000/v1/api",
         timeout_seconds: float = 4.0,
+        verify_ssl: bool | str = True,
         transport: httpx.BaseTransport | None = None,
     ) -> None:
         self._gateway_url = gateway_url.rstrip("/")
-        self._client = httpx.Client(timeout=timeout_seconds, verify=False, transport=transport)  # noqa: S501
+        self._client = httpx.Client(timeout=timeout_seconds, verify=verify_ssl, transport=transport)
 
     @property
     def broker_name(self) -> str:

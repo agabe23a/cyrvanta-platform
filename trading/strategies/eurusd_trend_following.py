@@ -165,11 +165,15 @@ class EURUSDTrendFollowingStrategy(BaseStrategy):
         if side is None:
             return None
 
-        # Volatility-adaptive SL / TP clamped to safe pip bounds
-        raw_sl_pips = (atr_curr * float(self._parameters["atr_sl_multiplier"])) / spec.pip_size
-        sl_pips = max(
-            float(self._parameters["min_sl_pips"]),
-            min(float(self._parameters["max_sl_pips"]), raw_sl_pips),
+        # Volatility-adaptive SL / TP clamped to safe pip & spread bounds
+        sl_pips = self.compute_volatility_stop_pips(
+            spec=spec,
+            atr_price=atr_curr,
+            reference_price=curr_close,
+            atr_multiplier=float(self._parameters["atr_sl_multiplier"]),
+            min_sl_pips=float(self._parameters["min_sl_pips"]),
+            max_sl_pips=float(self._parameters["max_sl_pips"]),
+            spread_pips=context.current_spread_pips,
         )
         sl_dist = sl_pips * spec.pip_size
         rr = float(self._parameters["reward_risk_ratio"])

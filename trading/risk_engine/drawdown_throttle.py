@@ -42,7 +42,8 @@ class DrawdownThrottle:
         self.floor_dd_pct = max(self.trigger_dd_pct + 0.5, float(floor_dd_pct))
         self.min_scale = max(0.10, min(1.0, float(min_scale)))
         self.recovery_step = max(0.05, min(0.50, float(recovery_step)))
-        # Tracks current active scale (strictly <= 1.0) so recovery happens gradually
+        # Track active scale strictly per environment ("demo" vs "live") so Demo never affects Live
+        self._active_scale_by_env: dict[str, float] = {"demo": 1.0, "live": 1.0}
         self._active_scale: float = 1.0
 
     def compute_target_scale(self, drawdown_pct: float) -> float:
@@ -63,6 +64,7 @@ class DrawdownThrottle:
         drawdown_pct: float,
         configured_max_risk_pct: float,
         advance_recovery: bool = False,
+        environment: str = "demo",
     ) -> DrawdownThrottleSnapshot:
         """Compute current active throttle multiplier & effective per-trade risk %.
 
@@ -71,21 +73,25 @@ class DrawdownThrottle:
         whenever `advance_recovery=True` (e.g., after a winning trade or equity rebound),
         never exceeding 100% of `configured_max_risk_pct`.
         """
+        env_key = environment.lower() if environment else "demo"
+        cur_scale = self._active_scale_by_env.get(env_key, 1.0)
         dd = max(0.0, round(float(drawdown_pct), 2))
         target = self.compute_target_scale(dd)
 
         if not self.enabled:
-            self._active_scale = 1.0
-        elif target < self._active_scale:
+            cur_scale = 1.0
+        elif target < cur_scale:
             # Immediate defensive step-down when drawdown increases
-            self._active_scale = target
-        elif target > self._active_scale and advance_recovery:
+            cur_scale = target
+        elif target > cur_scale and advance_recovery:
             # Gradual recovery step-up, capped strictly at target (and <= 1.0)
-            self._active_scale = round(min(1.0, target, self._active_scale + self.recovery_step), 4)
-        elif dd == 0.0 and self._active_scale < 1.0 and advance_recovery:
-            self._active_scale = round(min(1.0, self._active_scale + self.recovery_step), 4)
+            cur_scale = round(min(1.0, target, cur_scale + self.recovery_step), 4)
+        elif dd == 0.0 and cur_scale < 1.0 and advance_recovery:
+            cur_scale = round(min(1.0, cur_scale + self.recovery_step), 4)
 
-        active = min(1.0, max(self.min_scale, self._active_scale)) if self.enabled else 1.0
+        self._active_scale_by_env[env_key] = cur_scale
+        self._active_scale = cur_scale
+        active = min(1.0, max(self.min_scale, cur_scale)) if self.enabled else 1.0
         eff_risk = round(min(configured_max_risk_pct, configured_max_risk_pct * active), 4)
 
         if active < 0.999 and target > active + 1e-4:
@@ -128,14 +134,23 @@ class DrawdownThrottle:
         )
 
     def record_winning_recovery(
-        self, current_drawdown_pct: float, configured_max_risk_pct: float
+        self,
+        current_drawdown_pct: float,
+        configured_max_risk_pct: float,
+        *,
+        environment: str = "demo",
     ) -> DrawdownThrottleSnapshot:
         """Advance gradual recovery step after a realized winning trade."""
         return self.evaluate(
             drawdown_pct=current_drawdown_pct,
             configured_max_risk_pct=configured_max_risk_pct,
             advance_recovery=True,
+            environment=environment,
         )
 
-    def reset(self) -> None:
-        self._active_scale = 1.0
+    def reset(self, environment: str | None = None) -> None:
+        if environment is None:
+            self._active_scale_by_env = {"demo": 1.0, "live": 1.0}
+            self._active_scale = 1.0
+        else:
+            self._active_scale_by_env[environment.lower()] = 1.0

@@ -54,6 +54,8 @@ class SmartMoneyOrderBlockLiquidityStrategy(BaseStrategy):
         market_context: MarketContext | None = None,
     ) -> TradeSignal | None:
         sym = symbol.upper().replace("/", "")
+        if sym not in self.supported_symbols:
+            return None
         session_bars = int(self._parameters["session_bars"])
         sweep_lb = int(self._parameters["sweep_lookback"])
         if len(m15_bars) < max(session_bars + 4, sweep_lb + 20):
@@ -140,10 +142,14 @@ class SmartMoneyOrderBlockLiquidityStrategy(BaseStrategy):
         if side is None:
             return None
 
-        raw_sl = (curr_atr * float(self._parameters["atr_sl_multiplier"])) / max(spec.pip_size, 1e-9)
-        sl_pips = max(
-            float(self._parameters["min_sl_pips"]),
-            min(float(self._parameters["max_sl_pips"]), raw_sl),
+        sl_pips = self.compute_volatility_stop_pips(
+            spec=spec,
+            atr_price=curr_atr,
+            reference_price=c_close,
+            atr_multiplier=float(self._parameters["atr_sl_multiplier"]),
+            min_sl_pips=float(self._parameters["min_sl_pips"]),
+            max_sl_pips=float(self._parameters["max_sl_pips"]),
+            spread_pips=ctx.current_spread_pips,
         )
         sl_dist = sl_pips * spec.pip_size
         rr = float(self._parameters["reward_risk_ratio"])

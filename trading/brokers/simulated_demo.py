@@ -266,7 +266,7 @@ class SimulatedDemoBrokerAdapter(BrokerAdapter):
         total_exposure = 0.0
         for p in self._positions.values():
             spec = get_instrument_spec(p.symbol)
-            notional = p.volume_lots * spec.contract_size * p.current_price
+            notional = p.volume_lots * spec.notional_usd_per_standard_lot(p.current_price)
             # Express exposure on leveraged margin-adjusted notional (standard risk basis)
             margin_notional = notional / self._leverage
             exposure_by_symbol[p.symbol] = round(exposure_by_symbol.get(p.symbol, 0.0) + margin_notional, 2)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import time
 from collections import deque
 from uuid import uuid4
@@ -9,6 +10,28 @@ from uuid import uuid4
 from fastapi import Request, Response
 from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
+
+_TRUSTED_PROXY_NETS = (
+    ipaddress.ip_network("127.0.0.0/8"),
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+    ipaddress.ip_network("::1/128"),
+    ipaddress.ip_network("fc00::/7"),
+    ipaddress.ip_network("fe80::/10"),
+)
+
+
+def _is_trusted_proxy_peer(host: str | None) -> bool:
+    if not host:
+        return False
+    if host == "testclient":
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+        return any(ip in net for net in _TRUSTED_PROXY_NETS)
+    except ValueError:
+        return False
 
 
 class SecurityHeadersMiddleware(BaseHTTPMiddleware):
@@ -61,8 +84,11 @@ class SlidingWindowRateLimiterMiddleware(BaseHTTPMiddleware):
         ):
             return await call_next(request)
 
-        forwarded_for = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
-        client_key = forwarded_for or (request.client.host if request.client else "unknown")
+        peer_host = request.client.host if request.client else None
+        forwarded_for = ""
+        if _is_trusted_proxy_peer(peer_host):
+            forwarded_for = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+        client_key = forwarded_for or (peer_host or "unknown")
         now = time.monotonic()
         self._evict_stale(now)
         bucket = self._hits.setdefault(client_key, deque())

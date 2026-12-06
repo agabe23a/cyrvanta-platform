@@ -1053,7 +1053,12 @@ def test_broker_connection(
         cipher = CredentialCipher(settings.encryption_key)
         creds = cipher.decrypt_dict(conn.encrypted_credentials)
         ib = InteractiveBrokersClientPortalAdapter(
-            gateway_url=str(creds.get("bridge_url") or "https://127.0.0.1:5000/v1/api")
+            gateway_url=str(creds.get("bridge_url") or "https://127.0.0.1:5000/v1/api"),
+            verify_ssl=bool(creds.get("verify_ssl", False))
+            if str(creds.get("bridge_url") or "https://127.0.0.1:5000/v1/api").startswith(
+                ("https://127.0.0.1", "https://localhost")
+            )
+            else True,
         )
         reachable = ib.health_check()
         message = (

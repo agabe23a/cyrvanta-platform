@@ -191,6 +191,25 @@ class InstrumentSpec:
         quote_usd_approx = _APPROX_QUOTE_TO_USD.get(self.quote_currency, 1.0)
         return self.contract_size * self.pip_size * quote_usd_approx
 
+    def notional_usd_per_standard_lot(
+        self,
+        reference_price: float,
+        quote_to_usd_rate: float | None = None,
+    ) -> float:
+        """Compute USD notional value of 1.0 standard lot across FX pairs, metals, indices & crypto."""
+        if reference_price <= 0:
+            raise ValueError("reference_price must be positive")
+        if self.base_currency == "USD":
+            return self.contract_size
+        if self.quote_currency == "USD":
+            return self.contract_size * reference_price
+        q_usd = (
+            quote_to_usd_rate
+            if quote_to_usd_rate is not None and quote_to_usd_rate > 0
+            else _APPROX_QUOTE_TO_USD.get(self.quote_currency, 1.0)
+        )
+        return self.contract_size * reference_price * q_usd
+
 
 _APPROX_QUOTE_TO_USD: dict[str, float] = {
     "USD": 1.0,

@@ -211,6 +211,7 @@ class BacktestEngine:
         m15_rsi = compute_rsi(m15_df["close"], int(params.get("m15_rsi_period", 14))).to_numpy()
 
         balance = self.initial_capital_usd
+        bal_digits = 4 if balance < 500.0 else 2
         high_water_mark = self.initial_capital_usd
         start_of_day_equity = self.initial_capital_usd
         daily_realized_pnl = 0.0
@@ -232,7 +233,7 @@ class BacktestEngine:
 
             if current_day != bar.timestamp.date():
                 current_day = bar.timestamp.date()
-                unreal = self._compute_unrealized(open_positions, bar.close, spec)
+                unreal = self._compute_unrealized(open_positions, bar.close, spec, balance_digits=bal_digits)
                 start_of_day_equity = balance + unreal
                 daily_realized_pnl = 0.0
 
@@ -248,16 +249,29 @@ class BacktestEngine:
                         close_reason=close_reason,
                         spec=spec,
                         strategy=strategy,
+                        balance_digits=bal_digits,
                     )
                     closed_trades.append(trade)
-                    balance = round(balance + trade.net_pnl_usd, 2)
-                    daily_realized_pnl = round(daily_realized_pnl + trade.net_pnl_usd, 2)
+                    bal_digits = 4 if balance < 500.0 else 2
+                    balance = round(balance + trade.net_pnl_usd, bal_digits)
+                    daily_realized_pnl = round(daily_realized_pnl + trade.net_pnl_usd, bal_digits)
+                    dd_pct = (
+                        ((high_water_mark - balance) / high_water_mark) * 100.0
+                        if high_water_mark > 0 and balance < high_water_mark
+                        else 0.0
+                    )
+                    risk_engine.record_trade_outcome(
+                        is_win=trade.net_pnl_usd > 0,
+                        current_drawdown_pct=dd_pct,
+                        environment=TradingEnvironment.DEMO,
+                        now=bar.timestamp,
+                    )
                 else:
                     still_open.append(pos)
             open_positions = still_open
 
-            unreal = self._compute_unrealized(open_positions, bar.close, spec)
-            equity = round(balance + unreal, 2)
+            unreal = self._compute_unrealized(open_positions, bar.close, spec, balance_digits=bal_digits)
+            equity = round(balance + unreal, bal_digits)
             high_water_mark = max(high_water_mark, equity)
             equity_curve.append(equity)
 
@@ -317,9 +331,17 @@ class BacktestEngine:
             )
 
             total_exp = sum(
-                (p.volume_lots * spec.contract_size * bar.close) / self.risk_limits.leverage
+                (p.volume_lots * spec.notional_usd_per_standard_lot(bar.close))
+                / self.risk_limits.leverage
                 for p in open_positions
             )
+            open_risk_usd = sum(
+                (abs(p.entry_price - p.stop_loss) / max(spec.pip_size, 1e-9))
+                * spec.pip_value_per_standard_lot(bar.close)
+                * p.volume_lots
+                for p in open_positions
+            )
+            current_open_risk_pct = round((open_risk_usd / equity) * 100.0, 3) if equity > 0 else 0.0
             snapshot = AccountSnapshot(
                 workspace_id="backtest",
                 environment=TradingEnvironment.DEMO,
@@ -352,7 +374,13 @@ class BacktestEngine:
                 timestamp=bar.timestamp,
             )
 
-            approval = risk_engine.evaluate(order, snapshot, tick, now=bar.timestamp)
+            approval = risk_engine.evaluate(
+                order,
+                snapshot,
+                tick,
+                now=bar.timestamp,
+                current_open_risk_pct=current_open_risk_pct,
+            )
             if not approval.approved:
                 signals_rejected += 1
                 continue
@@ -397,17 +425,42 @@ class BacktestEngine:
 
         if m15_bars and open_positions:
             final_bar = m15_bars[-1]
+            final_sp_pips = max(
+                final_bar.spread_pips
+                if self.cost_model.use_bar_spread_when_available and final_bar.spread_pips > 0
+                else self.cost_model.spread_pips,
+                self.cost_model.spread_pips,
+            )
+            final_half_sp = (final_sp_pips * spec.pip_size) / 2.0
             for pos in open_positions:
+                liq_px = (
+                    round(final_bar.close - final_half_sp, spec.digits)
+                    if pos.side == OrderSide.BUY
+                    else round(final_bar.close + final_half_sp, spec.digits)
+                )
                 trade = self._finalize_trade(
                     pos=pos,
-                    exit_price=final_bar.close,
+                    exit_price=liq_px,
                     closed_at=final_bar.timestamp,
                     close_reason="end_of_test",
                     spec=spec,
                     strategy=strategy,
+                    balance_digits=bal_digits,
                 )
                 closed_trades.append(trade)
-                balance = round(balance + trade.net_pnl_usd, 2)
+                bal_digits = 4 if balance < 500.0 else 2
+                balance = round(balance + trade.net_pnl_usd, bal_digits)
+                dd_pct = (
+                    ((high_water_mark - balance) / high_water_mark) * 100.0
+                    if high_water_mark > 0 and balance < high_water_mark
+                    else 0.0
+                )
+                risk_engine.record_trade_outcome(
+                    is_win=trade.net_pnl_usd > 0,
+                    current_drawdown_pct=dd_pct,
+                    environment=TradingEnvironment.DEMO,
+                    now=final_bar.timestamp,
+                )
             equity_curve.append(balance)
 
         summary = self.analytics.compute_summary(
@@ -523,8 +576,15 @@ class BacktestEngine:
         if side is None:
             return None
 
-        raw_sl_pips = (atr_curr * float(params["atr_sl_multiplier"])) / spec.pip_size
-        sl_pips = max(float(params["min_sl_pips"]), min(float(params["max_sl_pips"]), raw_sl_pips))
+        sl_pips = strategy.compute_volatility_stop_pips(
+            spec=spec,
+            atr_price=atr_curr,
+            reference_price=bar.close,
+            atr_multiplier=float(params["atr_sl_multiplier"]),
+            min_sl_pips=float(params["min_sl_pips"]),
+            max_sl_pips=float(params["max_sl_pips"]),
+            spread_pips=bar.spread_pips,
+        )
         sl_dist = sl_pips * spec.pip_size
         rr = float(params["reward_risk_ratio"])
         tp_dist = sl_dist * rr
@@ -616,7 +676,14 @@ class BacktestEngine:
             robustness_notes=notes,
         )
 
-    def _compute_unrealized(self, positions: list[_SimPosition], price: float, spec: Any) -> float:
+    def _compute_unrealized(
+        self,
+        positions: list[_SimPosition],
+        price: float,
+        spec: Any,
+        *,
+        balance_digits: int = 2,
+    ) -> float:
         total = 0.0
         pip_val = spec.pip_value_per_standard_lot(price)
         for pos in positions:
@@ -626,7 +693,7 @@ class BacktestEngine:
                 else (pos.entry_price - price) / spec.pip_size
             )
             total += pips * pip_val * pos.volume_lots
-        return round(total, 2)
+        return round(total, balance_digits)
 
     def _check_exit_on_bar(
         self,
@@ -661,6 +728,7 @@ class BacktestEngine:
         close_reason: str,
         spec: Any,
         strategy: BaseStrategy,
+        balance_digits: int = 2,
     ) -> ClosedTrade:
         pips = (
             (exit_price - pos.entry_price) / spec.pip_size
@@ -668,14 +736,16 @@ class BacktestEngine:
             else (pos.entry_price - exit_price) / spec.pip_size
         )
         pip_val = spec.pip_value_per_standard_lot(exit_price)
-        gross_pnl = round(pips * pip_val * pos.volume_lots, 2)
-        commission = round(self.cost_model.commission_per_lot_round_turn_usd * pos.volume_lots, 2)
+        gross_pnl = round(pips * pip_val * pos.volume_lots, balance_digits)
+        commission = round(
+            self.cost_model.commission_per_lot_round_turn_usd * pos.volume_lots, balance_digits
+        )
         exit_slip_cost = (
-            round(self.cost_model.slippage_pips * pip_val * pos.volume_lots, 2)
+            round(self.cost_model.slippage_pips * pip_val * pos.volume_lots, balance_digits)
             if close_reason == "stop_loss"
             else 0.0
         )
-        net_pnl = round(gross_pnl - commission, 2)
+        net_pnl = round(gross_pnl - commission, balance_digits)
         r_mult = round(net_pnl / pos.risk_usd, 3) if pos.risk_usd > 0 else 0.0
 
         return ClosedTrade(

@@ -9,11 +9,16 @@ safely with HTTP 503 if invoked outside Windows.
 
 from __future__ import annotations
 
+import hmac
 import os
 import sys
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from fastapi import Depends, FastAPI, Header, HTTPException, status
+
+from shared.constants.markets import get_instrument_spec
+from trading.market_data.symbol_mapper import canonicalize_broker_symbol
 
 app = FastAPI(title="CYRVANTA Windows MT5 Execution Bridge", version="0.1.0")
 
@@ -27,7 +32,7 @@ def _verify_bridge_auth(x_cyrvanta_bridge_key: str = Header(default="")) -> None
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="MT5 bridge API key is not configured.",
         )
-    if x_cyrvanta_bridge_key != _BRIDGE_API_KEY:
+    if not hmac.compare_digest(x_cyrvanta_bridge_key, _BRIDGE_API_KEY):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid MT5 bridge API key.",
@@ -106,12 +111,24 @@ def mt5_tick(symbol: str) -> dict[str, Any]:
         raise HTTPException(status_code=404, detail=f"Tick unavailable for {symbol}")
     from datetime import UTC, datetime
 
+    sym_raw = symbol.upper()
+    canon, _, _ = canonicalize_broker_symbol(sym_raw)
+    try:
+        if not canon:
+            raise KeyError(sym_raw)
+        pip_size = get_instrument_spec(canon).pip_size
+    except KeyError:
+        s_info = mt5.symbol_info(sym_raw)
+        point = float(getattr(s_info, "point", 0.00001) or 0.00001) if s_info else 0.00001
+        digits = int(getattr(s_info, "digits", 5) or 5) if s_info else 5
+        pip_size = point * 10.0 if digits in (3, 5) else point
+
     return {
-        "symbol": symbol.upper(),
+        "symbol": sym_raw,
         "timestamp": datetime.fromtimestamp(tick.time, tz=UTC).isoformat(),
         "bid": float(tick.bid),
         "ask": float(tick.ask),
-        "pip_size": 0.0001 if "JPY" not in symbol.upper() else 0.01,
+        "pip_size": pip_size,
     }
 
 
@@ -137,3 +154,279 @@ def mt5_discover_symbols() -> dict[str, Any]:
             }
         )
     return {"count": len(discovered), "symbols": discovered}
+
+
+def _symbol_pip_size(mt5: Any, sym_raw: str) -> tuple[str, float]:
+    canon, _, _ = canonicalize_broker_symbol(sym_raw)
+    try:
+        if canon:
+            spec = get_instrument_spec(canon)
+            return canon, spec.pip_size
+    except KeyError:
+        pass
+    s_info = mt5.symbol_info(sym_raw)
+    point = float(getattr(s_info, "point", 0.00001) or 0.00001) if s_info else 0.00001
+    digits = int(getattr(s_info, "digits", 5) or 5) if s_info else 5
+    return sym_raw, (point * 10.0 if digits in (3, 5) else point)
+
+
+@app.get("/bars/{symbol}", dependencies=[Depends(_verify_bridge_auth)])
+def mt5_bars(
+    symbol: str,
+    timeframe: str = "M15",
+    limit: int = 200,
+    end_time: str | None = None,
+) -> dict[str, Any]:
+    mt5 = _load_mt5()
+    sym_raw = symbol.upper()
+    tf_map = {
+        "M1": getattr(mt5, "TIMEFRAME_M1", 1),
+        "M5": getattr(mt5, "TIMEFRAME_M5", 5),
+        "M15": getattr(mt5, "TIMEFRAME_M15", 15),
+        "M30": getattr(mt5, "TIMEFRAME_M30", 30),
+        "H1": getattr(mt5, "TIMEFRAME_H1", 16385),
+        "H4": getattr(mt5, "TIMEFRAME_H4", 16388),
+        "D1": getattr(mt5, "TIMEFRAME_D1", 16408),
+    }
+    mt5_tf = tf_map.get(timeframe.upper(), getattr(mt5, "TIMEFRAME_M15", 15))
+    count = max(1, min(1000, int(limit)))
+    if end_time:
+        ref_dt = datetime.fromisoformat(end_time.replace("Z", "+00:00"))
+        rates = mt5.copy_rates_from(sym_raw, mt5_tf, ref_dt, count)
+    else:
+        rates = mt5.copy_rates_from_pos(sym_raw, mt5_tf, 0, count)
+    if rates is None:
+        return {"bars": []}
+
+    canon, _ = _symbol_pip_size(mt5, sym_raw)
+    bars: list[dict[str, Any]] = []
+    for r in rates:
+        ts_val = int(r["time"] if isinstance(r, dict) else getattr(r, "time", r[0]))
+        o_v = float(r["open"] if isinstance(r, dict) else getattr(r, "open", r[1]))
+        h_v = float(r["high"] if isinstance(r, dict) else getattr(r, "high", r[2]))
+        l_v = float(r["low"] if isinstance(r, dict) else getattr(r, "low", r[3]))
+        c_v = float(r["close"] if isinstance(r, dict) else getattr(r, "close", r[4]))
+        vol_v = float(r["tick_volume"] if isinstance(r, dict) else getattr(r, "tick_volume", 0.0))
+        sp_pts = float(r["spread"] if isinstance(r, dict) else getattr(r, "spread", 10.0))
+        bars.append(
+            {
+                "symbol": canon,
+                "timeframe": timeframe.upper(),
+                "timestamp": datetime.fromtimestamp(ts_val, tz=UTC).isoformat(),
+                "open": o_v,
+                "high": h_v,
+                "low": l_v,
+                "close": c_v,
+                "volume": vol_v,
+                "spread_pips": round(sp_pts / 10.0, 2),
+            }
+        )
+    return {"bars": bars}
+
+
+@app.get("/positions", dependencies=[Depends(_verify_bridge_auth)])
+def mt5_positions(symbol: str | None = None) -> dict[str, Any]:
+    mt5 = _load_mt5()
+    raw_positions = (mt5.positions_get(symbol=symbol.upper()) if symbol else mt5.positions_get()) or []
+    buy_type = getattr(mt5, "POSITION_TYPE_BUY", 0)
+    out: list[dict[str, Any]] = []
+    for p in raw_positions:
+        sym = str(getattr(p, "symbol", "EURUSD")).upper()
+        canon, _ = _symbol_pip_size(mt5, sym)
+        sl_v = float(getattr(p, "sl", 0.0) or 0.0)
+        tp_v = float(getattr(p, "tp", 0.0) or 0.0)
+        ticket = str(getattr(p, "ticket", ""))
+        comment = str(getattr(p, "comment", "") or ticket)
+        out.append(
+            {
+                "position_id": ticket,
+                "client_order_id": comment,
+                "symbol": canon,
+                "side": "buy" if int(getattr(p, "type", 0)) == buy_type else "sell",
+                "volume_lots": float(getattr(p, "volume", 0.0)),
+                "entry_price": float(getattr(p, "price_open", 0.0)),
+                "current_price": float(getattr(p, "price_current", 0.0)),
+                "stop_loss": sl_v if sl_v > 0 else None,
+                "take_profit": tp_v if tp_v > 0 else None,
+                "unrealized_pnl_usd": float(getattr(p, "profit", 0.0)),
+                "opened_at": datetime.fromtimestamp(int(getattr(p, "time", 0)), tz=UTC).isoformat(),
+                "strategy_id": "mt5_bridge",
+                "strategy_version": "1.0.0",
+            }
+        )
+    return {"positions": out}
+
+
+@app.post("/orders", dependencies=[Depends(_verify_bridge_auth)])
+def mt5_submit_order(body: dict[str, Any]) -> dict[str, Any]:
+    mt5 = _load_mt5()
+    if _DEMO_ONLY_ENFORCED and str(body.get("environment", "demo")).lower() != "demo":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Live order blocked while CYRVANTA_MT5_DEMO_ONLY_ENFORCED=true.",
+        )
+    sym_raw = str(body.get("symbol", "")).upper().replace("/", "")
+    lots = float(body.get("approved_lots") or body.get("requested_lots") or 0.0)
+    if not sym_raw or lots <= 0:
+        raise HTTPException(status_code=400, detail="Valid symbol and positive approved_lots required.")
+
+    side_str = str(body.get("side", "buy")).lower()
+    is_buy = side_str == "buy"
+    tick = mt5.symbol_info_tick(sym_raw)
+    if tick is None:
+        raise HTTPException(status_code=404, detail=f"Live tick unavailable for {sym_raw}.")
+
+    exec_price = float(tick.ask if is_buy else tick.bid)
+    req_price = float(body.get("requested_price") or exec_price)
+    client_id = str(body.get("client_order_id") or "")
+    _, pip_sz = _symbol_pip_size(mt5, sym_raw)
+
+    mt5_req: dict[str, Any] = {
+        "action": getattr(mt5, "TRADE_ACTION_DEAL", 1),
+        "symbol": sym_raw,
+        "volume": lots,
+        "type": getattr(mt5, "ORDER_TYPE_BUY", 0) if is_buy else getattr(mt5, "ORDER_TYPE_SELL", 1),
+        "price": exec_price,
+        "deviation": 20,
+        "magic": int((body.get("metadata") or {}).get("magic_number", 202601)),
+        "comment": client_id[:31],
+        "type_time": getattr(mt5, "ORDER_TIME_GTC", 0),
+        "type_filling": getattr(mt5, "ORDER_FILLING_IOC", 1),
+    }
+    if body.get("stop_loss"):
+        mt5_req["sl"] = float(body["stop_loss"])
+    if body.get("take_profit"):
+        mt5_req["tp"] = float(body["take_profit"])
+
+    res = mt5.order_send(mt5_req)
+    done_codes = {
+        getattr(mt5, "TRADE_RETCODE_DONE", 10009),
+        getattr(mt5, "TRADE_RETCODE_PLACED", 10008),
+    }
+    if res is None or getattr(res, "retcode", None) not in done_codes:
+        retcode = getattr(res, "retcode", "none") if res is not None else "none"
+        comment = getattr(res, "comment", "order_send failed") if res is not None else "order_send None"
+        raise HTTPException(status_code=400, detail=f"MT5 order_send failed ({retcode}): {comment}")
+
+    fill_px = float(getattr(res, "price", 0.0) or exec_price)
+    slip_pips = round(
+        ((fill_px - req_price) / pip_sz) if is_buy else ((req_price - fill_px) / pip_sz), 3
+    )
+    order_id = str(getattr(res, "order", "") or "")
+    return {
+        "client_order_id": client_id,
+        "broker_order_id": order_id,
+        "position_id": order_id or None,
+        "symbol": sym_raw,
+        "side": side_str,
+        "status": "filled",
+        "requested_lots": lots,
+        "filled_lots": float(getattr(res, "volume", lots) or lots),
+        "requested_price": req_price,
+        "fill_price": fill_px,
+        "slippage_pips": slip_pips,
+        "stop_loss": body.get("stop_loss"),
+        "take_profit": body.get("take_profit"),
+    }
+
+
+@app.get("/orders/{client_order_id}", dependencies=[Depends(_verify_bridge_auth)])
+def mt5_find_order(client_order_id: str) -> dict[str, Any]:
+    mt5 = _load_mt5()
+    target = client_order_id[:31]
+    buy_type = getattr(mt5, "POSITION_TYPE_BUY", 0)
+    for p in mt5.positions_get() or []:
+        if str(getattr(p, "comment", ""))[:31] == target:
+            ticket = str(getattr(p, "ticket", ""))
+            return {
+                "found": True,
+                "report": {
+                    "client_order_id": client_order_id,
+                    "broker_order_id": ticket,
+                    "position_id": ticket,
+                    "symbol": str(getattr(p, "symbol", "EURUSD")).upper(),
+                    "side": "buy" if int(getattr(p, "type", 0)) == buy_type else "sell",
+                    "status": "filled",
+                    "requested_lots": float(getattr(p, "volume", 0.0)),
+                    "filled_lots": float(getattr(p, "volume", 0.0)),
+                    "requested_price": float(getattr(p, "price_open", 0.0)),
+                    "fill_price": float(getattr(p, "price_open", 0.0)),
+                },
+            }
+    return {"found": False}
+
+
+@app.post("/positions/{position_id}/close", dependencies=[Depends(_verify_bridge_auth)])
+def mt5_close_position(position_id: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+    mt5 = _load_mt5()
+    try:
+        ticket = int(position_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid numeric MT5 position ticket.") from exc
+    matches = mt5.positions_get(ticket=ticket) or []
+    if not matches:
+        raise HTTPException(status_code=404, detail=f"Open MT5 position {position_id} not found.")
+    pos = matches[0]
+    sym = str(getattr(pos, "symbol", "EURUSD")).upper()
+    vol = float(getattr(pos, "volume", 0.0))
+    buy_type = getattr(mt5, "POSITION_TYPE_BUY", 0)
+    is_long = int(getattr(pos, "type", 0)) == buy_type
+    tick = mt5.symbol_info_tick(sym)
+    if tick is None:
+        raise HTTPException(status_code=404, detail=f"Close tick unavailable for {sym}.")
+    close_px = float(tick.bid if is_long else tick.ask)
+    close_req: dict[str, Any] = {
+        "action": getattr(mt5, "TRADE_ACTION_DEAL", 1),
+        "symbol": sym,
+        "volume": vol,
+        "type": getattr(mt5, "ORDER_TYPE_SELL", 1) if is_long else getattr(mt5, "ORDER_TYPE_BUY", 0),
+        "position": ticket,
+        "price": close_px,
+        "deviation": 20,
+        "type_time": getattr(mt5, "ORDER_TIME_GTC", 0),
+        "type_filling": getattr(mt5, "ORDER_FILLING_IOC", 1),
+        "comment": str((body or {}).get("reason", "close"))[:31],
+    }
+    res = mt5.order_send(close_req)
+    done_codes = {
+        getattr(mt5, "TRADE_RETCODE_DONE", 10009),
+        getattr(mt5, "TRADE_RETCODE_PLACED", 10008),
+    }
+    if res is None or getattr(res, "retcode", None) not in done_codes:
+        raise HTTPException(status_code=400, detail="MT5 close position rejected by terminal.")
+    return {
+        "client_order_id": str(getattr(pos, "comment", "") or f"close-{position_id}"),
+        "broker_order_id": str(getattr(res, "order", position_id) or position_id),
+        "position_id": position_id,
+        "symbol": sym,
+        "side": "sell" if is_long else "buy",
+        "status": "closed",
+        "requested_lots": vol,
+        "filled_lots": vol,
+        "requested_price": close_px,
+        "fill_price": float(getattr(res, "price", close_px) or close_px),
+    }
+
+
+@app.post("/orders/cancel-all", dependencies=[Depends(_verify_bridge_auth)])
+def mt5_cancel_all() -> dict[str, Any]:
+    mt5 = _load_mt5()
+    cancelled = 0
+    done_codes = {
+        getattr(mt5, "TRADE_RETCODE_DONE", 10009),
+        getattr(mt5, "TRADE_RETCODE_PLACED", 10008),
+    }
+    for ord_item in mt5.orders_get() or []:
+        res = mt5.order_send(
+            {
+                "action": getattr(mt5, "TRADE_ACTION_REMOVE", 8),
+                "order": int(getattr(ord_item, "ticket", 0)),
+            }
+        )
+        if res is not None and getattr(res, "retcode", None) in done_codes:
+            cancelled += 1
+    return {"cancelled_count": cancelled}
+
+
+# Keep datetime/timedelta referenced cleanly for future history_deals lookups
+_HISTORY_LOOKBACK_DEFAULT = timedelta(days=1)

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -86,7 +87,7 @@ class BrokerSymbolImportRequest(BaseModel):
 
 class TradingViewWebhookPayload(BaseModel):
     secret: str = Field(min_length=8, max_length=256)
-    symbol: str = Field(min_length=3, max_length=16)
+    symbol: str = Field(min_length=3, max_length=32)
     action: str = Field(pattern="^(buy|sell|BUY|SELL)$")
     stop_loss: float | None = Field(default=None, gt=0.0)
     take_profit: float | None = Field(default=None, gt=0.0)
@@ -94,6 +95,8 @@ class TradingViewWebhookPayload(BaseModel):
     risk_reward: float = Field(default=2.0, ge=1.5, le=10.0)
     strategy_name: str = Field(default="TradingView Alert")
     comment: str = Field(default="")
+    alert_id: str | None = Field(default=None, max_length=64)
+    sent_at: datetime | None = None
 
 
 class TickReplayRequest(BaseModel):
@@ -441,10 +444,11 @@ def radar_one_click_order(
         approved_by_user_id=user.id,
         environment=TradingEnvironment(workspace.trading_environment),
     )
-    before_ids = {p.position_id for p in rt.broker.get_open_positions()}
-    approval, report, audit = rt.execution_engine.submit_with_risk_check(order)
-    after_pos = rt.broker.get_open_positions()
-    new_pos = [p for p in after_pos if p.position_id not in before_ids]
+    with rt.lock:
+        before_ids = {p.position_id for p in rt.broker.get_open_positions()}
+        approval, report, audit = rt.execution_engine.submit_with_risk_check(order)
+        after_pos = rt.broker.get_open_positions()
+        new_pos = [p for p in after_pos if p.position_id not in before_ids]
     passport_hash = request.app.state.runtime_manager.record_order_outcome(
         db,
         rt,
@@ -522,9 +526,27 @@ def receive_tradingview_webhook(
     if not hmac.compare_digest(body.secret.strip(), expected):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid webhook secret token.")
 
+    if body.sent_at is not None:
+        sent_utc = body.sent_at if body.sent_at.tzinfo else body.sent_at.replace(tzinfo=UTC)
+        age_sec = abs((datetime.now(UTC) - sent_utc.astimezone(UTC)).total_seconds())
+        if age_sec > 180.0:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Stale webhook alert rejected (age={age_sec:.0f}s > 180s).",
+            )
+
     rt = _get_runtime(request, workspace, db=db)
-    sym = body.symbol.upper().replace("/", "").replace("FX:", "").replace("OANDA:", "")
-    spec = get_instrument_spec(sym)
+    sym_clean = body.symbol.strip().upper().replace("/", "")
+    if ":" in sym_clean:
+        sym_clean = sym_clean.split(":", 1)[1]
+    sym = sym_clean
+    try:
+        spec = get_instrument_spec(sym)
+    except KeyError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Unsupported instrument symbol '{sym}' in TradingView alert.",
+        ) from exc
     tick = rt.broker.get_latest_tick(sym)
     side = OrderSide.BUY if body.action.lower() == "buy" else OrderSide.SELL
     ref_px = tick.ask if side == OrderSide.BUY else tick.bid
@@ -548,23 +570,27 @@ def receive_tradingview_webhook(
     if blocks:
         return {"accepted": False, "blocked_by_guardrails": blocks}
 
-    order = OrderRequest(
-        workspace_id=workspace.id,
-        symbol=sym,
-        side=side,
-        order_type=OrderType.MARKET,
-        requested_price=ref_px,
-        stop_loss=sl,
-        take_profit=tp,
-        trailing_stop=True,
-        strategy_id="tradingview_webhook",
-        approved_by_user_id=workspace.owner_id,
-        environment=TradingEnvironment(workspace.trading_environment),
-    )
-    before_ids = {p.position_id for p in rt.broker.get_open_positions()}
-    approval, report, audit = rt.execution_engine.submit_with_risk_check(order)
-    after_pos = rt.broker.get_open_positions()
-    new_pos = [p for p in after_pos if p.position_id not in before_ids]
+    order_kwargs: dict[str, Any] = {
+        "workspace_id": workspace.id,
+        "symbol": sym,
+        "side": side,
+        "order_type": OrderType.MARKET,
+        "requested_price": ref_px,
+        "stop_loss": sl,
+        "take_profit": tp,
+        "trailing_stop": True,
+        "strategy_id": "tradingview_webhook",
+        "approved_by_user_id": workspace.owner_id,
+        "environment": TradingEnvironment(workspace.trading_environment),
+    }
+    if body.alert_id:
+        order_kwargs["client_order_id"] = f"tv-{workspace.id[:8]}-{body.alert_id.strip()[:48]}"
+    order = OrderRequest(**order_kwargs)
+    with rt.lock:
+        before_ids = {p.position_id for p in rt.broker.get_open_positions()}
+        approval, report, audit = rt.execution_engine.submit_with_risk_check(order)
+        after_pos = rt.broker.get_open_positions()
+        new_pos = [p for p in after_pos if p.position_id not in before_ids]
     passport_hash = request.app.state.runtime_manager.record_order_outcome(
         db,
         rt,

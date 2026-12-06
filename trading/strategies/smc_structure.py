@@ -7,7 +7,7 @@ from typing import Any
 import pandas as pd
 
 from shared.constants.markets import (
-    ALL_CANONICAL_FOREX_PAIRS,
+    ALL_GLOBAL_INSTRUMENTS,
     MarketRegime,
     OrderSide,
     Timeframe,
@@ -25,7 +25,7 @@ class SmartMoneyStructureStrategy(BaseStrategy):
 
     strategy_id = "smc_structure_pullback"
     version = "1.0.0"
-    supported_symbols: tuple[str, ...] = ALL_CANONICAL_FOREX_PAIRS
+    supported_symbols: tuple[str, ...] = ALL_GLOBAL_INSTRUMENTS
     entry_timeframe = Timeframe.M15
     context_timeframe = Timeframe.H4
 
@@ -114,10 +114,14 @@ class SmartMoneyStructureStrategy(BaseStrategy):
         if side is None:
             return None
 
-        raw_sl = (curr_atr * float(self._parameters["atr_sl_multiplier"])) / spec.pip_size
-        sl_pips = max(
-            float(self._parameters["min_sl_pips"]),
-            min(float(self._parameters["max_sl_pips"]), raw_sl),
+        sl_pips = self.compute_volatility_stop_pips(
+            spec=spec,
+            atr_price=curr_atr,
+            reference_price=c_close,
+            atr_multiplier=float(self._parameters["atr_sl_multiplier"]),
+            min_sl_pips=float(self._parameters["min_sl_pips"]),
+            max_sl_pips=float(self._parameters["max_sl_pips"]),
+            spread_pips=ctx.current_spread_pips,
         )
         sl_dist = sl_pips * spec.pip_size
         rr = float(self._parameters["reward_risk_ratio"])

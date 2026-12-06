@@ -158,7 +158,7 @@ class AnalyticsEngine:
         dd_pcts = np.where(peaks > 0, (drawdowns_usd / peaks) * 100.0, 0.0)
         max_dd_pct = float(np.max(dd_pcts)) if len(dd_pcts) else 0.0
 
-        # Trade-return based Sharpe / Sortino (scaled by sqrt(252) as conservative convention)
+        # Trade-return based Sharpe / Sortino annualized strictly over observed trading duration
         trade_returns = []
         running_eq = initial_capital_usd
         for p in net_pnls:
@@ -170,11 +170,17 @@ class AnalyticsEngine:
         if len(ret_arr) >= 2 and float(np.std(ret_arr, ddof=1)) > 0:
             mean_r = float(np.mean(ret_arr))
             std_r = float(np.std(ret_arr, ddof=1))
-            sharpe = (mean_r / std_r) * math.sqrt(len(ret_arr))
+            span_days = max(
+                1.0,
+                (trades[-1].closed_at - trades[0].opened_at).total_seconds() / 86400.0,
+            )
+            years = max(1.0 / 252.0, span_days / 365.25)
+            ann_scale = math.sqrt(len(ret_arr) / years)
+            sharpe = (mean_r / std_r) * ann_scale
             downside = ret_arr[ret_arr < 0]
             if len(downside) >= 1:
                 downside_dev = float(np.sqrt(np.mean(np.square(downside))))
-                sortino = (mean_r / downside_dev) * math.sqrt(len(ret_arr)) if downside_dev > 0 else 0.0
+                sortino = (mean_r / downside_dev) * ann_scale if downside_dev > 0 else 0.0
             else:
                 sortino = sharpe
         else:

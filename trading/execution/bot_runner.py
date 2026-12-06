@@ -80,6 +80,7 @@ class AutomationBotOrchestrator:
         calendar_service: EconomicCalendarService,
         position_manager: LivePositionManager | None = None,
         config: BotAutomationConfig | None = None,
+        environment: TradingEnvironment = TradingEnvironment.DEMO,
     ) -> None:
         self.workspace_id = workspace_id
         self.radar = radar
@@ -87,6 +88,7 @@ class AutomationBotOrchestrator:
         self.calendar_service = calendar_service
         self.config = config or BotAutomationConfig()
         self.position_manager = position_manager or LivePositionManager(self.config.position_management)
+        self.environment = environment
         self._proposals: dict[str, PendingTradeProposal] = {}
         self._cycle_history: list[BotCycleReport] = []
         self._pending_executed_events: list[tuple[OrderRequest, Any, Any, Any]] = []
@@ -257,11 +259,7 @@ class AutomationBotOrchestrator:
         auto_submitted = 0
 
         today_key = utc_now().strftime("%Y-%m-%d")
-        active_env = (
-            TradingEnvironment.LIVE
-            if self.execution_engine.risk_engine.limits.allow_live_trading
-            else TradingEnvironment.DEMO
-        )
+        active_env = self.environment
         for opp in scan.opportunities:
             if opp.signal_quality_score < self.config.min_signal_quality:
                 continue
