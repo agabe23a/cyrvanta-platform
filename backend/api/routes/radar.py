@@ -5,8 +5,9 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
+from sqlalchemy.orm import Session
 
-from backend.authentication.dependencies import get_authorized_workspace, require_roles
+from backend.authentication.dependencies import get_authorized_workspace, get_db_session, require_roles
 from backend.database.models import UserModel, WorkspaceModel
 from shared.constants.markets import ForexCategory, Timeframe, UserRole
 from shared.schemas.trading import (
@@ -27,8 +28,8 @@ logger = get_logger(__name__)
 router = APIRouter(prefix="/api/v1/workspaces/{workspace_id}", tags=["Radar & Global Markets"])
 
 
-def _get_runtime(request: Request, workspace: WorkspaceModel):
-    return request.app.state.runtime_manager.get_or_create(workspace, workspace.risk_config)
+def _get_runtime(request: Request, workspace: WorkspaceModel, db: Session | None = None):
+    return request.app.state.runtime_manager.get_or_create(workspace, workspace.risk_config, db=db)
 
 
 def _collect_pair_bars(rt, symbols: list[str], limit: int = 120):
@@ -36,7 +37,7 @@ def _collect_pair_bars(rt, symbols: list[str], limit: int = 120):
     ticks_map = {}
     for sym in symbols:
         try:
-            bars = rt.broker.get_historical_bars(sym, Timeframe.M15, limit=limit)
+            bars = rt.get_bars_resilient(sym, Timeframe.M15, limit=limit)
             if bars:
                 bars_map[sym] = bars
             ticks_map[sym] = rt.broker.get_latest_tick(sym)
@@ -52,8 +53,9 @@ def _collect_pair_bars(rt, symbols: list[str], limit: int = 120):
 def radar_scan(
     request: Request,
     workspace: WorkspaceModel = Depends(get_authorized_workspace),
+    db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
-    rt = _get_runtime(request, workspace)
+    rt = _get_runtime(request, workspace, db=db)
     open_positions = rt.broker.get_open_positions() if rt.broker.health_check() else []
     summary = rt.radar.scan(open_positions=open_positions)
     obs = getattr(request.app.state, "observatory", None)
@@ -70,8 +72,9 @@ def radar_start(
     request: Request,
     workspace: WorkspaceModel = Depends(get_authorized_workspace),
     user: UserModel = Depends(require_roles(UserRole.TRADER, UserRole.ADMIN)),
+    db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
-    rt = _get_runtime(request, workspace)
+    rt = _get_runtime(request, workspace, db=db)
     return {"status": rt.radar.start(), "config": rt.radar.get_config()}
 
 
@@ -80,8 +83,9 @@ def radar_pause(
     request: Request,
     workspace: WorkspaceModel = Depends(get_authorized_workspace),
     user: UserModel = Depends(require_roles(UserRole.TRADER, UserRole.ADMIN)),
+    db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
-    rt = _get_runtime(request, workspace)
+    rt = _get_runtime(request, workspace, db=db)
     return {"status": rt.radar.pause(), "config": rt.radar.get_config()}
 
 
@@ -90,8 +94,9 @@ def radar_resume(
     request: Request,
     workspace: WorkspaceModel = Depends(get_authorized_workspace),
     user: UserModel = Depends(require_roles(UserRole.TRADER, UserRole.ADMIN)),
+    db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
-    rt = _get_runtime(request, workspace)
+    rt = _get_runtime(request, workspace, db=db)
     return {"status": rt.radar.resume(), "config": rt.radar.get_config()}
 
 
@@ -101,8 +106,9 @@ def radar_configure(
     request: Request,
     workspace: WorkspaceModel = Depends(get_authorized_workspace),
     user: UserModel = Depends(require_roles(UserRole.TRADER, UserRole.ADMIN)),
+    db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
-    rt = _get_runtime(request, workspace)
+    rt = _get_runtime(request, workspace, db=db)
     cfg = rt.radar.configure(
         instrument_group=body.instrument_group,
         watchlist_name=body.watchlist_name,
@@ -126,8 +132,9 @@ def list_market_instruments(
     only_available: bool = False,
     only_enabled: bool = False,
     workspace: WorkspaceModel = Depends(get_authorized_workspace),
+    db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
-    rt = _get_runtime(request, workspace)
+    rt = _get_runtime(request, workspace, db=db)
     items = rt.symbol_mapper.list_instruments(
         category=category,
         only_available=only_available,
@@ -147,8 +154,9 @@ def toggle_instrument(
     request: Request,
     workspace: WorkspaceModel = Depends(get_authorized_workspace),
     user: UserModel = Depends(require_roles(UserRole.TRADER, UserRole.ADMIN)),
+    db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
-    rt = _get_runtime(request, workspace)
+    rt = _get_runtime(request, workspace, db=db)
     try:
         updated = rt.symbol_mapper.set_enabled(symbol, body.enabled)
     except KeyError as exc:
@@ -160,8 +168,9 @@ def toggle_instrument(
 def list_watchlists(
     request: Request,
     workspace: WorkspaceModel = Depends(get_authorized_workspace),
+    db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
-    rt = _get_runtime(request, workspace)
+    rt = _get_runtime(request, workspace, db=db)
     return {"watchlists": rt.symbol_mapper.get_watchlists()}
 
 
@@ -171,8 +180,9 @@ def upsert_watchlist(
     request: Request,
     workspace: WorkspaceModel = Depends(get_authorized_workspace),
     user: UserModel = Depends(require_roles(UserRole.TRADER, UserRole.ADMIN)),
+    db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
-    rt = _get_runtime(request, workspace)
+    rt = _get_runtime(request, workspace, db=db)
     symbols = rt.symbol_mapper.upsert_watchlist(body.name, body.symbols)
     return {"name": body.name, "symbols": symbols}
 
@@ -184,8 +194,9 @@ def add_watchlist_symbol(
     request: Request,
     workspace: WorkspaceModel = Depends(get_authorized_workspace),
     user: UserModel = Depends(require_roles(UserRole.TRADER, UserRole.ADMIN)),
+    db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
-    rt = _get_runtime(request, workspace)
+    rt = _get_runtime(request, workspace, db=db)
     try:
         symbols = rt.symbol_mapper.add_to_watchlist(name, symbol)
     except KeyError as exc:
@@ -209,8 +220,9 @@ def currency_strength(
     request: Request,
     lookback_bars: int = 24,
     workspace: WorkspaceModel = Depends(get_authorized_workspace),
+    db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
-    rt = _get_runtime(request, workspace)
+    rt = _get_runtime(request, workspace, db=db)
     syms = rt.symbol_mapper.resolve_scan_group("all")[:28]
     bars_map, _ = _collect_pair_bars(rt, syms, limit=max(60, lookback_bars * 2 + 5))
     return compute_currency_strength_matrix(bars_map, lookback_bars=lookback_bars)
@@ -222,8 +234,9 @@ def market_heatmap(
     group: str = "majors",
     lookback_bars: int = 24,
     workspace: WorkspaceModel = Depends(get_authorized_workspace),
+    db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
-    rt = _get_runtime(request, workspace)
+    rt = _get_runtime(request, workspace, db=db)
     syms = rt.symbol_mapper.resolve_scan_group(group)
     bars_map, _ = _collect_pair_bars(rt, syms, limit=max(40, lookback_bars + 10))
     return compute_market_heatmap(bars_map, lookback_bars=lookback_bars)
@@ -235,8 +248,9 @@ def correlation_observatory(
     group: str = "majors",
     window: int = 60,
     workspace: WorkspaceModel = Depends(get_authorized_workspace),
+    db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
-    rt = _get_runtime(request, workspace)
+    rt = _get_runtime(request, workspace, db=db)
     syms = rt.symbol_mapper.resolve_scan_group(group)[:10]
     bars_map, _ = _collect_pair_bars(rt, syms, limit=max(80, window + 10))
     open_pos = rt.broker.get_open_positions() if rt.broker.health_check() else []
@@ -248,8 +262,9 @@ def liquidity_watch(
     request: Request,
     group: str = "majors",
     workspace: WorkspaceModel = Depends(get_authorized_workspace),
+    db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
-    rt = _get_runtime(request, workspace)
+    rt = _get_runtime(request, workspace, db=db)
     syms = rt.symbol_mapper.resolve_scan_group(group)
     bars_map, ticks_map = _collect_pair_bars(rt, syms, limit=40)
     return compute_liquidity_watch(ticks_map, bars_map)
@@ -262,10 +277,11 @@ def market_bars(
     timeframe: Timeframe = Timeframe.M15,
     limit: int = 100,
     workspace: WorkspaceModel = Depends(get_authorized_workspace),
+    db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
-    rt = _get_runtime(request, workspace)
+    rt = _get_runtime(request, workspace, db=db)
     sym = symbol.upper().replace("/", "")
-    bars = rt.broker.get_historical_bars(sym, timeframe, limit=min(300, max(10, limit)))
+    bars = rt.get_bars_resilient(sym, timeframe, limit=min(300, max(10, limit)))
     tick = rt.broker.get_latest_tick(sym)
     return {
         "symbol": sym,

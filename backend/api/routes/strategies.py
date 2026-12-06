@@ -5,8 +5,9 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
+from sqlalchemy.orm import Session
 
-from backend.authentication.dependencies import get_authorized_workspace, require_roles
+from backend.authentication.dependencies import get_authorized_workspace, get_db_session, require_roles
 from backend.database.models import UserModel, WorkspaceModel
 from shared.constants.markets import UserRole
 from shared.models.trading import BacktestCostModel
@@ -22,16 +23,17 @@ from trading.market_data.historical import generate_synthetic_eurusd_m15
 router = APIRouter(prefix="/api/v1/workspaces/{workspace_id}/strategies", tags=["Strategies & Arena"])
 
 
-def _get_runtime(request: Request, workspace: WorkspaceModel):
-    return request.app.state.runtime_manager.get_or_create(workspace, workspace.risk_config)
+def _get_runtime(request: Request, workspace: WorkspaceModel, db: Session | None = None):
+    return request.app.state.runtime_manager.get_or_create(workspace, workspace.risk_config, db=db)
 
 
 @router.get("")
 def list_strategies(
     request: Request,
     workspace: WorkspaceModel = Depends(get_authorized_workspace),
+    db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
-    rt = _get_runtime(request, workspace)
+    rt = _get_runtime(request, workspace, db=db)
     return {
         "strategies": rt.strategy_registry.list_all(),
         "roadmap_library": [
@@ -52,8 +54,9 @@ def toggle_strategy(
     request: Request,
     workspace: WorkspaceModel = Depends(get_authorized_workspace),
     user: UserModel = Depends(require_roles(UserRole.TRADER, UserRole.ADMIN)),
+    db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
-    rt = _get_runtime(request, workspace)
+    rt = _get_runtime(request, workspace, db=db)
     try:
         reg = rt.strategy_registry.set_enabled(strategy_id, body.enabled)
     except KeyError as exc:
@@ -72,9 +75,10 @@ def run_strategy_competition_arena(
     request: Request,
     workspace: WorkspaceModel = Depends(get_authorized_workspace),
     user: UserModel = Depends(require_roles(UserRole.TRADER, UserRole.ADMIN)),
+    db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
     """Compare all 6 core CYRVANTA strategies head-to-head on identical data & cost assumptions."""
-    rt = _get_runtime(request, workspace)
+    rt = _get_runtime(request, workspace, db=db)
     bars = generate_synthetic_eurusd_m15(num_bars=body.num_bars, seed=body.seed)
     arena = StrategyCompetitionArena(
         initial_capital_usd=body.initial_capital_usd,
@@ -96,9 +100,10 @@ def run_simulation_lab(
     request: Request,
     workspace: WorkspaceModel = Depends(get_authorized_workspace),
     user: UserModel = Depends(require_roles(UserRole.TRADER, UserRole.ADMIN)),
+    db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
     """Run causal Market Simulation Laboratory (sizing/cost/volatility stress + replay timeline)."""
-    rt = _get_runtime(request, workspace)
+    rt = _get_runtime(request, workspace, db=db)
     try:
         strategy = rt.strategy_registry.get(body.strategy_id)
     except KeyError as exc:

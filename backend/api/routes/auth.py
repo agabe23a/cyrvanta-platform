@@ -14,7 +14,7 @@ from typing import Any
 from urllib.parse import urlencode
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
 from fastapi.responses import RedirectResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -48,6 +48,7 @@ from backend.database.models import (
     UserSessionModel,
     WorkspaceModel,
 )
+from backend.notifications.dispatchers import NotificationDispatcher
 from backend.subscriptions.plans import DemoNoOpBillingAdapter, get_plan, list_plans
 from backend.users.policies import ALL_LEGAL_DOCUMENTS, AccountPolicyConfig, get_policy_summary
 from backend.users.service import create_user_with_default_workspace
@@ -239,6 +240,7 @@ def public_subscription_plans() -> dict[str, Any]:
 def register(
     body: RegisterRequest,
     request: Request,
+    background_tasks: BackgroundTasks,
     settings: Settings = Depends(get_app_settings),
     db: Session = Depends(get_db_session),
 ) -> dict[str, object]:
@@ -288,6 +290,18 @@ def register(
         "workspace": WorkspaceResponse.model_validate(workspace).model_dump(mode="json"),
         "email_verification_required": True,
     }
+    if settings.app_env != "test" and settings.smtp_host.strip():
+        disp = NotificationDispatcher(settings)
+        background_tasks.add_task(
+            disp.send_email_smtp,
+            to_email=user.email,
+            subject="Verify your CYRVANTA trading account",
+            body=(
+                f"Welcome to CYRVANTA, {user.full_name}.\n\n"
+                f"Your email verification token:\n{raw_verify_token}\n\n"
+                "This token expires in 24 hours."
+            ),
+        )
     # Only expose raw verification token in local dev/test environments (never in production)
     if settings.app_env in ("development", "test"):
         payload["dev_verification_token"] = raw_verify_token
@@ -330,6 +344,7 @@ def verify_email(
 @router.post("/auth/password-reset/request")
 def request_password_reset(
     body: PasswordResetRequest,
+    background_tasks: BackgroundTasks,
     settings: Settings = Depends(get_app_settings),
     db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
@@ -349,6 +364,18 @@ def request_password_reset(
             )
         )
         db.commit()
+        if settings.app_env != "test" and settings.smtp_host.strip():
+            disp = NotificationDispatcher(settings)
+            background_tasks.add_task(
+                disp.send_email_smtp,
+                to_email=user.email,
+                subject="CYRVANTA Password Reset Token",
+                body=(
+                    "A password reset was requested for your CYRVANTA account.\n\n"
+                    f"Single-use reset token:\n{raw_tok}\n\n"
+                    "Expires in 30 minutes. All active sessions will be revoked upon reset."
+                ),
+            )
         if settings.app_env in ("development", "test"):
             resp["dev_reset_token"] = raw_tok
     return resp

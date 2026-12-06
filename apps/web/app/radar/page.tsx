@@ -1,11 +1,16 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
+import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 import { Scissors, Layers } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
-import { CyrvantaRadarWidget } from "@/components/radar/CyrvantaRadarWidget";
 import { CyrvantaLoader } from "@/components/motion/CyrvantaLoader";
+
+const CyrvantaRadarWidget = dynamic(
+  () => import("@/components/radar/CyrvantaRadarWidget").then((m) => m.CyrvantaRadarWidget),
+  { ssr: false, loading: () => <CyrvantaLoader label="Initializing CYRVANTA Radar scanner..." /> },
+);
 import { useToast } from "@/components/common/ToastProvider";
 import { cyrvantaApi } from "@/services/apiClient";
 import { useAuth } from "@/hooks/useAuth";

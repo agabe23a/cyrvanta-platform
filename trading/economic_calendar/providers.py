@@ -22,6 +22,7 @@ class EconomicCalendarProvider(ABC):
     def __init__(self, *, cache_ttl_seconds: int = 180) -> None:
         self._cache_ttl = cache_ttl_seconds
         self._cache_expires_at: float = 0.0
+        self._cooldown_until: float = 0.0
         self._cached_events: list[EconomicEvent] = []
         self._request_count = 0
         self._last_error: str | None = None
@@ -39,6 +40,8 @@ class EconomicCalendarProvider(ABC):
         force_refresh: bool = False,
     ) -> list[EconomicEvent]:
         now_mono = time.monotonic()
+        if not force_refresh and now_mono < self._cooldown_until:
+            raise RuntimeError(self._last_error or f"{self.provider_name} in error backoff cooldown")
         if not force_refresh and self._cached_events and now_mono < self._cache_expires_at:
             return [
                 e
@@ -50,9 +53,15 @@ class EconomicCalendarProvider(ABC):
             events = self._fetch_raw(ensure_utc(start_utc), ensure_utc(end_utc))
             self._cached_events = events
             self._cache_expires_at = now_mono + self._cache_ttl
+            self._cooldown_until = 0.0
             self._last_error = None
             self._last_success_utc = utc_now()
             return events
+        except httpx.HTTPStatusError as exc:
+            self._last_error = str(exc)
+            if exc.response.status_code in (401, 402, 403, 429):
+                self._cooldown_until = now_mono + 600.0
+            raise
         except Exception as exc:
             self._last_error = str(exc)
             raise
@@ -618,6 +627,71 @@ class FREDMacroAdapter:
         }
 
 
+class FairEconomyCalendarAdapter(EconomicCalendarProvider):
+    """Keyless public weekly macroeconomic calendar JSON feed (ForexFactory CDN mirror)."""
+
+    provider_name = "forexfactory_public"
+    is_live_provider = True
+
+    def __init__(
+        self,
+        *,
+        base_url: str = "https://nfs.faireconomy.media/ff_calendar_thisweek.json",
+        timeout_seconds: float = 6.0,
+        cache_ttl_seconds: int = 600,
+        transport: httpx.BaseTransport | None = None,
+    ) -> None:
+        super().__init__(cache_ttl_seconds=cache_ttl_seconds)
+        self._url = base_url
+        self._client = httpx.Client(timeout=timeout_seconds, transport=transport)
+
+    def _fetch_raw(self, start_utc: datetime, end_utc: datetime) -> list[EconomicEvent]:
+        resp = self._client.get(self._url)
+        resp.raise_for_status()
+        rows = resp.json() or []
+        events: list[EconomicEvent] = []
+        for idx, row in enumerate(rows):
+            dt_raw = str(row.get("date") or "").strip()
+            if not dt_raw:
+                continue
+            dt = ensure_utc(datetime.fromisoformat(dt_raw))
+            if not (start_utc <= dt <= end_utc):
+                continue
+            raw_imp = str(row.get("impact") or "Low").lower()
+            if "holiday" in raw_imp or "low" in raw_imp:
+                impact = EconomicImpact.LOW
+            elif "medium" in raw_imp:
+                impact = EconomicImpact.MEDIUM
+            elif "high" in raw_imp:
+                impact = EconomicImpact.HIGH
+            else:
+                impact = EconomicImpact.LOW
+            ccy = str(row.get("country") or "USD").upper()[:3]
+            forecast = str(row.get("forecast") or "").strip() or None
+            previous = str(row.get("previous") or "").strip() or None
+            events.append(
+                EconomicEvent(
+                    event_id=f"ffcal-{idx}-{int(dt.timestamp())}",
+                    title=str(row.get("title") or "Macro Release"),
+                    country=ccy,
+                    currency=ccy,
+                    impact=impact,
+                    impact_color=impact.ui_color,
+                    scheduled_utc=dt,
+                    actual=None,
+                    previous=previous,
+                    consensus=forecast,
+                    source="ForexFactory Weekly Feed",
+                    release_status=ReleaseStatus.SCHEDULED,
+                    data_source=self.provider_name,
+                    is_demo_reference=False,
+                )
+            )
+        if not events:
+            raise ValueError("FairEconomy public calendar returned 0 events in requested window.")
+        return events
+
+
 class FailoverEconomicCalendarProvider(EconomicCalendarProvider):
     """Chains multiple live calendar providers with automatic failover to DemoReferenceCalendarProvider."""
 
@@ -651,6 +725,7 @@ class FailoverEconomicCalendarProvider(EconomicCalendarProvider):
 
     def health_status(self) -> dict[str, Any]:
         base = super().health_status()
+        base["is_live_provider"] = self.is_live_provider
         base["active_provider"] = self.active_provider_name
         base["failover_events"] = self.last_failovers
         base["upstream_providers"] = [p.health_status() for p in self._live_providers]

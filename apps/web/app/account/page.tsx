@@ -126,11 +126,12 @@ export default function AccountPage() {
           )}
         </div>
 
-        {/* Encrypted Write-Only Demo Broker Connections */}
+        {/* Encrypted Broker Connections Quick Summary */}
         <div className="cy-card">
-          <h3 style={{ margin: "0 0 10px", fontSize: 15 }}>Demo Broker Connections (Fernet Encrypted)</h3>
+          <h3 style={{ margin: "0 0 10px", fontSize: 15 }}>Broker Connections (Fernet Encrypted)</h3>
           <p style={{ margin: "0 0 10px", fontSize: 12, color: "var(--cy-text-secondary)" }}>
-            Credentials are encrypted at rest and never returned by APIs. Trading-only demo accounts only.
+            Credentials are encrypted at rest and never returned by APIs. Full Demo &amp; Live activation controls live in{" "}
+            <Link href="/settings?tab=brokers" style={{ color: "#00D5EB" }}>Settings → Brokers</Link>.
           </p>
           <div style={{ display: "grid", gap: 8, marginBottom: 12 }}>
             <select className="cy-select" value={brokerType} onChange={(e) => setBrokerType(e.target.value)}>
@@ -144,21 +145,25 @@ export default function AccountPage() {
               <option value="mt5_bridge">Generic Windows MT5 Bridge</option>
             </select>
             <input className="cy-input" value={brokerLabel} onChange={(e) => setBrokerLabel(e.target.value)} placeholder="Broker Label" />
-            <input className="cy-input" type="password" value={brokerPass} onChange={(e) => setBrokerPass(e.target.value)} placeholder="Demo Trading Password / Token (write-only)" />
+            <input className="cy-input" type="password" value={brokerPass} onChange={(e) => setBrokerPass(e.target.value)} placeholder="Broker Trading Password / API Token (write-only)" />
             <button
               type="button"
               className="cy-btn cy-btn-primary"
               onClick={async () => {
                 if (!token || !activeWorkspace) return;
+                if (!brokerPass.trim()) {
+                  setMsg("Enter a valid broker password or API token before saving.");
+                  return;
+                }
                 await cyrvantaApi.addBroker(token, activeWorkspace.id, {
                   broker_type: brokerType,
                   account_label: brokerLabel,
                   server_name: "MT5-Demo-Server",
                   environment: "demo",
-                  credentials: { password: brokerPass || "demo-only" },
+                  credentials: { password: brokerPass },
                 });
                 setBrokerPass("");
-                setMsg("Encrypted demo broker connection saved (credentials redacted from responses).");
+                setMsg("Encrypted broker connection saved (credentials redacted from responses).");
                 await load();
               }}
             >

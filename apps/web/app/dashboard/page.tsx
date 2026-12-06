@@ -1,13 +1,18 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ShieldCheck, BrainCircuit, Radar, CalendarDays, Activity, RefreshCw, Bot, Bell, Check, X } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
-import { TradingViewChart } from "@/components/charts/TradingViewChart";
 import { EmergencyStopPanel } from "@/components/risk/EmergencyStopPanel";
 import { CyrvantaLoader } from "@/components/motion/CyrvantaLoader";
+
+const TradingViewChart = dynamic(
+  () => import("@/components/charts/TradingViewChart").then((m) => m.TradingViewChart),
+  { ssr: false, loading: () => <CyrvantaLoader compact label="Loading chart module..." /> },
+);
 import { KpiCountUp } from "@/components/motion/KpiCountUp";
 import { cyrvantaApi } from "@/services/apiClient";
 import { useAuth } from "@/hooks/useAuth";

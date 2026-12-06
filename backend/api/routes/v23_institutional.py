@@ -45,7 +45,6 @@ from trading.brokers.catalog import (
     get_broker_profile,
 )
 from trading.brokers.mt5.bridge_client import MT5BridgeClient
-from trading.brokers.simulated_demo import SimulatedDemoBrokerAdapter
 from trading.market_data.tick_replay import parse_tick_csv, replay_ticks_to_bars
 from trading.risk_engine.prop_firm_shield import get_prop_firm_profile, list_prop_firm_profiles
 
@@ -289,7 +288,7 @@ def evaluate_correlation_shield(
     bars_by_symbol: dict[str, Any] = {}
     for sym in syms:
         try:
-            bars_by_symbol[sym] = rt.broker.get_historical_bars(sym, Timeframe.M15, limit=100)
+            bars_by_symbol[sym] = rt.get_bars_resilient(sym, Timeframe.M15, limit=100)
         except Exception:
             bars_by_symbol[sym] = []
 
@@ -314,9 +313,9 @@ def get_trade_autopsy(
     workspace: WorkspaceModel = Depends(get_authorized_workspace),
     db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
-    """Generate factual post-trade behavioral forensics strictly from closed workspace demo trades."""
+    """Generate factual post-trade behavioral forensics from closed workspace Demo or Live trades."""
     rt = _get_runtime(request, workspace, db=db)
-    closed = rt.broker.closed_trades if isinstance(rt.broker, SimulatedDemoBrokerAdapter) else []
+    closed = rt.get_closed_trades()
     report = rt.trade_autopsy.analyze(closed)
     return report.model_dump(mode="json")
 
@@ -423,8 +422,8 @@ def radar_one_click_order(
     tick = rt.broker.get_latest_tick(sym)
     ref_price = tick.ask if body.side == OrderSide.BUY else tick.bid
 
-    m15_bars = rt.broker.get_historical_bars(sym, Timeframe.M15, limit=120)
-    h4_bars = rt.broker.get_historical_bars(sym, Timeframe.H4, limit=80)
+    m15_bars = rt.get_bars_resilient(sym, Timeframe.M15, limit=120)
+    h4_bars = rt.get_bars_resilient(sym, Timeframe.H4, limit=80)
     ctx = rt.intelligence.analyze(sym, m15_bars, h4_bars)
     guardrail_blocks = rt.guardrails.evaluate(workspace_id=workspace.id, symbol=sym, tick=tick, context=ctx)
     if guardrail_blocks:
@@ -565,8 +564,8 @@ def receive_tradingview_webhook(
         else round(ref_px - sl_dist * body.risk_reward, spec.digits)
     )
 
-    m15_bars = rt.broker.get_historical_bars(sym, Timeframe.M15, limit=120)
-    h4_bars = rt.broker.get_historical_bars(sym, Timeframe.H4, limit=80)
+    m15_bars = rt.get_bars_resilient(sym, Timeframe.M15, limit=120)
+    h4_bars = rt.get_bars_resilient(sym, Timeframe.H4, limit=80)
     ctx = rt.intelligence.analyze(sym, m15_bars, h4_bars)
     blocks = rt.guardrails.evaluate(workspace_id=workspace.id, symbol=sym, tick=tick, context=ctx)
     if blocks:

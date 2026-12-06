@@ -128,7 +128,7 @@ def update_autonomy_mode(
     user: UserModel = Depends(require_roles(UserRole.TRADER, UserRole.ADMIN)),
     db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
-    rt = _get_runtime(request, workspace)
+    rt = _get_runtime(request, workspace, db=db)
     state = rt.risk_engine.set_autonomy_mode(
         body.autonomy_mode,
         authorized_strategies=set(body.authorized_strategies),
@@ -161,10 +161,11 @@ def market_intelligence(
     request: Request,
     symbol: str = "EURUSD",
     workspace: WorkspaceModel = Depends(get_authorized_workspace),
+    db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
-    rt = _get_runtime(request, workspace)
-    m15 = rt.broker.get_historical_bars(symbol, Timeframe.M15, limit=180)
-    h4 = rt.broker.get_historical_bars(symbol, Timeframe.H4, limit=120)
+    rt = _get_runtime(request, workspace, db=db)
+    m15 = rt.get_bars_resilient(symbol, Timeframe.M15, limit=180)
+    h4 = rt.get_bars_resilient(symbol, Timeframe.H4, limit=120)
     context = rt.intelligence.analyze(symbol, m15, h4)
     insight = rt.intelligence.generate_advisory_insight(context)
     return {
@@ -178,10 +179,11 @@ def evaluate_signals(
     request: Request,
     symbol: str = "EURUSD",
     workspace: WorkspaceModel = Depends(get_authorized_workspace),
+    db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
-    rt = _get_runtime(request, workspace)
-    m15 = rt.broker.get_historical_bars(symbol, Timeframe.M15, limit=180)
-    h4 = rt.broker.get_historical_bars(symbol, Timeframe.H4, limit=120)
+    rt = _get_runtime(request, workspace, db=db)
+    m15 = rt.get_bars_resilient(symbol, Timeframe.M15, limit=180)
+    h4 = rt.get_bars_resilient(symbol, Timeframe.H4, limit=120)
     signals = rt.strategy_coordinator.collect_signals(symbol, m15, h4)
     return {
         "symbol": symbol.upper().replace("/", ""),
@@ -203,8 +205,8 @@ def submit_order(
     ref_price = tick.ask if body.side.value == "buy" else tick.bid
 
     # Enforce user-compiled Custom Guardrails BEFORE submitting to Risk Engine (can only tighten safety)
-    m15_bars = rt.broker.get_historical_bars(body.symbol, Timeframe.M15, limit=120)
-    h4_bars = rt.broker.get_historical_bars(body.symbol, Timeframe.H4, limit=80)
+    m15_bars = rt.get_bars_resilient(body.symbol, Timeframe.M15, limit=120)
+    h4_bars = rt.get_bars_resilient(body.symbol, Timeframe.H4, limit=80)
     ctx = rt.intelligence.analyze(body.symbol, m15_bars, h4_bars)
     guardrail_blocks = rt.guardrails.evaluate(
         workspace_id=workspace.id, symbol=body.symbol, tick=tick, context=ctx
@@ -327,8 +329,9 @@ def reconcile(
     request: Request,
     workspace: WorkspaceModel = Depends(get_authorized_workspace),
     user: UserModel = Depends(require_roles(UserRole.TRADER, UserRole.ADMIN)),
+    db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
-    rt = _get_runtime(request, workspace)
+    rt = _get_runtime(request, workspace, db=db)
     report = rt.execution_engine.reconcile_positions(halt_on_mismatch=True)
     return {
         "is_clean": report.is_clean,
@@ -467,8 +470,8 @@ def modify_position_sl_tp(
     user: UserModel = Depends(require_roles(UserRole.TRADER, UserRole.ADMIN)),
     db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
-    """Modify Stop Loss, Take Profit, or Trailing Stop on an open demo position."""
-    rt = _get_runtime(request, workspace)
+    """Modify Stop Loss, Take Profit, or Trailing Stop on an open position."""
+    rt = _get_runtime(request, workspace, db=db)
     positions = rt.broker.get_open_positions()
     pos = next((p for p in positions if p.position_id == position_id), None)
     if pos is None:
@@ -612,8 +615,9 @@ def list_trade_proposals(
     request: Request,
     only_pending: bool = False,
     workspace: WorkspaceModel = Depends(get_authorized_workspace),
+    db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
-    rt = _get_runtime(request, workspace)
+    rt = _get_runtime(request, workspace, db=db)
     items = rt.bot_orchestrator.list_proposals(only_pending=only_pending)
     return {
         "count": len(items),
@@ -681,7 +685,7 @@ def reject_trade_proposal(
     user: UserModel = Depends(require_roles(UserRole.TRADER, UserRole.ADMIN)),
     db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
-    rt = _get_runtime(request, workspace)
+    rt = _get_runtime(request, workspace, db=db)
     try:
         prop = rt.bot_orchestrator.reject_proposal(proposal_id, reason=body.reason)
     except KeyError as exc:
@@ -704,9 +708,10 @@ def workspace_position_calculator(
     body: PositionCalculatorRequest,
     request: Request,
     workspace: WorkspaceModel = Depends(get_authorized_workspace),
+    db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
     """Calculate adaptive $10+ position size, pip value, margin & R:R using live broker price."""
-    rt = _get_runtime(request, workspace)
+    rt = _get_runtime(request, workspace, db=db)
     sym = body.symbol.upper().replace("/", "")
     try:
         spec = get_instrument_spec(sym)
@@ -717,7 +722,7 @@ def workspace_position_calculator(
         tick = rt.broker.get_latest_tick(sym)
         ref_price = tick.mid
     except Exception:
-        ref_price = 150.0 if spec.quote_currency == "JPY" else 1.0850
+        ref_price = spec.reference_price
 
     stop_loss = ref_price - (body.stop_loss_pips * spec.pip_size)
     size = rt.risk_engine.sizer.calculate(
@@ -806,9 +811,10 @@ def delete_price_alert(
 def evaluate_price_alerts(
     request: Request,
     workspace: WorkspaceModel = Depends(get_authorized_workspace),
+    db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
     """Evaluate active alerts against live broker ticks and report any newly triggered alerts."""
-    rt = _get_runtime(request, workspace)
+    rt = _get_runtime(request, workspace, db=db)
     alerts = rt.alert_engine.list_alerts(workspace.id)
     symbols = {a.symbol for a in alerts if a.active and not a.triggered}
     triggered = []

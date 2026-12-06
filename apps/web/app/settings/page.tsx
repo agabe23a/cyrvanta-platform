@@ -994,13 +994,26 @@ export default function SettingsHubPage() {
                   {providerStatus?.news_intelligence && (
                     <div className="cy-card-elevated" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 12.5 }}>
                       <div>
-                        <strong>Finnhub FX News & Economic Calendar</strong>
+                        <strong>Finnhub FX News Wire</strong>
                         <div style={{ fontSize: 11, color: "var(--cy-text-secondary)" }}>
                           Active source: {providerStatus.news_intelligence.provider}
                         </div>
                       </div>
                       <span className={`cy-badge ${providerStatus.news_intelligence.configured ? "cy-badge-green" : "cy-badge-amber"}`}>
                         {providerStatus.news_intelligence.configured ? "LIVE KEYED" : "DEMO FALLBACK"}
+                      </span>
+                    </div>
+                  )}
+                  {providerStatus?.economic_calendar && (
+                    <div className="cy-card-elevated" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 12.5 }}>
+                      <div>
+                        <strong>Economic Calendar Feed</strong>
+                        <div style={{ fontSize: 11, color: "var(--cy-text-secondary)" }}>
+                          Active: {providerStatus.economic_calendar.active_provider || providerStatus.economic_calendar.provider}
+                        </div>
+                      </div>
+                      <span className={`cy-badge ${providerStatus.economic_calendar.is_live_provider ? "cy-badge-green" : "cy-badge-amber"}`}>
+                        {providerStatus.economic_calendar.is_live_provider ? "LIVE STREAM" : "DEMO FALLBACK"}
                       </span>
                     </div>
                   )}
@@ -1046,14 +1059,14 @@ export default function SettingsHubPage() {
             </div>
           </div>
 
-          {/* Honest Server-Side API Key Guide */}
+          {/* Server-Side API Key Guide */}
           <div className="cy-card">
             <h3 style={{ margin: "0 0 8px", fontSize: 15 }}>Server-Side API Key Policy (.env Only — Zero Browser Exposure)</h3>
             <p style={{ margin: "0 0 10px", fontSize: 12.5, color: "var(--cy-text-secondary)" }}>
-              Per Security Rule #1, third-party API keys are loaded strictly in backend <code>.env</code> and NEVER
+              All third-party market-data, broker, OAuth, and SMTP credentials are loaded strictly in backend <code>.env</code> and NEVER
               shipped to browser JavaScript. <strong>Frankfurter</strong> and <strong>ExchangeRate-API Open</strong> work
-              immediately with zero key; add any of the optional keys below to <code>.env</code> and restart the backend to
-              unlock live upstream market feeds:
+              immediately with zero key; configure any of the keys below in <code>.env</code> and restart the backend to
+              unlock live upstream feeds:
             </p>
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: 8, fontSize: 12 }}>
               {(providerStatus?.env_configuration_guide?.optional_env_keys ?? []).map((item: string) => (

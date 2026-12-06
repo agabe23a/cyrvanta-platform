@@ -19,14 +19,19 @@ from backend.database.models import (
     ShadowPlaybookStateModel,
     SimulatedBrokerStateModel,
     SpecialistDeskStateModel,
+    TradeAuditLogModel,
     TradeProposalModel,
 )
 from shared.constants.markets import OrderSide
+from shared.models.trading import ClosedTrade
+from shared.utilities.logging import get_logger
 from shared.utilities.time_utils import ensure_utc
 from trading.analytics.passport import HashChainEntry, VerifiedPassportLedger
 from trading.execution.bot_runner import BotAutomationConfig, PendingTradeProposal
 from trading.market_data.alerts import AlertCondition, PriceAlert
 from trading.risk_engine.custom_guardrails import CustomGuardrailRule
+
+logger = get_logger(__name__)
 
 
 def save_bot_config(db: Session, workspace_id: str, config: BotAutomationConfig) -> None:
@@ -364,6 +369,48 @@ def load_scalp_burst_state(db: Session, workspace_id: str) -> dict[str, Any] | N
         return dict(json.loads(row.state_json))
     except Exception:
         return None
+
+
+def save_live_closed_trade(db: Session, workspace_id: str, trade: ClosedTrade) -> None:
+    """Persist closed trade telemetry from external/live brokers in trade_audit_records."""
+    marker_id = f"live_closed:{trade.trade_id}"
+    existing = db.scalar(
+        select(TradeAuditLogModel).where(
+            TradeAuditLogModel.workspace_id == workspace_id,
+            TradeAuditLogModel.client_order_id == marker_id,
+        )
+    )
+    if existing is None:
+        db.add(
+            TradeAuditLogModel(
+                workspace_id=workspace_id,
+                client_order_id=marker_id,
+                strategy_id="live_closed_trade",
+                strategy_version=trade.strategy_version,
+                accepted=True,
+                record_json=trade.model_dump_json(),
+                created_at=trade.closed_at,
+            )
+        )
+        db.commit()
+
+
+def load_live_closed_trades(db: Session, workspace_id: str) -> list[ClosedTrade]:
+    rows = db.scalars(
+        select(TradeAuditLogModel)
+        .where(
+            TradeAuditLogModel.workspace_id == workspace_id,
+            TradeAuditLogModel.strategy_id == "live_closed_trade",
+        )
+        .order_by(TradeAuditLogModel.created_at.asc())
+    ).all()
+    out: list[ClosedTrade] = []
+    for r in rows:
+        try:
+            out.append(ClosedTrade(**json.loads(r.record_json)))
+        except Exception as exc:
+            logger.debug("Skipping unreadable live closed trade record %s: %s", r.id, exc)
+    return out
 
 
 def persistence_summary(db: Session, workspace_id: str) -> dict[str, Any]:

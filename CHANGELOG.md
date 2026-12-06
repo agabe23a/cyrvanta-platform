@@ -2,6 +2,20 @@
 
 All notable changes to the CYRVANTA platform are documented in this file.
 
+## [1.2.6] — 2026-12-06 — Harsh Live-Money Audit Fixes, News/Calendar Hardening, Lazy Loading & Institutional Landing
+
+### Fixed — Screenshot Bugs, Live-Broker Lifecycle & Hydration Gaps
+- **News HTML Injection / Garbled Markup (`trading/news_intelligence/service.py`, `apps/web/app/news/page.tsx`)**: Added `_clean_news_text()` stripping raw HTML tags/entities (`<ul><li><a href=...>`) prior to word-boundary truncation, added validated `NewsItem.url` links (`https://`/`http://`), and added `provider`/`failover_note` banners with expanded currency filters in `/news`.
+- **Economic Calendar Silent Demo Reference Masking & 403 Storms (`trading/economic_calendar/{providers,service}.py`, `backend/api/runtime.py`, `apps/web/app/calendar/page.tsx`)**: Added `600s` HTTP `401`/`402`/`403`/`429` error-backoff cooldowns, added keyless `FairEconomyCalendarAdapter` live weekly feed fallback (non-test environments), exposed `active_provider` & `failover_events`, and displayed a clear synthetic-calendar warning banner whenever `!is_live_provider`. Scrubbed internal dev jargon (`"Security Rule #1"`) from `apps/web/app/settings/page.tsx` and surfaced live calendar health alongside Finnhub News.
+- **Live Closed-Trade Analytics, Throttle & DB Restart Persistence (`trading/execution/engine.py`, `backend/api/runtime.py`, `backend/database/runtime_store.py`, `analytics.py`, `macro.py`, `v22_intelligence.py`, `v23_institutional.py`)**: Replaced `isinstance(rt.broker, SimulatedDemoBrokerAdapter)` blocks with universal `ClosedTrade` tracking (`close_position()` -> `record_close_outcome()` -> `save_live_closed_trade()` / `load_live_closed_trades()`), fixing live-account `DrawdownThrottle`, `AdaptiveStrategyLearner`, `SpecialistDesksCoordinator`, `ShadowPlaybookEngine`, `/analytics/summary`, `/analytics/journal`, `/analytics/export.csv`, `/analytics/autopsy`, `/passport`, and `/analyst/query` across restarts.
+- **Cold-Start DB Hydration, Portfolio Boot Sync & Bar Failover (`backend/api/routes/{analytics,macro,radar,strategies,trading}.py`, `backend/api/runtime.py`)**: Passed `db: Session = Depends(get_db_session)` across every unhydrated route, added `PortfolioManager.sync_from_broker()` on broker activation/hydration to eliminate false `/trading/reconcile` halts, added `WorkspaceRuntime.get_bars_resilient()`, and fixed `workspace_position_calculator` multi-asset fallback (`spec.reference_price`).
+- **User Account & Async SMTP Flow (`backend/api/routes/auth.py`, `apps/web/app/auth/register/page.tsx`, `apps/web/app/account/page.tsx`)**: Wired `BackgroundTasks` SMTP verification & password-reset emails in non-test environments, fixed `/auth/register` passing `refresh_token` to `setSession()`, and replaced `"demo-only"` fallback credential logic in `/account`.
+
+### Added — Lazy Loading & Zero-Assumption Institutional Landing
+- **Route-Level Code Splitting (`next/dynamic`) (`AppShell.tsx`, `trade/page.tsx`, `dashboard/page.tsx`, `radar/page.tsx`)**: Lazy-loaded `TapToTradeModal` on open and dynamic-imported `TradingViewChart`, `ExecutionOverlayChart`, and `CyrvantaRadarWidget` (reducing initial JS on `/radar` from `9.73 kB` to `2.76 kB` and `/trade` from `9.98 kB` to `6.85 kB`).
+- **Institutional Landing Page (`apps/web/app/page.tsx`)**: Updated hero, supported liquidity/execution venues (`IC Markets`, `Pepperstone`, `FP Markets`, `Tickmill`, `XM`, `HFM`, `OANDA v20`, `Cloud & Windows MT5`), governance matrix, FAQs, and tier copy for isolated Demo + opt-in Live standards.
+- **Regression Verification (`tests/trading/test_production_audit_fixes.py`)**: Added News HTML sanitization, Calendar `403` cooldown + FairEconomy failover, and Live `OandaV20DemoAdapter` closed-trade lifecycle + reconcile + restart persistence tests (`85/85 pytest`, `14/14` frontend tests, `0 Ruff`, `0 Mypy`, `25/25` Next.js routes).
+
 ## [1.2.5] — 2026-12-06 — Opt-In Live Broker Routing, Log Storm Elimination & Institutional UI Polish
 
 ### Fixed — Server Logs, Concurrency & Live Safety Isolation

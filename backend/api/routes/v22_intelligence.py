@@ -29,7 +29,6 @@ from shared.models.trading import BacktestCostModel
 from shared.utilities.crypto import CredentialCipher
 from trading.backtesting.engine import BacktestEngine
 from trading.backtesting.walk_forward import parse_ohlcv_csv
-from trading.brokers.simulated_demo import SimulatedDemoBrokerAdapter
 from trading.market_data.historical import generate_synthetic_eurusd_m15
 
 router = APIRouter(prefix="/api/v1", tags=["Quantitative Intelligence, Data Failover & Governance"])
@@ -251,8 +250,8 @@ def issue_strategy_passport(
 ) -> dict[str, Any]:
     """Issue & verify SHA-256 hash-chained Strategy Passport proving execution integrity."""
     rt = _get_rt(request, workspace, db=db)
-    trades = rt.broker.closed_trades if isinstance(rt.broker, SimulatedDemoBrokerAdapter) else []
-    summary = rt.analytics.compute_summary(trades, initial_capital_usd=10_000.0)
+    trades = rt.get_closed_trades()
+    summary = rt.analytics.compute_summary(trades, initial_capital_usd=rt.get_equity_baseline())
     passport = rt.passport_ledger.issue_passport(
         workspace_id=workspace.id,
         workspace_name=workspace.name,
@@ -288,8 +287,8 @@ def strategy_meta_allocation(
     """Compute live regime-adaptive capital allocation weights across all 6 core strategies."""
     rt = _get_rt(request, workspace, db=db)
     sym = symbol.upper().replace("/", "")
-    m15 = rt.broker.get_historical_bars(sym, Timeframe.M15, limit=160)
-    h4 = rt.broker.get_historical_bars(sym, Timeframe.H4, limit=120)
+    m15 = rt.get_bars_resilient(sym, Timeframe.M15, limit=160)
+    h4 = rt.get_bars_resilient(sym, Timeframe.H4, limit=120)
     ctx = rt.intelligence.analyze(sym, m15, h4)
     report = rt.meta_allocator.compute(
         ctx,

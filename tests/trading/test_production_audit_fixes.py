@@ -834,3 +834,303 @@ def test_external_provider_tick_meta_and_proposal_demo_isolation() -> None:
         c for c in res["risk_approval"]["rule_checks"] if c["rule_code"] == "LIVE_TRADING_BLOCKED"
     )
     assert env_check["observed_value"] == TradingEnvironment.DEMO.value
+
+
+def test_news_html_sanitization_and_calendar_failover_with_cooldown() -> None:
+    from trading.economic_calendar.providers import (
+        DemoReferenceCalendarProvider,
+        FailoverEconomicCalendarProvider,
+        FairEconomyCalendarAdapter,
+        FinnhubEconomicCalendarAdapter,
+    )
+    from trading.economic_calendar.service import EconomicCalendarService
+    from trading.news_intelligence.service import NewsIntelligenceService
+
+    # 1. Finnhub HTML summary MUST be stripped cleanly & dangerous URLs rejected
+    def _news_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json=[
+                {
+                    "id": 9001,
+                    "headline": "InvestingLive Americas market news wrap",
+                    "summary": (
+                        '<ul><li><a href="https://investinglive.com/nfp" rel="follow">'
+                        "US non-farm payrolls -6K vs +90K</a></li>"
+                        "<li><a href='https://investinglive.com/cad'>Canada jobs 23.9K</a></li></ul>"
+                    ),
+                    "source": "Forexlive",
+                    "url": "https://investinglive.com/wrap",
+                    "datetime": int(datetime.now(UTC).timestamp()),
+                },
+                {
+                    "id": 9002,
+                    "headline": "Bad link test &amp; USD update",
+                    "summary": "<p>Clean summary &amp; dollar reaction</p>",
+                    "source": "Wire",
+                    "url": "javascript:alert(1)",
+                    "datetime": int(datetime.now(UTC).timestamp()),
+                },
+            ],
+        )
+
+    news_svc = NewsIntelligenceService(
+        finnhub_api_key="test-key",
+        transport=httpx.MockTransport(_news_handler),
+    )
+    news_res = news_svc.list_news()
+    assert news_res["is_live_provider"] is True
+    first = news_res["items"][0]
+    assert "<ul" not in first["summary"] and "<li" not in first["summary"] and "<a" not in first["summary"]
+    assert "US non-farm payrolls -6K vs +90K" in first["summary"]
+    assert first["url"] == "https://investinglive.com/wrap"
+    assert news_res["items"][1]["url"] is None
+    assert "Clean summary & dollar reaction" in news_res["items"][1]["summary"]
+
+    # 2. HTTP 403 triggers cooldown without re-hitting dead Finnhub endpoint, failing over to FairEconomy
+    calls = {"fh": 0, "ff": 0}
+
+    def _fh_403(request: httpx.Request) -> httpx.Response:
+        calls["fh"] += 1
+        return httpx.Response(403, json={"error": "forbidden"})
+
+    def _ff_ok(request: httpx.Request) -> httpx.Response:
+        calls["ff"] += 1
+        now_iso = (datetime.now(UTC) + timedelta(hours=2)).isoformat()
+        return httpx.Response(
+            200,
+            json=[
+                {
+                    "title": "FOMC Rate Decision",
+                    "country": "USD",
+                    "date": now_iso,
+                    "impact": "High",
+                    "forecast": "4.25%",
+                    "previous": "4.50%",
+                }
+            ],
+        )
+
+    fh_cal = FinnhubEconomicCalendarAdapter(
+        api_key="free-key", transport=httpx.MockTransport(_fh_403)
+    )
+    ff_cal = FairEconomyCalendarAdapter(transport=httpx.MockTransport(_ff_ok))
+    failover = FailoverEconomicCalendarProvider([fh_cal, ff_cal], DemoReferenceCalendarProvider())
+    cal_svc = EconomicCalendarService(provider=failover)
+
+    r1 = cal_svc.get_calendar(horizon="weekly")
+    assert r1["is_live_provider"] is True
+    assert r1["active_provider"] == "forexfactory_public"
+    assert r1["events"][0]["title"] == "FOMC Rate Decision"
+    assert calls["fh"] == 1
+
+    # Second uncached fetch after TTL still skips cooled-down Finnhub (calls["fh"] remains 1)
+    failover._cache_expires_at = 0.0
+    ff_cal._cache_expires_at = 0.0
+    r2 = cal_svc.get_calendar(horizon="weekly")
+    assert r2["is_live_provider"] is True
+    assert calls["fh"] == 1
+
+
+def test_live_closed_trade_lifecycle_reconcile_boot_sync_and_restart_persistence(
+    tmp_path: Path,
+) -> None:
+    # Mock OANDA Live API supporting order submit, open positions, close & snapshot
+    oanda_state: dict[str, object] = {"positions": [], "balance": 1000.0, "seq": 100}
+
+    def _oanda_handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path.endswith("/summary"):
+            return httpx.Response(
+                200,
+                json={
+                    "account": {
+                        "balance": str(oanda_state["balance"]),
+                        "NAV": str(oanda_state["balance"]),
+                        "marginUsed": "0.0",
+                        "marginAvailable": str(oanda_state["balance"]),
+                        "pl": "0.0",
+                        "unrealizedPL": "0.0",
+                        "openTradeCount": len(oanda_state["positions"]),  # type: ignore[arg-type]
+                    }
+                },
+            )
+        if path.endswith("/pricing"):
+            return httpx.Response(
+                200,
+                json={
+                    "prices": [
+                        {
+                            "instrument": "EUR_USD",
+                            "time": datetime.now(UTC).isoformat(),
+                            "bids": [{"price": "1.08500"}],
+                            "asks": [{"price": "1.08510"}],
+                        }
+                    ]
+                },
+            )
+        if path.endswith("/candles"):
+            t0 = datetime.now(UTC) - timedelta(hours=300)
+            candles = [
+                {
+                    "complete": True,
+                    "time": (t0 + timedelta(minutes=15 * i)).isoformat(),
+                    "mid": {
+                        "o": f"{1.0800 + i * 0.00004:.5f}",
+                        "h": f"{1.0805 + i * 0.00004:.5f}",
+                        "l": f"{1.0798 + i * 0.00004:.5f}",
+                        "c": f"{1.0802 + i * 0.00004:.5f}",
+                    },
+                    "volume": 100,
+                }
+                for i in range(120)
+            ]
+            return httpx.Response(200, json={"candles": candles})
+        if path.endswith("/orders") and request.method == "POST":
+            seq = int(str(oanda_state["seq"])) + 1
+            oanda_state["seq"] = seq
+            tid = str(seq)
+            oanda_state["positions"] = [
+                {
+                    "id": tid,
+                    "instrument": "EUR_USD",
+                    "currentUnits": "1000",
+                    "price": "1.08510",
+                    "openTime": datetime.now(UTC).isoformat(),
+                    "unrealizedPL": "0.0",
+                    "clientExtensions": {"id": f"c-{tid}", "comment": "manual"},
+                }
+            ]
+            return httpx.Response(
+                201,
+                json={
+                    "orderFillTransaction": {
+                        "id": f"fill-{tid}",
+                        "orderID": f"ord-{tid}",
+                        "price": "1.08510",
+                        "units": "1000",
+                        "commission": "0.0",
+                        "tradeOpened": {"tradeID": tid},
+                    }
+                },
+            )
+        if path.endswith("/openTrades"):
+            return httpx.Response(200, json={"trades": oanda_state["positions"]})
+        if "/trades/" in path and path.endswith("/close"):
+            oanda_state["positions"] = []
+            oanda_state["balance"] = 1004.90
+            return httpx.Response(
+                200,
+                json={
+                    "orderFillTransaction": {
+                        "id": "close-1",
+                        "price": "1.09000",
+                        "units": "-1000",
+                        "pl": "4.90",
+                        "commission": "0.0",
+                    }
+                },
+            )
+        return httpx.Response(404, json={"error": "unhandled"})
+
+    from trading.brokers.multi_broker import OandaV20DemoAdapter
+
+    cfg = Settings(
+        app_env="test",
+        database_url=f"sqlite:///{tmp_path / 'live_lifecycle.db'}",
+        enable_background_worker=False,
+        allow_live_trading=True,
+    )
+    app1 = create_app(cfg)
+    c1 = TestClient(app1)
+    reg = c1.post(
+        "/api/v1/auth/register",
+        json={
+            "email": "live_lc@cyrvanta.io",
+            "full_name": "Live Lifecycle",
+            "password": "StrongPassword!2026",
+            "workspace_name": "Live OANDA Desk",
+            "age": 30,
+            "country_code": "US",
+            "accept_required_policies": True,
+        },
+    )
+    assert reg.status_code == 201
+    ws_id = reg.json()["workspace"]["id"]
+    tok = c1.post(
+        "/api/v1/auth/login",
+        json={"email": "live_lc@cyrvanta.io", "password": "StrongPassword!2026"},
+    ).json()["access_token"]
+    hdrs = {"Authorization": f"Bearer {tok}"}
+
+    # Attach mock-transport Oanda LIVE broker directly into workspace runtime after switching LIVE
+    added = c1.post(
+        f"/api/v1/workspaces/{ws_id}/brokers",
+        headers=hdrs,
+        json={
+            "broker_type": "oanda_live",
+            "account_label": "OANDA Live Mock",
+            "server_name": "fxtrade",
+            "environment": "live",
+            "credentials": {"mt5_login": "001-001-777777-001", "mt5_password": "tok"},
+        },
+    )
+    assert added.status_code == 201
+    sw = c1.put(
+        f"/api/v1/workspaces/{ws_id}/environment",
+        headers=hdrs,
+        json={"trading_environment": "live", "confirm_live_capital_risk": True},
+    )
+    assert sw.status_code == 200
+
+    live_adapter = OandaV20DemoAdapter(
+        account_id="001-001-777777-001",
+        access_token="tok",
+        environment=TradingEnvironment.LIVE,
+        demo_only_enforced=False,
+        transport=httpx.MockTransport(_oanda_handler),
+    )
+    rt1 = app1.state.runtime_manager._runtimes[ws_id]
+    with rt1.lock:
+        rt1.broker = live_adapter
+        rt1.execution_engine.broker = live_adapter
+        rt1.radar.broker = live_adapter
+        rt1.portfolio.sync_from_broker(live_adapter.get_open_positions())
+
+    # Open position, reconcile cleanly, then close -> analytics/autopsy/passport MUST record it!
+    ord_res = c1.post(
+        f"/api/v1/workspaces/{ws_id}/trading/orders",
+        headers=hdrs,
+        json={
+            "symbol": "EURUSD",
+            "side": "buy",
+            "stop_loss": 1.0820,
+            "take_profit": 1.0920,
+        },
+    )
+    assert ord_res.status_code == 200, ord_res.text
+    assert ord_res.json()["risk_approval"]["approved"] is True
+    pos_id = ord_res.json()["execution"]["position_id"]
+
+    rec = c1.post(f"/api/v1/workspaces/{ws_id}/trading/reconcile", headers=hdrs)
+    assert rec.status_code == 200
+    assert rec.json()["is_clean"] is True
+
+    cls = c1.post(f"/api/v1/workspaces/{ws_id}/trading/positions/{pos_id}/close", headers=hdrs)
+    assert cls.status_code == 200
+
+    ana = c1.get(f"/api/v1/workspaces/{ws_id}/analytics/summary", headers=hdrs)
+    assert ana.status_code == 200
+    assert ana.json()["summary"]["total_trades"] == 1
+    assert ana.json()["summary"]["net_pnl_usd"] > 0
+
+    aut = c1.get(f"/api/v1/workspaces/{ws_id}/analytics/autopsy", headers=hdrs)
+    assert aut.status_code == 200
+    assert aut.json()["total_trades_analyzed"] == 1
+
+    # Simulated server restart MUST restore live closed_trades via DB hash-chain hydration
+    app2 = create_app(cfg)
+    c2 = TestClient(app2)
+    ana2 = c2.get(f"/api/v1/workspaces/{ws_id}/analytics/summary", headers=hdrs)
+    assert ana2.status_code == 200
+    assert ana2.json()["summary"]["total_trades"] == 1

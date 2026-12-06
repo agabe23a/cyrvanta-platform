@@ -98,7 +98,9 @@ class EconomicCalendarService:
             "horizon": horizon.lower(),
             "timezone": tz_label,
             "provider": self.provider.provider_name,
+            "active_provider": getattr(self.provider, "active_provider_name", self.provider.provider_name),
             "is_live_provider": self.provider.is_live_provider,
+            "failover_events": getattr(self.provider, "last_failovers", []),
             "blackout_window_minutes": {
                 "pre_event": self.pre_event_blackout_minutes,
                 "post_event": self.post_event_blackout_minutes,

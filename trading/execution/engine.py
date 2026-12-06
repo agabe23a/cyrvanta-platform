@@ -6,8 +6,9 @@ import threading
 import time
 from typing import Any
 
-from shared.constants.markets import OrderStatus
+from shared.constants.markets import OrderSide, OrderStatus, get_instrument_spec
 from shared.models.trading import (
+    ClosedTrade,
     ExecutionReport,
     MarketContext,
     OrderRequest,
@@ -22,6 +23,7 @@ from shared.utilities.exceptions import (
     RiskViolationError,
 )
 from shared.utilities.logging import get_logger
+from shared.utilities.time_utils import utc_now
 from trading.brokers.base import BrokerAdapter
 from trading.execution.audit import TradeAuditLedger
 from trading.execution.reconciler import PositionReconciler
@@ -52,6 +54,7 @@ class ExecutionEngine:
         self.max_retries = max(1, min(max_retries, 5))
         self.retry_backoff_seconds = retry_backoff_seconds
         self._order_history: dict[str, ExecutionReport] = {}
+        self._last_closed_by_position_id: dict[str, ClosedTrade] = {}
         self._lock = threading.RLock()
 
     def submit_with_risk_check(
@@ -205,14 +208,69 @@ class ExecutionEngine:
 
     def close_position(self, position_id: str, reason: str = "manual") -> ExecutionReport:
         with self._lock:
+            pre_pos = next(
+                (p for p in self.portfolio.get_positions() if p.position_id == position_id),
+                None,
+            )
+            if pre_pos is None:
+                try:
+                    pre_pos = next(
+                        (p for p in self.broker.get_open_positions() if p.position_id == position_id),
+                        None,
+                    )
+                except Exception:
+                    pre_pos = None
             report = self.broker.close_position(position_id, reason=reason)
             self.portfolio.remove_position(position_id)
+            exit_px = report.fill_price or report.requested_price
             self.audit_ledger.attach_close_outcome(
                 report.client_order_id,
                 close_reason=reason,
-                exit_price=report.fill_price or report.requested_price,
+                exit_price=exit_px,
             )
+            if pre_pos is not None and exit_px > 0:
+                spec = get_instrument_spec(pre_pos.symbol)
+                pips = (
+                    (exit_px - pre_pos.entry_price) / spec.pip_size
+                    if pre_pos.side == OrderSide.BUY
+                    else (pre_pos.entry_price - exit_px) / spec.pip_size
+                )
+                pip_val = spec.pip_value_per_standard_lot(exit_px)
+                gross_pnl = round(pips * pip_val * pre_pos.volume_lots, 2)
+                total_comm = round(pre_pos.commission_usd + report.commission_usd, 4)
+                net_pnl = round(gross_pnl - total_comm, 2)
+                risk_pips = (
+                    abs(pre_pos.entry_price - pre_pos.stop_loss) / spec.pip_size
+                    if pre_pos.stop_loss
+                    else 0.0
+                )
+                risk_usd = risk_pips * pip_val * pre_pos.volume_lots if risk_pips > 0 else 0.0
+                r_mult = round(net_pnl / risk_usd, 3) if risk_usd > 0 else 0.0
+                self._last_closed_by_position_id[position_id] = ClosedTrade(
+                    client_order_id=pre_pos.client_order_id or report.client_order_id,
+                    symbol=pre_pos.symbol,
+                    side=pre_pos.side,
+                    strategy_id=pre_pos.strategy_id,
+                    strategy_version=pre_pos.strategy_version,
+                    volume_lots=pre_pos.volume_lots,
+                    entry_price=pre_pos.entry_price,
+                    exit_price=exit_px,
+                    stop_loss=pre_pos.stop_loss,
+                    take_profit=pre_pos.take_profit,
+                    opened_at=pre_pos.opened_at,
+                    closed_at=utc_now(),
+                    close_reason=reason,
+                    gross_pnl_usd=gross_pnl,
+                    commission_usd=total_comm,
+                    net_pnl_usd=net_pnl,
+                    slippage_pips=report.slippage_pips,
+                    r_multiple=r_mult,
+                )
             return report
+
+    def pop_closed_trade(self, position_id: str) -> ClosedTrade | None:
+        with self._lock:
+            return self._last_closed_by_position_id.pop(position_id, None)
 
     def reconcile_positions(self, *, halt_on_mismatch: bool = True) -> ReconciliationReport:
         with self._lock:

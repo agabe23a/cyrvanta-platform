@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useMemo, useState } from "react";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
@@ -32,8 +33,12 @@ import {
 } from "lucide-react";
 import { CyrvantaLogo } from "@/components/common/CyrvantaLogo";
 import { CyrvantaLoader } from "@/components/motion/CyrvantaLoader";
-import { TapToTradeModal } from "@/components/trade/TapToTradeModal";
 import { useAuth } from "@/hooks/useAuth";
+
+const TapToTradeModal = dynamic(
+  () => import("@/components/trade/TapToTradeModal").then((m) => m.TapToTradeModal),
+  { ssr: false },
+);
 import { useMotionPreference } from "@/hooks/useMotion";
 import { useWorkspaceStream } from "@/hooks/useWorkspaceStream";
 
@@ -680,7 +685,7 @@ export function AppShell({
         </div>
       )}
 
-      <TapToTradeModal open={tapOpen} onClose={() => setTapOpen(false)} />
+      {tapOpen && <TapToTradeModal open={tapOpen} onClose={() => setTapOpen(false)} />}
     </div>
   );
 }

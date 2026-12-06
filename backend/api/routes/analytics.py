@@ -21,24 +21,24 @@ from shared.models.trading import BacktestCostModel
 from shared.schemas.trading import BacktestRunRequest
 from shared.utilities.time_utils import utc_now
 from trading.backtesting.engine import BacktestEngine
-from trading.brokers.simulated_demo import SimulatedDemoBrokerAdapter
 from trading.market_data.historical import generate_synthetic_eurusd_m15
 
 router = APIRouter(prefix="/api/v1/workspaces/{workspace_id}", tags=["Analytics & Audit"])
 
 
-def _get_runtime(request: Request, workspace: WorkspaceModel):
-    return request.app.state.runtime_manager.get_or_create(workspace, workspace.risk_config)
+def _get_runtime(request: Request, workspace: WorkspaceModel, db: Session | None = None):
+    return request.app.state.runtime_manager.get_or_create(workspace, workspace.risk_config, db=db)
 
 
 @router.get("/analytics/summary")
 def analytics_summary(
     request: Request,
     workspace: WorkspaceModel = Depends(get_authorized_workspace),
+    db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
-    rt = _get_runtime(request, workspace)
-    trades = rt.broker.closed_trades if isinstance(rt.broker, SimulatedDemoBrokerAdapter) else []
-    summary = rt.analytics.compute_summary(trades, initial_capital_usd=10_000.0)
+    rt = _get_runtime(request, workspace, db=db)
+    trades = rt.get_closed_trades()
+    summary = rt.analytics.compute_summary(trades, initial_capital_usd=rt.get_equity_baseline())
     return {"summary": summary.model_dump(mode="json")}
 
 
@@ -51,9 +51,10 @@ def analytics_journal(
     outcome: str | None = None,
     query: str | None = None,
     workspace: WorkspaceModel = Depends(get_authorized_workspace),
+    db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
-    rt = _get_runtime(request, workspace)
-    trades = rt.broker.closed_trades if isinstance(rt.broker, SimulatedDemoBrokerAdapter) else []
+    rt = _get_runtime(request, workspace, db=db)
+    trades = rt.get_closed_trades()
     audits = rt.execution_engine.audit_ledger.list_records(workspace_id=workspace.id)
     enriched = rt.journal.build_enriched_entries(
         trades,
@@ -79,7 +80,7 @@ def run_backtest(
     user: UserModel = Depends(require_roles(UserRole.TRADER, UserRole.ADMIN)),
     db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
-    rt = _get_runtime(request, workspace)
+    rt = _get_runtime(request, workspace, db=db)
     try:
         strategy = rt.strategy_registry.get(body.strategy_id)
     except KeyError as exc:
@@ -123,8 +124,9 @@ def run_backtest(
 def list_trade_audit_decisions(
     request: Request,
     workspace: WorkspaceModel = Depends(get_authorized_workspace),
+    db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
-    rt = _get_runtime(request, workspace)
+    rt = _get_runtime(request, workspace, db=db)
     records = rt.execution_engine.audit_ledger.list_records(workspace_id=workspace.id)
     return {
         "count": len(records),
@@ -136,10 +138,11 @@ def list_trade_audit_decisions(
 def export_trade_journal_csv(
     request: Request,
     workspace: WorkspaceModel = Depends(get_authorized_workspace),
+    db: Session = Depends(get_db_session),
 ) -> Response:
     """Download workspace closed-trade journal in standard RFC-4180 CSV format."""
-    rt = _get_runtime(request, workspace)
-    trades = rt.broker.closed_trades if isinstance(rt.broker, SimulatedDemoBrokerAdapter) else []
+    rt = _get_runtime(request, workspace, db=db)
+    trades = rt.get_closed_trades()
     audits = rt.execution_engine.audit_ledger.list_records(workspace_id=workspace.id)
     enriched = rt.journal.build_enriched_entries(trades, audits)
 
@@ -176,9 +179,10 @@ def export_trade_journal_csv(
 def export_audit_trail_json(
     request: Request,
     workspace: WorkspaceModel = Depends(get_authorized_workspace),
+    db: Session = Depends(get_db_session),
 ) -> Response:
     """Download immutable 7-point trade decision audit trail as JSON."""
-    rt = _get_runtime(request, workspace)
+    rt = _get_runtime(request, workspace, db=db)
     records = rt.execution_engine.audit_ledger.list_records(workspace_id=workspace.id)
     payload = {
         "workspace_id": workspace.id,

@@ -65,9 +65,23 @@ export default function CalendarPage() {
             ))}
           </div>
           <span className={`cy-badge ${data?.is_live_provider ? "cy-badge-green" : "cy-badge-amber"}`}>
-            Source: {data?.provider ?? "demo_reference"}
+            Source: {data?.active_provider ?? data?.provider ?? "demo_reference"}
           </span>
         </div>
+
+        {data && !data.is_live_provider && (
+          <div
+            className="cy-card-elevated"
+            style={{
+              marginBottom: 12,
+              borderColor: "rgba(239,68,68,0.45)",
+              color: "#FCA5A5",
+              fontSize: 12,
+            }}
+          >
+            <strong>Synthetic Demo Reference Calendar Active:</strong> Live upstream macro feeds are currently restricted or offline. Event timestamps shown below are synthetic and NOT synchronized to live FOMC/NFP/CPI blackout windows.
+          </div>
+        )}
 
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 10 }}>
           <select className="cy-select" value={tz} onChange={(e) => setTz(e.target.value)}>

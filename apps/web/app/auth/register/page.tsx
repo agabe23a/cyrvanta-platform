@@ -43,7 +43,7 @@ export default function RegisterPage() {
         password,
         device_label: "Initial Web Registration",
       });
-      await setSession(login.access_token);
+      await setSession(login.access_token, login.refresh_token);
       router.push("/dashboard");
     } catch (err: any) {
       setError(err?.message || "Registration failed.");
@@ -58,7 +58,7 @@ export default function RegisterPage() {
         <div style={{ display: "flex", justifyContent: "center", marginBottom: 16 }}>
           <CyrvantaLogo size={36} showWordmark showTagline />
         </div>
-        <h1 style={{ margin: "0 0 6px", fontSize: 20, textAlign: "center" }}>Create CYRVANTA Demo Account</h1>
+        <h1 style={{ margin: "0 0 6px", fontSize: 20, textAlign: "center" }}>Create CYRVANTA Account</h1>
         <p style={{ margin: "0 0 16px", fontSize: 12.5, color: "var(--cy-text-secondary)", textAlign: "center" }}>
           Eligibility & legal consent version tracking enforced server-side.
         </p>

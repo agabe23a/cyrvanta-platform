@@ -35,16 +35,32 @@ export default function NewsPage() {
       subtitle="Strict separation of verified official releases vs editorial reports and unverified headlines"
     >
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 14, flexWrap: "wrap", gap: 10 }}>
-        <select className="cy-select" style={{ width: 180 }} value={currency} onChange={(e) => setCurrency(e.target.value)}>
-          <option value="">All Currencies</option>
-          {["USD", "EUR", "GBP", "JPY"].map((c) => (
-            <option key={c} value={c}>{c}</option>
-          ))}
-        </select>
+        <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+          <select className="cy-select" style={{ width: 180 }} value={currency} onChange={(e) => setCurrency(e.target.value)}>
+            <option value="">All Currencies</option>
+            {["USD", "EUR", "GBP", "JPY", "CHF", "CAD", "AUD", "NZD"].map((c) => (
+              <option key={c} value={c}>{c}</option>
+            ))}
+          </select>
+          {data && (
+            <span className={`cy-badge ${data.is_live_provider ? "cy-badge-green" : "cy-badge-amber"}`}>
+              Source: {data.provider ?? "demo_reference"}
+            </span>
+          )}
+        </div>
         <span className="cy-badge cy-badge-amber">
           Unverified headlines NEVER trigger deterministic trading rules
         </span>
       </div>
+
+      {data?.failover_note && (
+        <div
+          className="cy-card-elevated"
+          style={{ marginBottom: 12, borderColor: "rgba(245,158,11,0.45)", color: "#FCD34D", fontSize: 12 }}
+        >
+          {data.failover_note}
+        </div>
+      )}
 
       {loading && !data ? (
         <div className="cy-card"><CyrvantaLoader label="Loading Finnhub FX news wire & separating verified official releases..." /></div>
@@ -64,8 +80,20 @@ export default function NewsPage() {
             <p style={{ margin: "0 0 10px", fontSize: 13.5, color: "var(--cy-text-secondary)", lineHeight: 1.55 }}>
               {item.summary}
             </p>
-            <div style={{ fontSize: 12, color: "#00D5EB" }}>
-              Exposed Instruments: {(item.exposed_instruments ?? []).join(", ")}
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8, fontSize: 12 }}>
+              <span style={{ color: "#00D5EB" }}>
+                Exposed Instruments: {(item.exposed_instruments ?? []).join(", ")}
+              </span>
+              {typeof item.url === "string" && /^https?:\/\//.test(item.url) && (
+                <a
+                  href={item.url}
+                  target="_blank"
+                  rel="noreferrer noopener"
+                  style={{ color: "#38E8FF", fontWeight: 600 }}
+                >
+                  Open Source Article →
+                </a>
+              )}
             </div>
           </div>
         ))}

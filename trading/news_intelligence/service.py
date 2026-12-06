@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import html
+import re
 import time
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
@@ -16,6 +18,22 @@ from trading.economic_calendar.service import find_exposed_instruments
 
 logger = get_logger(__name__)
 
+_TAG_RE = re.compile(r"<[^>]+>")
+_LIST_BREAK_RE = re.compile(r"</(?:li|p|div|tr)>|<br\s*/?>", re.IGNORECASE)
+_SPACE_RE = re.compile(r"\s+")
+
+
+def _clean_news_text(raw: str, *, max_len: int = 440) -> str:
+    """Strip HTML tags/entities from upstream wire feeds before truncating."""
+    text = html.unescape(raw or "")
+    text = _LIST_BREAK_RE.sub(" · ", text)
+    text = _TAG_RE.sub(" ", text)
+    text = _SPACE_RE.sub(" ", text).strip(" ·\t\r\n")
+    if len(text) > max_len:
+        trimmed = text[:max_len].rsplit(" ", 1)[0].rstrip(" ·,;:")
+        return f"{trimmed}..." if trimmed else f"{text[:max_len]}..."
+    return text
+
 
 class NewsVerificationStatus(StrEnum):
     VERIFIED_OFFICIAL = "verified_official"
@@ -28,6 +46,7 @@ class NewsItem(BaseModel):
     headline: str
     summary: str
     source: str
+    url: str | None = None
     verification_status: NewsVerificationStatus
     published_utc: datetime
     currencies: list[str] = Field(default_factory=list)
@@ -90,11 +109,13 @@ class NewsIntelligenceService:
         items: list[NewsItem] = []
         official_sources = {"reuters", "bloomberg", "federal reserve", "ecb", "imf", "wsj"}
         for row in rows[:20]:
-            headline = str(row.get("headline", "")).strip()
+            headline = _clean_news_text(str(row.get("headline", "")), max_len=240)
             if not headline:
                 continue
-            summary = str(row.get("summary", "")).strip() or headline
-            source = str(row.get("source", "Finnhub Wire"))
+            summary = _clean_news_text(str(row.get("summary", "")), max_len=440) or headline
+            raw_url = str(row.get("url") or "").strip()
+            safe_url = raw_url if raw_url.startswith(("https://", "http://")) else None
+            source = str(row.get("source", "Finnhub Wire")).strip() or "Finnhub Wire"
             ccys = self._infer_currencies(f"{headline} {summary}")
             ver = (
                 NewsVerificationStatus.EDITORIAL_REPORT
@@ -106,8 +127,9 @@ class NewsIntelligenceService:
                 NewsItem(
                     news_id=f"fh-news-{row.get('id', pub_ts)}",
                     headline=headline,
-                    summary=summary[:420],
+                    summary=summary,
                     source=source,
+                    url=safe_url,
                     verification_status=ver,
                     published_utc=datetime.fromtimestamp(pub_ts, tz=UTC),
                     currencies=ccys,

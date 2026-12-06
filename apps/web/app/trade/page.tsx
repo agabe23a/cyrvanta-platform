@@ -1,13 +1,24 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import dynamic from "next/dynamic";
 import { Bell, Calculator, Trash2, RefreshCw, ShieldAlert, ArrowLeftRight, Zap } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
-import { TradingViewChart } from "@/components/charts/TradingViewChart";
-import { ExecutionOverlayChart } from "@/components/charts/ExecutionOverlayChart";
 import { CyrvantaLoader } from "@/components/motion/CyrvantaLoader";
-import { TapToTradeModal } from "@/components/trade/TapToTradeModal";
 import { useToast } from "@/components/common/ToastProvider";
+
+const TradingViewChart = dynamic(
+  () => import("@/components/charts/TradingViewChart").then((m) => m.TradingViewChart),
+  { ssr: false, loading: () => <CyrvantaLoader compact label="Loading TradingView feed..." /> },
+);
+const ExecutionOverlayChart = dynamic(
+  () => import("@/components/charts/ExecutionOverlayChart").then((m) => m.ExecutionOverlayChart),
+  { ssr: false, loading: () => <CyrvantaLoader compact label="Loading Execution Overlay..." /> },
+);
+const TapToTradeModal = dynamic(
+  () => import("@/components/trade/TapToTradeModal").then((m) => m.TapToTradeModal),
+  { ssr: false },
+);
 import { cyrvantaApi } from "@/services/apiClient";
 import { useAuth } from "@/hooks/useAuth";
 import { useUrlParam } from "@/hooks/useUrlParam";

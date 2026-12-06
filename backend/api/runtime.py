@@ -24,6 +24,7 @@ from backend.database.runtime_store import (
     load_bot_config,
     load_guardrail_rows,
     load_hybrid_copilot_state,
+    load_live_closed_trades,
     load_price_alerts,
     load_proposals,
     load_scalp_burst_state,
@@ -32,13 +33,22 @@ from backend.database.runtime_store import (
     load_specialist_desks_state,
     save_adaptive_learner_state,
     save_hybrid_copilot_state,
+    save_live_closed_trade,
     save_scalp_burst_state,
     save_shadow_playbook_state,
     save_simulated_broker_state,
     save_specialist_desks_state,
 )
-from shared.constants.markets import ALL_GLOBAL_INSTRUMENTS, AccountLotMode, AutonomyMode, TradingEnvironment
+from shared.constants.markets import (
+    ALL_GLOBAL_INSTRUMENTS,
+    AccountLotMode,
+    AutonomyMode,
+    Timeframe,
+    TradingEnvironment,
+)
+from shared.models.trading import ClosedTrade, OHLCVBar
 from shared.utilities.crypto import CredentialCipher
+from shared.utilities.exceptions import BrokerConnectionError
 from shared.utilities.logging import get_logger
 from trading.analytics.journal import TradingIntelligenceJournal
 from trading.analytics.metrics import AnalyticsEngine
@@ -57,6 +67,7 @@ from trading.economic_calendar.providers import (
     DemoReferenceCalendarProvider,
     EconomicCalendarProvider,
     FailoverEconomicCalendarProvider,
+    FairEconomyCalendarAdapter,
     FinanceCalendarAdapter,
     FinnhubEconomicCalendarAdapter,
     FMPCalendarAdapter,
@@ -167,7 +178,50 @@ class WorkspaceRuntime:
     active_prop_profile_id: str = "standard_desk"
     active_broker_connection_id: str | None = None
     hydrated_from_db: bool = False
+    closed_trades: list[ClosedTrade] = field(default_factory=list)
     lock: threading.RLock = field(default_factory=threading.RLock)
+
+    def get_closed_trades(self) -> list[ClosedTrade]:
+        if isinstance(self.broker, SimulatedDemoBrokerAdapter):
+            return list(self.broker.closed_trades)
+        return list(self.closed_trades)
+
+    def get_equity_baseline(self, fallback: float = 10_000.0) -> float:
+        try:
+            acct = self.broker.get_account_snapshot(workspace_id=self.workspace_id)
+            if acct.balance_usd > 0:
+                return float(acct.balance_usd)
+        except Exception as exc:
+            logger.debug("Using fallback equity baseline for %s: %s", self.workspace_id, exc)
+        return fallback
+
+    def get_bars_resilient(
+        self,
+        symbol: str,
+        timeframe: Timeframe,
+        *,
+        limit: int = 120,
+    ) -> list[OHLCVBar]:
+        """Fetch historical bars from active broker with failover to market_data_router."""
+        sym = symbol.upper().replace("/", "")
+        try:
+            bars = self.broker.get_historical_bars(sym, timeframe, limit=limit)
+            if bars:
+                return bars
+        except Exception as exc:
+            logger.debug("Broker bar fetch failed on %s (%s): %s", sym, self.broker.broker_name, exc)
+
+        res = self.market_data_router.get_candles_with_failover(sym, timeframe, limit=limit)
+        ext_bars = res.get("bars") or []
+        if ext_bars:
+            return list(ext_bars)
+
+        if self.bot_orchestrator.environment == TradingEnvironment.DEMO:
+            return SimulatedDemoBrokerAdapter().get_historical_bars(sym, timeframe, limit=limit)
+        raise BrokerConnectionError(
+            f"Historical market bars unavailable for {sym} on live broker {self.broker.broker_name}.",
+            retryable=True,
+        )
 
 
 class TradingRuntimeManager:
@@ -226,6 +280,8 @@ class TradingRuntimeManager:
             )
         if self._settings.finnhub_api_key:
             live.append(FinnhubEconomicCalendarAdapter(api_key=self._settings.finnhub_api_key))
+        if self._settings.app_env != "test" and self._settings.calendar_provider != "demo_reference":
+            live.append(FairEconomyCalendarAdapter())
 
         if live and self._settings.calendar_provider != "demo_reference":
             return FailoverEconomicCalendarProvider(live, DemoReferenceCalendarProvider())
@@ -422,6 +478,11 @@ class TradingRuntimeManager:
                 runtime.radar.symbol_mapper = runtime.symbol_mapper
             runtime.active_broker_connection_id = conn.id if conn else None
             runtime.bot_orchestrator.environment = workspace_env
+            try:
+                if runtime.broker.health_check():
+                    runtime.portfolio.sync_from_broker(runtime.broker.get_open_positions())
+            except Exception as exc:
+                logger.debug("Initial portfolio sync skipped for offline broker: %s", exc)
         return routing_mode
 
     def hydrate_runtime(self, db: Session, runtime: WorkspaceRuntime) -> None:
@@ -442,10 +503,16 @@ class TradingRuntimeManager:
             runtime.alert_engine._alerts[alert.alert_id] = alert
         runtime.guardrails.load_rules(load_guardrail_rows(db, ws_id))
         hydrate_passport_ledger(db, ws_id, runtime.passport_ledger)
+        seen_trade_ids = {t.trade_id for t in runtime.closed_trades}
+        for ct in load_live_closed_trades(db, ws_id):
+            if ct.trade_id not in seen_trade_ids:
+                runtime.closed_trades.append(ct)
+                seen_trade_ids.add(ct.trade_id)
         if isinstance(runtime.broker, SimulatedDemoBrokerAdapter):
             saved_broker = load_simulated_broker_state(db, ws_id)
             if saved_broker:
                 runtime.broker.import_state(saved_broker)
+                runtime.portfolio.sync_from_broker(runtime.broker.get_open_positions())
         active_conn = db.scalar(
             select(BrokerConnectionModel).where(
                 BrokerConnectionModel.workspace_id == ws_id,
@@ -596,13 +663,36 @@ class TradingRuntimeManager:
         from trading.strategies.specialist_desks import resolve_desk_for_strategy
 
         self.persist_broker_state(db, rt)
+        last_closed: ClosedTrade | None = None
         if isinstance(rt.broker, SimulatedDemoBrokerAdapter) and rt.broker.closed_trades:
             last_closed = rt.broker.closed_trades[-1]
+        else:
+            last_closed = rt.execution_engine.pop_closed_trade(position_id)
+            if last_closed is not None:
+                rt.closed_trades.append(last_closed)
+                save_live_closed_trade(db, workspace.id, last_closed)
+                chain_entry = rt.passport_ledger.append(
+                    workspace_id=workspace.id,
+                    event_type="live_trade_closed",
+                    payload=last_closed.model_dump(mode="json"),
+                    summary=(
+                        f"Closed {last_closed.symbol} {last_closed.side.value.upper()} "
+                        f"Net ${last_closed.net_pnl_usd:+.2f}"
+                    ),
+                )
+                append_hash_chain_row(db, chain_entry)
+
+        if last_closed is not None:
             env = TradingEnvironment(workspace.trading_environment)
-            acct = rt.broker.get_account_snapshot(workspace_id=workspace.id)
+            drawdown_pct = 0.0
+            try:
+                acct = rt.broker.get_account_snapshot(workspace_id=workspace.id)
+                drawdown_pct = acct.drawdown_pct
+            except Exception as exc:
+                logger.debug("Account drawdown lookup skipped on close for %s: %s", workspace.id, exc)
             rt.risk_engine.record_trade_outcome(
                 is_win=last_closed.net_pnl_usd > 0,
-                current_drawdown_pct=acct.drawdown_pct,
+                current_drawdown_pct=drawdown_pct,
                 environment=env,
             )
             rt.adaptive_learner.record_trade_outcome(

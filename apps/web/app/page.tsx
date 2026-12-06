@@ -72,51 +72,51 @@ const CORE_EIGHT_STRATEGIES = [
 
 const DOES_VS_NEVER = {
   does: [
-    "Enforces 20 server-side risk rules before every order.",
-    "Scales from $10 micro accounts up to institutional desks.",
-    "Scans 112+ global instruments (FX, Metals, Indices & Crypto) with spread caps.",
-    "Writes tamper-evident 7-point audit trails & SHA-256 Strategy Passports.",
-    "Secures logins & broker keys with bcrypt, TOTP MFA & Fernet encryption.",
-    "Separates read-only AI research strictly from trade execution.",
+    "Enforces pre-trade risk, margin, drawdown & correlation rules server-side before order dispatch.",
+    "Scales precision across Standard, Mini, Micro, Cent, and Nano ($10+) account tiers.",
+    "Scans 112 global instruments (FX, Metals, Indices & Crypto) with spread-to-ATR validation.",
+    "Maintains SHA-256 hash-chained trade audit records across Demo & Live workspaces.",
+    "Protects IAM & broker credentials using bcrypt, TOTP MFA & Fernet encryption at rest.",
+    "Isolates Demo paper simulation completely from opt-in Live broker routing.",
   ],
   never: [
-    "Never guarantees trading profits or win-rate promises.",
-    "Never fabricates market prices or unverified online badges.",
-    "Never lets strategies, AI, or client UI bypass the Risk Engine.",
-    "Never activates live-money orders without explicit production authorization.",
-    "Never exposes decrypted MT5 passwords or API secrets in logs or UI.",
-    "Never omits spread, slippage, or commission drag in simulations.",
+    "Never guarantees trading profits, alpha, or win-rate outcomes.",
+    "Never masks synthetic Demo Reference calendar/price data as live upstream feeds.",
+    "Never lets UI state, webhooks, or strategies bypass the server Risk Engine.",
+    "Never submits live broker orders unless .env opt-in and explicit workspace confirmation are active.",
+    "Never exposes broker credentials or third-party API secrets to browser bundles.",
+    "Never omits spread, slippage, or commission drag in walk-forward simulations.",
   ],
 };
 
 const FAQS = [
   {
-    q: "Does CYRVANTA guarantee trading profits?",
-    a: "No. Leveraged foreign exchange and algorithmic trading carry substantial risk of loss. CYRVANTA is an engineering, quantitative research, and disciplined risk-control platform — never a guaranteed-profit product.",
+    q: "Does CYRVANTA guarantee profits or automated returns?",
+    a: "No. Foreign exchange and CFD trading carry substantial risk of loss. CYRVANTA is execution, analytics, and deterministic risk-enforcement software with visible spread, slippage, and drawdown controls.",
   },
   {
-    q: "Can CYRVANTA really size trades safely on a $10 demo account?",
-    a: "Yes. Test the live calculator on this page: our deterministic Position Sizer adapts across Standard, Mini, Cent, and Nano (1-unit) precision while strictly honoring your per-trade percentage risk cap.",
+    q: "How does CYRVANTA prevent small accounts ($10–$500) from violating risk limits?",
+    a: "Test the live Position Sizer below: it converts notional margin and pip value in the account currency across Standard, Mini, Micro, Cent, and Nano modes, rejecting orders whose minimum lot exceeds your percentage risk cap.",
   },
   {
-    q: "How do I connect my MetaTrader 5 Demo account for automation?",
-    a: "Inside Settings Hub → Broker & MT5 Logins, select MetaTrader 5 (Windows Bridge), enter your Demo account login, server, Magic Number, and encrypted write-only password, then verify connectivity with the honest reachability probe.",
+    q: "Which brokers are supported for Demo and Live execution?",
+    a: "CYRVANTA includes connection adapters for OANDA v20 REST, Cloud MT5 Gateways, and a local Windows MT5 Bridge compatible with IC Markets, Pepperstone, FP Markets, Tickmill, XM, and HFM under strict Demo/Live workspace separation.",
   },
   {
-    q: "Can AI Market Analyst or any strategy bypass Risk Engine limits?",
-    a: "Never. Every order — Manual, Assisted Proposal, or Autonomous Bot — must obtain a server-side RiskApproval verifying Emergency Stop, daily loss, drawdown, exposure, currency concentration, correlation, and economic blackouts.",
+    q: "Can AI Market Analyst or TradingView webhooks bypass the Risk Engine?",
+    a: "Never. Every order — Manual, Assisted Proposal, Autonomous Bot, One-Click Radar, or TradingView Webhook — passes through server-side Risk Engine checks for Emergency Stop, drawdown throttle, correlation shield, and blackout windows.",
   },
 ];
 
 const TIERS = [
   {
     name: "Explorer",
-    tag: "Demo Foundations",
+    tag: "Sandbox & Sizing",
     items: [
-      "Isolated DEMO workspace & $10+ adaptive sizing",
-      "7 Forex Major pairs & TradingView charting",
-      "Compact CYRVANTA Radar & 20-Rule Risk Centre",
-      "Read-only AI Market Analyst",
+      "Isolated Demo workspace & $10+ adaptive sizing",
+      "Major FX coverage & TradingView charting",
+      "Compact Radar scanner & server Risk Engine",
+      "Read-only Market Analyst research desk",
     ],
   },
   {
@@ -125,27 +125,27 @@ const TIERS = [
     featured: true,
     items: [
       "Complete 112-instrument global universe (62 FX, Metals, Indices & Crypto)",
-      "All 8 Quantitative Strategies + Multi-Strategy Arena",
+      "8 Strategy Engines + Multi-Strategy Arena",
       "Economic Intelligence Centre & blackout automation",
-      "Trailing Stop, Break-Even & Partial TP Bot Orchestrator",
+      "Hybrid Copilot (Break-Even, Trailing, Partial TP)",
     ],
   },
   {
     name: "Advanced",
-    tag: "Quantitative Desk",
+    tag: "Multi-Venue Desk",
     items: [
-      "Up to 10 isolated workspaces & MT5 Demo Bridge",
-      "Causal Market Simulation Laboratory & shock tests",
-      "Price & Spread Alert Engine + Assisted Proposal Queue",
-      "Full 7-point audit trail & CSV / JSON exports",
+      "Up to 10 isolated Demo & Live workspaces",
+      "Monte Carlo Prop-Firm Survival & Tick-Level Replay",
+      "Broker X-Ray Cost Audit & Correlation Shield",
+      "Full audit trail + RFC-4180 CSV & JSON exports",
     ],
   },
   {
     name: "Enterprise",
     tag: "Institutional",
     items: [
-      "Custom workspaces, 7-role RBAC & governance policies",
-      "Dedicated broker adapters & System Observatory SLAs",
+      "Custom workspaces, 7-role RBAC & governance controls",
+      "Dedicated OANDA, Cloud MT5 & Bridge routing",
       "Commercial market & calendar feed integration",
       "Security audit & compliance review collaboration",
     ],
@@ -296,7 +296,7 @@ export default function PublicHomePage() {
               Sign In
             </Link>
             <Link href="/auth/register" className="cy-btn cy-btn-primary" style={{ padding: "7px 14px", fontSize: 13 }}>
-              Launch Demo
+              Open Terminal
             </Link>
             <button
               type="button"
@@ -320,16 +320,16 @@ export default function PublicHomePage() {
               fontSize: 13.5,
             }}
           >
-            <a href="#architecture" onClick={() => setMobileNavOpen(false)}>Architecture Pipeline</a>
+            <a href="#architecture" onClick={() => setMobileNavOpen(false)}>Execution Pipeline</a>
             <a href="#strategies" onClick={() => setMobileNavOpen(false)}>8 Systematic Strategies</a>
-            <a href="#calculator" onClick={() => setMobileNavOpen(false)}>$10+ Position Calculator</a>
-            <a href="#standards" onClick={() => setMobileNavOpen(false)}>Engineering Governance</a>
-            <a href="#subscriptions" onClick={() => setMobileNavOpen(false)}>Plans</a>
+            <a href="#calculator" onClick={() => setMobileNavOpen(false)}>Risk Sizer</a>
+            <a href="#standards" onClick={() => setMobileNavOpen(false)}>Governance</a>
+            <a href="#subscriptions" onClick={() => setMobileNavOpen(false)}>Workspace Plans</a>
             <Link href="/legal" onClick={() => setMobileNavOpen(false)}>Legal &amp; Risk Policies</Link>
             <a href="#footer-contact" onClick={() => setMobileNavOpen(false)}>Contact Desk</a>
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginTop: 4 }}>
               <Link href="/auth/login" className="cy-btn cy-btn-secondary" style={{ fontSize: 13 }}>Sign In</Link>
-              <Link href="/auth/register" className="cy-btn cy-btn-primary" style={{ fontSize: 13 }}>Launch Demo</Link>
+              <Link href="/auth/register" className="cy-btn cy-btn-primary" style={{ fontSize: 13 }}>Open Terminal</Link>
             </div>
           </div>
         )}
@@ -346,7 +346,7 @@ export default function PublicHomePage() {
       >
         <div style={{ maxWidth: 1140, margin: "0 auto", textAlign: "center" }}>
           <span className="cy-badge cy-badge-cyan" style={{ marginBottom: 14 }}>
-            CYRVANTA · INTELLIGENCE. PRECISION. CONTROL.
+            CYRVANTA · EXECUTION &amp; RISK INFRASTRUCTURE
           </span>
           <h1
             style={{
@@ -370,20 +370,46 @@ export default function PublicHomePage() {
               lineHeight: 1.6,
             }}
           >
-            Eight institutional strategies with weighted A+/A/B confluence grading, 112+ global
-            instruments, live Broker X-Ray across Tier-1 MT5 &amp; API brokers, and an unbypassable
-            20-rule Risk Engine engineered from $10 micro accounts to multi-desk operations.
+            Eight causal strategy engines with weighted A+/A/B confluence, 112+ global
+            instruments, live Broker X-Ray across MT5 &amp; OANDA v20 brokers, and a fail-closed
+            server Risk Engine engineered from $10 micro accounts to multi-desk operations.
           </p>
           <div style={{ display: "flex", justifyContent: "center", flexWrap: "wrap", gap: 12 }}>
             <Link href="/dashboard" className="cy-btn cy-btn-primary" style={{ padding: "12px 24px", fontSize: 15 }}>
-              Launch Interactive Demo Workspace <ArrowRight size={16} />
+              Launch Trading Terminal <ArrowRight size={16} />
             </Link>
             <Link href="/auth/register" className="cy-btn cy-btn-secondary" style={{ padding: "12px 22px", fontSize: 15 }}>
-              Create Isolated Account
+              Create Workspace Account
             </Link>
             <Link href="/legal" className="cy-btn cy-btn-secondary" style={{ padding: "12px 20px", fontSize: 15 }}>
-              Inspect Risk & Legal Policies
+              Risk &amp; Compliance Policies
             </Link>
+          </div>
+          <div
+            style={{
+              marginTop: 22,
+              display: "flex",
+              justifyContent: "center",
+              flexWrap: "wrap",
+              gap: 8,
+              fontSize: 11.5,
+              color: "#94A3B8",
+            }}
+          >
+            {[
+              "IC Markets Raw",
+              "Pepperstone Razor",
+              "FP Markets ECN",
+              "Tickmill Pro",
+              "XM Global",
+              "HFM Zero",
+              "OANDA v20 REST",
+              "Cloud & Windows MT5",
+            ].map((v) => (
+              <span key={v} className="cy-badge cy-badge-neutral">
+                {v}
+              </span>
+            ))}
           </div>
         </div>
 
@@ -635,12 +661,12 @@ export default function PublicHomePage() {
       >
         <div style={{ maxWidth: 1180, margin: "0 auto" }}>
           <div style={{ textAlign: "center", marginBottom: 30 }}>
-            <span className="cy-badge cy-badge-cyan">SAAS ARCHITECTURE</span>
+            <span className="cy-badge cy-badge-cyan">WORKSPACE TIERS</span>
             <h2 style={{ fontFamily: "var(--cy-font-display)", fontSize: 30, margin: "10px 0 8px" }}>
               Configurable Tier Entitlements
             </h2>
             <p style={{ color: "var(--cy-text-secondary)", margin: 0, fontSize: 14 }}>
-              Currently operating in Demo Trial mode — no live payment charges or commercial billing enabled yet.
+              Isolated Demo &amp; Opt-In Live execution infrastructure — commercial SaaS billing disabled in self-hosted mode.
             </p>
           </div>
           <div className="cy-grid-4">
@@ -661,7 +687,7 @@ export default function PublicHomePage() {
                   </span>
                   <h3 style={{ margin: "12px 0 4px", fontSize: 19 }}>{tier.name}</h3>
                   <div style={{ fontSize: 11.5, color: "var(--cy-text-muted)", marginBottom: 14 }}>
-                    Commercial Pricing TBD · Demo Trial Active
+                    Self-Hosted / Sandbox Entitlements
                   </div>
                   <ul style={{ listStyle: "none", padding: 0, margin: 0, display: "grid", gap: 8, fontSize: 12.5 }}>
                     {tier.items.map((item) => (
@@ -677,7 +703,7 @@ export default function PublicHomePage() {
                   className={`cy-btn ${tier.featured ? "cy-btn-primary" : "cy-btn-secondary"}`}
                   style={{ width: "100%", marginTop: 18, fontSize: 13 }}
                 >
-                  Start Demo Trial
+                  Create Workspace
                 </Link>
               </div>
             ))}
@@ -752,7 +778,7 @@ export default function PublicHomePage() {
               </p>
               <div>
                 <span className="cy-badge cy-badge-green">
-                  {liveHealth ? "SYSTEMS OPERATIONAL · DEMO LOCK" : "DEMO ENGINE READY"}
+                  {liveHealth ? `SYSTEMS OPERATIONAL · ${liveHealth.env.toUpperCase()} MODE` : "TERMINAL READY"}
                 </span>
               </div>
             </div>
@@ -760,13 +786,13 @@ export default function PublicHomePage() {
             {/* Column 2: Quick Navigation */}
             <div style={{ display: "grid", gap: 8, alignContent: "start" }}>
               <strong style={{ color: "#F8FAFC", fontSize: 13 }}>Quick Navigation</strong>
-              <a href="#architecture">Execution Architecture</a>
+              <a href="#architecture">Execution Pipeline</a>
               <a href="#strategies">8 Strategy Engines</a>
               <a href="#calculator">$10+ Risk Calculator</a>
-              <a href="#standards">20 Engineering Rules</a>
+              <a href="#standards">Risk Governance</a>
               <a href="#subscriptions">Workspace Plans</a>
               <Link href="/dashboard" style={{ color: "#00D5EB", fontWeight: 600 }}>
-                Launch Demo Desk →
+                Open Terminal →
               </Link>
             </div>
 
