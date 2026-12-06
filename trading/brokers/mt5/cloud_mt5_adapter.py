@@ -46,12 +46,14 @@ class CloudMT5BridgeAdapter(BrokerAdapter):
         account_id: str = "",
         auth_token: str = "",
         demo_only_enforced: bool = True,
+        environment: TradingEnvironment = TradingEnvironment.DEMO,
         timeout_seconds: float = 10.0,
     ) -> None:
         self.gateway_url = gateway_url.rstrip("/")
         self.account_id = account_id.strip()
         self.auth_token = auth_token.strip()
         self.demo_only_enforced = demo_only_enforced
+        self.environment = environment
         self.timeout_seconds = timeout_seconds
         self._client: httpx.Client | None = None
         self._verified_demo_account: bool = False
@@ -193,7 +195,7 @@ class CloudMT5BridgeAdapter(BrokerAdapter):
         free_m = float(d.get("freeMargin", max(0.0, eq - margin)))
         return AccountSnapshot(
             workspace_id=workspace_id,
-            environment=TradingEnvironment.DEMO,
+            environment=self.environment,
             balance_usd=bal,
             equity_usd=eq,
             margin_used_usd=margin,

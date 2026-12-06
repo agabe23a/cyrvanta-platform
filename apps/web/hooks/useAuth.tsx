@@ -81,6 +81,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setUser(null);
       })
       .finally(() => setLoading(false));
+
+    const onStorageSync = (e: StorageEvent) => {
+      if (e.key !== TOKEN_STORAGE_KEY) return;
+      if (!e.newValue) {
+        setToken(null);
+        setUser(null);
+        setWorkspaces([]);
+        setActiveWorkspace(null);
+        return;
+      }
+      loadSession(e.newValue).catch(() => {});
+    };
+    window.addEventListener("storage", onStorageSync);
+    return () => window.removeEventListener("storage", onStorageSync);
   }, [loadSession]);
 
   const markStartupDone = useCallback(() => {

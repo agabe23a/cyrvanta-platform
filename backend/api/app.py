@@ -88,18 +88,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.ws_hub = ws.WorkspaceWebSocketHub()
     app.state.bg_daemon = BackgroundTradingDaemon(app, interval_seconds=cfg.worker_interval_seconds)
 
+    # Register RateLimiter -> SecurityHeaders -> CORSMiddleware so CORSMiddleware runs OUTERMOST
+    # and attaches Access-Control-Allow-Origin headers even on 429 or error responses.
+    app.add_middleware(
+        SlidingWindowRateLimiterMiddleware,
+        max_requests=cfg.rate_limit_requests,
+        window_seconds=cfg.rate_limit_window_seconds,
+    )
+    app.add_middleware(SecurityHeadersMiddleware)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=cfg.cors_origin_list,
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
-    )
-    app.add_middleware(SecurityHeadersMiddleware)
-    app.add_middleware(
-        SlidingWindowRateLimiterMiddleware,
-        max_requests=cfg.rate_limit_requests,
-        window_seconds=cfg.rate_limit_window_seconds,
     )
 
     @app.exception_handler(AuthenticationError)

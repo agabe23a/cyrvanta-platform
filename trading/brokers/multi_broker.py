@@ -86,25 +86,36 @@ def _from_oanda_instrument(instrument: str) -> str:
 
 
 class OandaV20DemoAdapter(BrokerAdapter):
-    """Linux-native REST adapter for OANDA v20 fxTrade Practice (DEMO locked by default)."""
+    """Linux-native REST adapter for OANDA v20 fxTrade Practice (DEMO) and Live accounts."""
 
     def __init__(
         self,
         *,
         account_id: str,
         access_token: str,
-        base_url: str = "https://api-fxpractice.oanda.com/v3",
+        base_url: str | None = None,
         demo_only_enforced: bool = True,
+        environment: TradingEnvironment = TradingEnvironment.DEMO,
         timeout_seconds: float = 8.0,
         transport: httpx.BaseTransport | None = None,
     ) -> None:
-        if demo_only_enforced and "fxpractice" not in base_url and "127.0.0.1" not in base_url:
+        resolved_url = (
+            base_url
+            if base_url
+            else (
+                "https://api-fxtrade.oanda.com/v3"
+                if environment == TradingEnvironment.LIVE
+                else "https://api-fxpractice.oanda.com/v3"
+            )
+        )
+        if demo_only_enforced and "fxpractice" not in resolved_url and "127.0.0.1" not in resolved_url:
             raise BrokerConnectionError(
                 "OANDA live endpoint rejected while demo_only_enforced=True. Use api-fxpractice.oanda.com."
             )
         self._account_id = account_id.strip()
-        self._base_url = base_url.rstrip("/")
+        self._base_url = resolved_url.rstrip("/")
         self._demo_only = demo_only_enforced
+        self._environment = environment
         self._client = httpx.Client(
             timeout=timeout_seconds,
             headers={"Authorization": f"Bearer {access_token.strip()}"},
@@ -113,11 +124,11 @@ class OandaV20DemoAdapter(BrokerAdapter):
 
     @property
     def broker_name(self) -> str:
-        return "oanda_demo"
+        return "oanda_live" if self._environment == TradingEnvironment.LIVE else "oanda_demo"
 
     @property
     def environment(self) -> TradingEnvironment:
-        return TradingEnvironment.DEMO
+        return self._environment
 
     def health_check(self) -> bool:
         if not self._account_id:
@@ -140,7 +151,7 @@ class OandaV20DemoAdapter(BrokerAdapter):
         unrealized = float(acct.get("unrealizedPL", 0.0))
         return AccountSnapshot(
             workspace_id=workspace_id,
-            environment=TradingEnvironment.DEMO,
+            environment=self._environment,
             balance_usd=bal,
             equity_usd=nav,
             margin_used_usd=margin_used,

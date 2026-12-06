@@ -47,22 +47,27 @@ export function useWorkspaceStream(
     ticks: {},
     openPositions: [],
   });
-  const retryRef = useRef<number>(1000);
+  const retryRef = useRef<number>(1500);
+  const preOpenFailuresRef = useRef<number>(0);
   const wsRef = useRef<WebSocket | null>(null);
 
   useEffect(() => {
     if (!token || !workspaceId || typeof window === "undefined") return;
     let closed = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
+    preOpenFailuresRef.current = 0;
 
     const connect = () => {
       if (closed) return;
+      let openedThisAttempt = false;
       try {
         const base = cyrvantaApi.workspaceWsUrl(workspaceId, token);
         const url = symbolsKey ? `${base}&symbols=${encodeURIComponent(symbolsKey)}` : base;
         const ws = new WebSocket(url);
         wsRef.current = ws;
         ws.onopen = () => {
+          openedThisAttempt = true;
+          preOpenFailuresRef.current = 0;
           retryRef.current = 1500;
           if (!closed) setState((prev) => ({ ...prev, connected: true }));
         };
@@ -88,11 +93,18 @@ export function useWorkspaceStream(
             // Ignore malformed frame
           }
         };
-        ws.onclose = () => {
+        ws.onclose = (evt) => {
           if (closed) return;
           setState((prev) => ({ ...prev, connected: false }));
+          if (!openedThisAttempt) {
+            preOpenFailuresRef.current += 1;
+          }
+          // Stop reconnect storm if server explicitly rejects token/workspace auth (4401/4403 or repeated pre-open rejects)
+          if (evt.code === 4401 || evt.code === 4403 || preOpenFailuresRef.current >= 4) {
+            return;
+          }
           const wait = retryRef.current;
-          retryRef.current = Math.min(15000, wait * 1.8);
+          retryRef.current = Math.min(30000, wait * 2);
           timer = setTimeout(connect, wait);
         };
         ws.onerror = () => {

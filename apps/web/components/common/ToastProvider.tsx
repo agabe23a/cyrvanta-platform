@@ -1,6 +1,6 @@
 "use client";
 
-import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { AlertTriangle, CheckCircle2, Info, X, XCircle } from "lucide-react";
 
 export type ToastKind = "success" | "warning" | "error" | "info";
@@ -118,15 +118,18 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
     };
   }, [dismiss]);
 
-  const value: ToastContextValue = {
-    push: pushToast,
-    success: (message, title) => pushToast({ kind: "success", title: title ?? "Applied", message }),
-    warning: (message, title) => pushToast({ kind: "warning", title: title ?? "Warning", message }),
-    notApplied: (message, title) =>
-      pushToast({ kind: "warning", title: title ?? "Change Not Applied", message }),
-    error: (message, title) => pushToast({ kind: "error", title: title ?? "Error", message }),
-    info: (message, title) => pushToast({ kind: "info", title: title ?? "Notice", message }),
-  };
+  const value = useMemo<ToastContextValue>(
+    () => ({
+      push: pushToast,
+      success: (message, title) => pushToast({ kind: "success", title: title ?? "Applied", message }),
+      warning: (message, title) => pushToast({ kind: "warning", title: title ?? "Warning", message }),
+      notApplied: (message, title) =>
+        pushToast({ kind: "warning", title: title ?? "Change Not Applied", message }),
+      error: (message, title) => pushToast({ kind: "error", title: title ?? "Error", message }),
+      info: (message, title) => pushToast({ kind: "info", title: title ?? "Notice", message }),
+    }),
+    [],
+  );
 
   return (
     <ToastContext.Provider value={value}>

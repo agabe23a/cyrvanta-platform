@@ -41,11 +41,13 @@ class MT5BridgeClient(BrokerAdapter):
         *,
         timeout_seconds: float = 10.0,
         demo_only_enforced: bool = True,
+        environment: TradingEnvironment = TradingEnvironment.DEMO,
         transport: httpx.BaseTransport | None = None,
     ) -> None:
         self._base_url = base_url.rstrip("/")
         self._api_key = api_key
         self._demo_only_enforced = demo_only_enforced
+        self._environment = environment
         self._client = httpx.Client(
             base_url=self._base_url,
             timeout=timeout_seconds,
@@ -62,7 +64,7 @@ class MT5BridgeClient(BrokerAdapter):
 
     @property
     def environment(self) -> TradingEnvironment:
-        return TradingEnvironment.DEMO
+        return self._environment
 
     def close(self) -> None:
         self._client.close()

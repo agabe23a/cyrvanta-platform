@@ -17,7 +17,7 @@ from shared.utilities.logging import JsonFormatter, scrub_sensitive_data
 
 @pytest.mark.unit
 def test_default_settings_enforce_demo_environment() -> None:
-    cfg = Settings(database_url="sqlite:///:memory:")
+    cfg = Settings(_env_file=None, database_url="sqlite:///:memory:")
     assert cfg.trading_environment == TradingEnvironment.DEMO
     assert cfg.allow_live_trading is False
 

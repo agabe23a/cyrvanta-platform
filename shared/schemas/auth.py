@@ -88,6 +88,12 @@ class AccountStatusUpdateRequest(BaseModel):
 class WorkspaceCreateRequest(BaseModel):
     name: str = Field(min_length=2, max_length=120)
     autonomy_mode: AutonomyMode = AutonomyMode.ASSISTED
+    trading_environment: TradingEnvironment = TradingEnvironment.DEMO
+
+
+class WorkspaceEnvironmentUpdateRequest(BaseModel):
+    trading_environment: TradingEnvironment
+    confirm_live_capital_risk: bool = False
 
 
 class WorkspaceResponse(BaseModel):
@@ -120,8 +126,10 @@ class GoogleIdTokenLoginRequest(BaseModel):
 class BrokerConnectionCreateRequest(BaseModel):
     broker_type: str = Field(
         pattern=(
-            "^(simulated_demo|mt5_bridge|cloud_mt5_demo|xm_mt5_demo|hfm_mt5_demo|pepperstone_demo|"
-            "ic_markets_demo|fp_markets_demo|tickmill_demo|oanda_demo|ctrader_demo|ibkr_paper)$"
+            "^(simulated_demo|mt5_bridge|cloud_mt5_demo|cloud_mt5_live|xm_mt5_demo|xm_mt5_live|"
+            "hfm_mt5_demo|hfm_mt5_live|pepperstone_demo|pepperstone_live|ic_markets_demo|ic_markets_live|"
+            "fp_markets_demo|fp_markets_live|tickmill_demo|tickmill_live|oanda_demo|oanda_live|"
+            "ctrader_demo|ctrader_live|ibkr_paper)$"
         )
     )
     account_label: str = Field(min_length=2, max_length=120)

@@ -6,10 +6,17 @@ import threading
 from dataclasses import dataclass, field
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from backend.config import Settings
-from backend.database.models import RiskConfigModel, TradeAuditLogModel, TradeOrderModel, WorkspaceModel
+from backend.database.models import (
+    BrokerConnectionModel,
+    RiskConfigModel,
+    TradeAuditLogModel,
+    TradeOrderModel,
+    WorkspaceModel,
+)
 from backend.database.runtime_store import (
     append_hash_chain_row,
     hydrate_passport_ledger,
@@ -31,6 +38,8 @@ from backend.database.runtime_store import (
     save_specialist_desks_state,
 )
 from shared.constants.markets import ALL_GLOBAL_INSTRUMENTS, AccountLotMode, AutonomyMode, TradingEnvironment
+from shared.utilities.crypto import CredentialCipher
+from shared.utilities.logging import get_logger
 from trading.analytics.journal import TradingIntelligenceJournal
 from trading.analytics.metrics import AnalyticsEngine
 from trading.analytics.passport import VerifiedPassportLedger
@@ -42,6 +51,7 @@ from trading.brokers.base import BrokerAdapter
 from trading.brokers.execution_router import SmartBrokerXRayRouter
 from trading.brokers.mt5.bridge_client import MT5BridgeClient
 from trading.brokers.mt5.cloud_mt5_adapter import CloudMT5BridgeAdapter
+from trading.brokers.multi_broker import OandaV20DemoAdapter
 from trading.brokers.simulated_demo import SimulatedDemoBrokerAdapter
 from trading.economic_calendar.providers import (
     DemoReferenceCalendarProvider,
@@ -90,6 +100,29 @@ from trading.strategies.meta_allocator import RegimeAdaptiveMetaAllocator
 from trading.strategies.registry import StrategyCoordinator, StrategyRegistry
 from trading.strategies.specialist_desks import SpecialistDesksCoordinator
 from trading.strategies.voting_engine import MultiTimeframeVotingEngine
+
+logger = get_logger(__name__)
+
+MT5_BRIDGE_TYPES: frozenset[str] = frozenset(
+    {
+        "mt5_bridge",
+        "mt5_live",
+        "xm_mt5_demo",
+        "xm_mt5_live",
+        "hfm_mt5_demo",
+        "hfm_mt5_live",
+        "pepperstone_demo",
+        "pepperstone_live",
+        "ic_markets_demo",
+        "ic_markets_live",
+        "fp_markets_demo",
+        "fp_markets_live",
+        "tickmill_demo",
+        "tickmill_live",
+    }
+)
+CLOUD_MT5_TYPES: frozenset[str] = frozenset({"cloud_mt5_demo", "cloud_mt5_live"})
+OANDA_TYPES: frozenset[str] = frozenset({"oanda_demo", "oanda_live"})
 
 
 @dataclass
@@ -198,11 +231,207 @@ class TradingRuntimeManager:
             return FailoverEconomicCalendarProvider(live, DemoReferenceCalendarProvider())
         return DemoReferenceCalendarProvider()
 
+    def _decrypt_credentials(self, encrypted_blob: str | None) -> dict[str, Any]:
+        if not encrypted_blob:
+            return {}
+        try:
+            data = CredentialCipher(self._settings.encryption_key).decrypt_dict(encrypted_blob)
+            return data if isinstance(data, dict) else {}
+        except Exception as exc:
+            logger.warning("Failed to decrypt stored broker credentials: %s", exc)
+            return {}
+
+    def apply_broker_connection(
+        self,
+        conn: BrokerConnectionModel | None,
+        runtime: WorkspaceRuntime,
+        *,
+        workspace_env: TradingEnvironment = TradingEnvironment.DEMO,
+        db: Session | None = None,
+    ) -> str:
+        """Bind an active stored broker connection onto a live WorkspaceRuntime.
+
+        Demo workspaces ALWAYS enforce demo-only adapters and preserve offline
+        SimulatedDemoBrokerAdapter fallback when preset bridges are not running.
+        Live workspaces require `allow_live_trading=True` plus an active LIVE
+        broker connection and NEVER silently fall back to simulated fills.
+        """
+        new_broker: BrokerAdapter | None = None
+        routing_mode = "simulated_demo"
+
+        if conn is None:
+            new_broker = SimulatedDemoBrokerAdapter()
+            if db is not None:
+                saved = load_simulated_broker_state(db, runtime.workspace_id)
+                if saved:
+                    new_broker.import_state(saved)
+        else:
+            conn_env = TradingEnvironment(conn.environment)
+            # Fail-closed guard: Demo workspace or globally disabled live trading NEVER attaches Live.
+            if workspace_env == TradingEnvironment.DEMO or not self._settings.allow_live_trading:
+                demo_only = True
+                if conn_env == TradingEnvironment.LIVE:
+                    # Staged Live broker while workspace still in DEMO: stay safely on Simulated Demo
+                    routing_mode = "staged_live_while_workspace_demo"
+                    if not isinstance(runtime.broker, SimulatedDemoBrokerAdapter):
+                        new_broker = SimulatedDemoBrokerAdapter()
+                        if db is not None:
+                            saved = load_simulated_broker_state(db, runtime.workspace_id)
+                            if saved:
+                                new_broker.import_state(saved)
+                elif conn.broker_type == "simulated_demo":
+                    new_broker = SimulatedDemoBrokerAdapter()
+                    if db is not None:
+                        saved = load_simulated_broker_state(db, runtime.workspace_id)
+                        if saved:
+                            new_broker.import_state(saved)
+                    routing_mode = "simulated_demo"
+                elif conn.broker_type in OANDA_TYPES:
+                    creds = self._decrypt_credentials(conn.encrypted_credentials)
+                    acct_id = str(
+                        creds.get("account_id") or creds.get("mt5_login") or creds.get("login") or ""
+                    ).strip()
+                    tok = str(creds.get("access_token") or creds.get("bridge_api_key") or "").strip()
+                    base_url = str(creds.get("bridge_url") or "").strip() or None
+                    if acct_id and tok:
+                        new_broker = OandaV20DemoAdapter(
+                            account_id=acct_id,
+                            access_token=tok,
+                            environment=TradingEnvironment.DEMO,
+                            base_url=base_url,
+                            demo_only_enforced=demo_only,
+                        )
+                        routing_mode = "oanda_demo"
+                elif conn.broker_type in CLOUD_MT5_TYPES:
+                    creds = self._decrypt_credentials(conn.encrypted_credentials)
+                    acct_id = str(
+                        creds.get("account_id")
+                        or creds.get("mt5_login")
+                        or creds.get("login")
+                        or self._settings.cloud_mt5_account_id
+                        or ""
+                    ).strip()
+                    tok = str(
+                        creds.get("auth_token")
+                        or creds.get("bridge_api_key")
+                        or self._settings.cloud_mt5_auth_token
+                        or ""
+                    ).strip()
+                    gw_url = str(creds.get("bridge_url") or self._settings.cloud_mt5_gateway_url).strip()
+                    if acct_id and tok:
+                        new_broker = CloudMT5BridgeAdapter(
+                            gateway_url=gw_url,
+                            account_id=acct_id,
+                            auth_token=tok,
+                            environment=TradingEnvironment.DEMO,
+                            demo_only_enforced=demo_only,
+                            timeout_seconds=self._settings.mt5_bridge_timeout_seconds,
+                        )
+                        routing_mode = "cloud_mt5_demo"
+                elif conn.broker_type in MT5_BRIDGE_TYPES:
+                    creds = self._decrypt_credentials(conn.encrypted_credentials)
+                    bridge_url = str(creds.get("bridge_url") or "").strip()
+                    bridge_key = str(
+                        creds.get("bridge_api_key")
+                        or creds.get("mt5_password")
+                        or self._settings.mt5_bridge_api_key
+                        or ""
+                    ).strip()
+                    if bridge_url:
+                        candidate = MT5BridgeClient(
+                            base_url=bridge_url,
+                            api_key=bridge_key,
+                            timeout_seconds=min(2.5, self._settings.mt5_bridge_timeout_seconds),
+                            environment=TradingEnvironment.DEMO,
+                            demo_only_enforced=True,
+                        )
+                        if candidate.health_check():
+                            new_broker = candidate
+                            routing_mode = "mt5_bridge_demo"
+                        else:
+                            routing_mode = "demo_preset_offline_fallback"
+            else:
+                # Active LIVE Workspace with allow_live_trading=True
+                creds = self._decrypt_credentials(conn.encrypted_credentials)
+                if conn.broker_type in OANDA_TYPES:
+                    acct_id = str(
+                        creds.get("account_id") or creds.get("mt5_login") or creds.get("login") or ""
+                    ).strip()
+                    tok = str(creds.get("access_token") or creds.get("bridge_api_key") or "").strip()
+                    base_url = str(creds.get("bridge_url") or "").strip() or None
+                    new_broker = OandaV20DemoAdapter(
+                        account_id=acct_id,
+                        access_token=tok,
+                        environment=TradingEnvironment.LIVE,
+                        base_url=base_url,
+                        demo_only_enforced=False,
+                    )
+                    routing_mode = "oanda_live"
+                elif conn.broker_type in CLOUD_MT5_TYPES:
+                    acct_id = str(
+                        creds.get("account_id")
+                        or creds.get("mt5_login")
+                        or creds.get("login")
+                        or self._settings.cloud_mt5_account_id
+                        or ""
+                    ).strip()
+                    tok = str(
+                        creds.get("auth_token")
+                        or creds.get("bridge_api_key")
+                        or self._settings.cloud_mt5_auth_token
+                        or ""
+                    ).strip()
+                    gw_url = str(creds.get("bridge_url") or self._settings.cloud_mt5_gateway_url).strip()
+                    new_broker = CloudMT5BridgeAdapter(
+                        gateway_url=gw_url,
+                        account_id=acct_id,
+                        auth_token=tok,
+                        environment=TradingEnvironment.LIVE,
+                        demo_only_enforced=False,
+                        timeout_seconds=self._settings.mt5_bridge_timeout_seconds,
+                    )
+                    routing_mode = "cloud_mt5_live"
+                elif conn.broker_type in MT5_BRIDGE_TYPES:
+                    bridge_url = str(
+                        creds.get("bridge_url") or self._settings.mt5_bridge_url or "http://127.0.0.1:8001"
+                    ).strip()
+                    bridge_key = str(
+                        creds.get("bridge_api_key")
+                        or creds.get("mt5_password")
+                        or self._settings.mt5_bridge_api_key
+                        or ""
+                    ).strip()
+                    new_broker = MT5BridgeClient(
+                        base_url=bridge_url,
+                        api_key=bridge_key,
+                        timeout_seconds=self._settings.mt5_bridge_timeout_seconds,
+                        environment=TradingEnvironment.LIVE,
+                        demo_only_enforced=False,
+                    )
+                    routing_mode = "mt5_bridge_live"
+
+        with runtime.lock:
+            if new_broker is not None:
+                runtime.broker = new_broker
+                runtime.execution_engine.broker = new_broker
+                runtime.radar.broker = new_broker
+                if isinstance(new_broker, SimulatedDemoBrokerAdapter):
+                    runtime.symbol_mapper = new_broker.symbol_mapper
+                else:
+                    runtime.symbol_mapper = BrokerSymbolMapper(available_symbols=list(ALL_GLOBAL_INSTRUMENTS))
+                runtime.radar.symbol_mapper = runtime.symbol_mapper
+            runtime.active_broker_connection_id = conn.id if conn else None
+            runtime.bot_orchestrator.environment = workspace_env
+        return routing_mode
+
     def hydrate_runtime(self, db: Session, runtime: WorkspaceRuntime) -> None:
         """Reload persisted bot config, proposals, price alerts, guardrails & hash chain after restart."""
         if runtime.hydrated_from_db:
             return
         ws_id = runtime.workspace_id
+        ws_row = db.get(WorkspaceModel, ws_id)
+        ws_env = TradingEnvironment(ws_row.trading_environment) if ws_row else TradingEnvironment.DEMO
+        runtime.bot_orchestrator.environment = ws_env
         saved_cfg = load_bot_config(db, ws_id)
         if saved_cfg is not None:
             runtime.bot_orchestrator.config = saved_cfg
@@ -217,6 +446,14 @@ class TradingRuntimeManager:
             saved_broker = load_simulated_broker_state(db, ws_id)
             if saved_broker:
                 runtime.broker.import_state(saved_broker)
+        active_conn = db.scalar(
+            select(BrokerConnectionModel).where(
+                BrokerConnectionModel.workspace_id == ws_id,
+                BrokerConnectionModel.is_active.is_(True),
+            )
+        )
+        if active_conn is not None:
+            self.apply_broker_connection(active_conn, runtime, workspace_env=ws_env, db=db)
         saved_learner = load_adaptive_learner_state(db, ws_id)
         if saved_learner:
             runtime.adaptive_learner.import_state(saved_learner)
@@ -404,6 +641,8 @@ class TradingRuntimeManager:
     ) -> WorkspaceRuntime:
         if workspace.id in self._runtimes:
             rt = self._runtimes[workspace.id]
+            rt.bot_orchestrator.environment = TradingEnvironment(workspace.trading_environment)
+            rt.risk_engine.limits.allow_live_trading = self._settings.allow_live_trading
             if db is not None and not rt.hydrated_from_db:
                 self.hydrate_runtime(db, rt)
             return rt

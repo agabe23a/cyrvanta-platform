@@ -173,16 +173,10 @@ def import_broker_symbols(
     source = "broker_catalog_profile"
     payload = build_broker_symbol_import_payload(conn.broker_type, suffix_override=body.suffix_override)
 
+    from backend.api.runtime import MT5_BRIDGE_TYPES
+
     # Attempt live MT5 bridge discovery if configured and online
-    if conn.broker_type in {
-        "mt5_bridge",
-        "xm_mt5_demo",
-        "hfm_mt5_demo",
-        "pepperstone_demo",
-        "ic_markets_demo",
-        "fp_markets_demo",
-        "tickmill_demo",
-    }:
+    if conn.broker_type in MT5_BRIDGE_TYPES:
         try:
             from shared.utilities.crypto import CredentialCipher
 
@@ -190,7 +184,15 @@ def import_broker_symbols(
             bridge_url = str(creds.get("bridge_url") or settings.mt5_bridge_url or "").strip()
             bridge_key = str(creds.get("bridge_api_key") or settings.mt5_bridge_api_key or "").strip()
             if bridge_url:
-                client = MT5BridgeClient(base_url=bridge_url, api_key=bridge_key, timeout_seconds=2.5)
+                conn_env = TradingEnvironment(conn.environment)
+                demo_only = conn_env == TradingEnvironment.DEMO or not settings.allow_live_trading
+                client = MT5BridgeClient(
+                    base_url=bridge_url,
+                    api_key=bridge_key,
+                    timeout_seconds=2.5,
+                    environment=conn_env,
+                    demo_only_enforced=demo_only,
+                )
                 if client.health_check():
                     live_syms = client.list_symbols() if hasattr(client, "list_symbols") else []
                     if live_syms:

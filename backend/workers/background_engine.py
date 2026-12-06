@@ -200,24 +200,29 @@ class BackgroundTradingDaemon:
 
                     # 3. Broadcast live snapshot to any subscribed WebSocket dashboard clients
                     if ws_hub is not None and ws_hub.has_clients(ws_id):
-                        acct = rt.broker.get_account_snapshot(workspace_id=ws_id)
-                        eur_tick = rt.broker.get_latest_tick("EURUSD")
-                        await ws_hub.broadcast(
-                            ws_id,
-                            {
-                                "type": "telemetry_tick",
-                                "workspace_id": ws_id,
-                                "timestamp": utc_now().isoformat(),
-                                "eurusd": eur_tick.model_dump(mode="json"),
-                                "equity_usd": acct.equity_usd,
-                                "open_positions": [
-                                    p.model_dump(mode="json") for p in rt.broker.get_open_positions()
-                                ],
-                                "pending_proposals_count": len(
-                                    rt.bot_orchestrator.list_proposals(only_pending=True)
-                                ),
-                            },
-                        )
+                        try:
+                            acct = rt.broker.get_account_snapshot(workspace_id=ws_id)
+                            eur_tick = rt.broker.get_latest_tick("EURUSD")
+                            open_pos = [
+                                p.model_dump(mode="json") for p in rt.broker.get_open_positions()
+                            ]
+                            await ws_hub.broadcast(
+                                ws_id,
+                                {
+                                    "type": "telemetry_tick",
+                                    "workspace_id": ws_id,
+                                    "timestamp": utc_now().isoformat(),
+                                    "broker_healthy": True,
+                                    "eurusd": eur_tick.model_dump(mode="json"),
+                                    "equity_usd": acct.equity_usd,
+                                    "open_positions": open_pos,
+                                    "pending_proposals_count": len(
+                                        rt.bot_orchestrator.list_proposals(only_pending=True)
+                                    ),
+                                },
+                            )
+                        except Exception as exc:
+                            logger.debug("WS broadcast skipped for offline broker %s: %s", ws_id, exc)
                 except Exception as exc:
                     self.last_error = str(exc)
                     logger.warning("Background daemon workspace %s error: %s", ws_id, exc)

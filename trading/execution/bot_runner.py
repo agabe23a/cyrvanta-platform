@@ -159,7 +159,10 @@ class AutomationBotOrchestrator:
 
         active_env = (
             TradingEnvironment.LIVE
-            if self.execution_engine.risk_engine.limits.allow_live_trading
+            if (
+                self.environment == TradingEnvironment.LIVE
+                and self.execution_engine.risk_engine.limits.allow_live_trading
+            )
             else TradingEnvironment.DEMO
         )
         order = OrderRequest(

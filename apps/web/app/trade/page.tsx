@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Bell, Calculator, Trash2, RefreshCw, ShieldAlert, ArrowLeftRight, Zap } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
 import { TradingViewChart } from "@/components/charts/TradingViewChart";
@@ -92,17 +92,20 @@ export default function TradePage() {
   }, [loadMarket]);
 
   const liveTick = stream.ticks[symbol.toUpperCase()] ?? tick;
+  const liveTickRef = useRef<any>(null);
+  liveTickRef.current = liveTick;
 
   const computeSlTpPrices = useCallback(() => {
-    if (!liveTick) return null;
+    const t = liveTickRef.current;
+    if (!t) return null;
     const pipSize =
-      Number(liveTick.pip_size) > 0
-        ? Number(liveTick.pip_size)
+      Number(t.pip_size) > 0
+        ? Number(t.pip_size)
         : symbol.endsWith("JPY")
           ? 0.01
           : 0.0001;
     const digits = pipSize >= 1 ? 2 : pipSize >= 0.1 ? 2 : pipSize >= 0.01 ? 3 : 5;
-    const ref = side === "buy" ? liveTick.ask : liveTick.bid;
+    const ref = side === "buy" ? t.ask : t.bid;
     const sl = side === "buy" ? ref - slPips * pipSize : ref + slPips * pipSize;
     const tp = side === "buy" ? ref + tpPips * pipSize : ref - tpPips * pipSize;
     return {
@@ -110,7 +113,7 @@ export default function TradePage() {
       take_profit: Number(tp.toFixed(digits)),
       pip_size: pipSize,
     };
-  }, [liveTick, symbol, side, slPips, tpPips]);
+  }, [symbol, side, slPips, tpPips]);
 
   useEffect(() => {
     const prices = computeSlTpPrices();
@@ -126,7 +129,7 @@ export default function TradePage() {
       })
       .then(setPreview)
       .catch(() => {});
-  }, [token, activeWorkspace, symbol, side, orderType, trailingStop, computeSlTpPrices]);
+  }, [token, activeWorkspace?.id, symbol, side, orderType, trailingStop, slPips, tpPips, tick, computeSlTpPrices]);
 
   async function runDevilsAdvocate() {
     const prices = computeSlTpPrices();

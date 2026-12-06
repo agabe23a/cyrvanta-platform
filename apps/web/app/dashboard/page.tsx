@@ -3,7 +3,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ShieldCheck, Sparkles, Radar, CalendarDays, Activity, RefreshCw, Bot, Bell, Check, X } from "lucide-react";
+import { ShieldCheck, BrainCircuit, Radar, CalendarDays, Activity, RefreshCw, Bot, Bell, Check, X } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
 import { TradingViewChart } from "@/components/charts/TradingViewChart";
 import { EmergencyStopPanel } from "@/components/risk/EmergencyStopPanel";
@@ -76,10 +76,12 @@ export default function DashboardPage() {
   const riskClass =
     riskBadge === "safe" ? "cy-badge-green" : riskBadge === "elevated" ? "cy-badge-amber" : "cy-badge-red";
 
+  const envUpper = activeWorkspace?.trading_environment === "live" ? "LIVE" : "DEMO";
+
   return (
     <AppShell
       title="Trading Command Dashboard"
-      subtitle="Live verified DEMO workspace · Adaptive from $10 to institutional capital"
+      subtitle={`${envUpper === "LIVE" ? "Live broker workspace" : "Isolated demo workspace"} · $10+ adaptive position sizing`}
     >
       {feedback && (
         <div
@@ -97,7 +99,7 @@ export default function DashboardPage() {
         <>
       <div className="cy-grid-4 cy-tabular" style={{ marginBottom: 16 }}>
         <div className="cy-card">
-          <div style={{ fontSize: 11.5, color: "var(--cy-text-secondary)" }}>ACCOUNT EQUITY (DEMO)</div>
+          <div style={{ fontSize: 11.5, color: "var(--cy-text-secondary)" }}>ACCOUNT EQUITY ({envUpper})</div>
           <div style={{ fontSize: 26, fontWeight: 800, marginTop: 4 }}>
             <KpiCountUp value={acct?.equity_usd ?? 0} prefix="$" decimals={2} />
           </div>
@@ -550,7 +552,7 @@ export default function DashboardPage() {
           <div className="cy-card">
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
               <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontWeight: 700, fontSize: 14 }}>
-                <Sparkles size={16} color="#00D5EB" /> AI Insights
+                <BrainCircuit size={16} color="#00D5EB" /> Market Briefing
               </span>
               <span className="cy-badge cy-badge-neutral">Advisory Only</span>
             </div>

@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import { ShieldCheck, Trash2, Sparkles } from "lucide-react";
+import { ShieldCheck, Trash2, SlidersHorizontal } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
 import { EmergencyStopPanel } from "@/components/risk/EmergencyStopPanel";
 import { CyrvantaLoader } from "@/components/motion/CyrvantaLoader";
@@ -478,7 +478,7 @@ export default function RiskCentrePage() {
       {/* Natural-Language Custom Risk Guardrails Compiler */}
       <div className="cy-card" style={{ marginBottom: 16, borderColor: "rgba(0,213,235,0.35)" }}>
         <h3 style={{ margin: "0 0 6px", fontSize: 15, display: "flex", alignItems: "center", gap: 7 }}>
-          <Sparkles size={15} color="#00D5EB" /> Plain-English Custom Risk Guardrails (DB-Persisted & Server-Enforced)
+          <SlidersHorizontal size={15} color="#00D5EB" /> Custom Pre-Trade Guardrails (Server-Enforced)
         </h3>
         <p style={{ margin: "0 0 12px", fontSize: 12.5, color: "var(--cy-text-secondary)" }}>
           Compile natural-language rules into deterministic server-side pre-trade blocks (can ONLY tighten safety, never weaken limits).

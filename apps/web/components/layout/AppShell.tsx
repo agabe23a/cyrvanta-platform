@@ -13,7 +13,7 @@ import {
   Newspaper,
   Cpu,
   FlaskConical,
-  Sparkles,
+  BrainCircuit,
   ShieldAlert,
   BarChart3,
   Activity,
@@ -32,7 +32,6 @@ import {
 } from "lucide-react";
 import { CyrvantaLogo } from "@/components/common/CyrvantaLogo";
 import { CyrvantaLoader } from "@/components/motion/CyrvantaLoader";
-import { StartupSequence } from "@/components/motion/StartupSequence";
 import { TapToTradeModal } from "@/components/trade/TapToTradeModal";
 import { useAuth } from "@/hooks/useAuth";
 import { useMotionPreference } from "@/hooks/useMotion";
@@ -71,7 +70,7 @@ const SIDEBAR_GROUPS: { group: string; items: NavItem[] }[] = [
         icon: Cpu,
         matchPrefixes: ["/strategies", "/simulation"],
       },
-      { href: "/analyst", label: "AI Analyst", icon: Sparkles },
+      { href: "/analyst", label: "AI Analyst", icon: BrainCircuit },
     ],
   },
   {
@@ -99,7 +98,7 @@ const ALL_JUMP_ITEMS: NavItem[] = [
   { href: "/news", label: "News Intelligence Desk", icon: Newspaper },
   { href: "/strategies", label: "Institutional Strategies, Meta-Allocator & Arena", icon: Cpu },
   { href: "/simulation", label: "Monte Carlo, Walk-Forward & Tick Replay Lab", icon: FlaskConical },
-  { href: "/analyst", label: "AI Market Analyst (Advisory)", icon: Sparkles },
+  { href: "/analyst", label: "Market Analyst (Advisory)", icon: BrainCircuit },
   { href: "/risk", label: "Risk Centre, Prop Shield & Correlation Matrix", icon: ShieldAlert },
   { href: "/analytics", label: "Analytics, Trade Autopsy & Verified Passport", icon: BarChart3 },
   { href: "/settings", label: "Settings Hub (Top Brokers, Broker X-Ray, Webhooks, Launch Gate)", icon: Settings },
@@ -133,8 +132,6 @@ export function AppShell({
     workspaces,
     activeWorkspace,
     loading,
-    startupDone,
-    markStartupDone,
     selectWorkspace,
     logout,
     provisionQuickDemo,
@@ -175,15 +172,11 @@ export function AppShell({
     return ALL_JUMP_ITEMS.filter((i) => i.label.toLowerCase().includes(q));
   }, [query]);
 
-  if (!startupDone) {
-    return <StartupSequence onComplete={markStartupDone} />;
-  }
-
   if (loading) {
     return (
       <div style={{ minHeight: "100vh", display: "grid", placeItems: "center", padding: 24 }}>
         <div className="cy-card" style={{ minWidth: 320 }}>
-          <CyrvantaLoader label="Restoring authenticated DEMO workspace & verifying session..." />
+          <CyrvantaLoader label="Restoring workspace session..." />
         </div>
       </div>
     );
@@ -308,10 +301,10 @@ export function AppShell({
         ) : (
           <div style={{ padding: "0 4px 10px" }}>
             <span
-              className="cy-badge cy-badge-cyan"
+              className={`cy-badge ${activeWorkspace.trading_environment === "live" ? "cy-badge-red" : "cy-badge-cyan"}`}
               style={{ width: "100%", justifyContent: "center", fontSize: 10 }}
             >
-              DEMO ENVIRONMENT ONLY
+              {activeWorkspace.trading_environment === "live" ? "LIVE TRADING ACTIVE" : "DEMO SANDBOX"}
             </span>
           </div>
         )}

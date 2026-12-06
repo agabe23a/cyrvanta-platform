@@ -7,7 +7,7 @@ import {
   ShieldCheck,
   Cpu,
   Globe2,
-  Sparkles,
+  BrainCircuit,
   Lock,
   Activity,
   CheckCircle2,
@@ -125,7 +125,7 @@ const TIERS = [
     featured: true,
     items: [
       "Complete 112-instrument global universe (62 FX, Metals, Indices & Crypto)",
-      "All 6 Core Strategies + 6-Way Competition Arena",
+      "All 8 Quantitative Strategies + Multi-Strategy Arena",
       "Economic Intelligence Centre & blackout automation",
       "Trailing Stop, Break-Even & Partial TP Bot Orchestrator",
     ],
@@ -234,10 +234,10 @@ export default function PublicHomePage() {
               </strong>
             </span>
             <span>
-              Execution Lock: <strong style={{ color: "#38E8FF" }}>DEMO-ONLY ENFORCED</strong>
+              Execution Safety: <strong style={{ color: "#38E8FF" }}>DEMO DEFAULT · OPT-IN LIVE</strong>
             </span>
             <span>
-              Architecture: <strong style={{ color: "#E2E8F0" }}>20-Rule Non-Bypassable Risk Gate</strong>
+              Architecture: <strong style={{ color: "#E2E8F0" }}>Server-Enforced Pre-Trade Risk Gate</strong>
             </span>
           </div>
           <span className="cy-hide-xs">Zero Profit Guarantees · Audit Logged</span>
@@ -401,16 +401,16 @@ export default function PublicHomePage() {
               }}
             >
               <span style={{ fontWeight: 700, fontSize: 14, display: "inline-flex", alignItems: "center", gap: 7 }}>
-                <Layers size={15} color="#00D5EB" /> Non-Bypassable Server-Side Execution Pipeline
+                <Layers size={15} color="#00D5EB" /> Server-Enforced Execution Pipeline
               </span>
-              <span className="cy-badge cy-badge-green">ARCHITECTURAL SPECIFICATION · DEMO VERIFIED</span>
+              <span className="cy-badge cy-badge-green">ARCHITECTURAL SPECIFICATION · AUDIT LOGGED</span>
             </div>
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 10 }}>
               {[
                 { step: "01", title: "Market Validation", detail: "112 global instruments · Spread, staleness & anomaly gates" },
                 { step: "02", title: "8 Causal Strategies", detail: "Zero lookahead bias · H4 regime & session filters" },
                 { step: "03", title: "20-Rule Risk Gate", detail: "Fixed-fractional $10+ sizing, DD, blackout & Kill Switch" },
-                { step: "04", title: "Demo Execution", detail: "Simulated Demo or isolated Windows MT5 Bridge" },
+                { step: "04", title: "Broker Execution", detail: "Simulated Demo, OANDA v20, Cloud MT5 or Windows MT5 Bridge" },
                 { step: "05", title: "7-Point Audit Trail", detail: "Immutable ledger, reconciliation & CSV/JSON export" },
               ].map((s) => (
                 <div key={s.step} className="cy-card-elevated" style={{ padding: 13 }}>
@@ -608,7 +608,7 @@ export default function PublicHomePage() {
           {[
             { icon: Radar, title: "CYRVANTA Confluence Radar", desc: "A+/A/B weighted consensus & one-click confirmed execution across 112 global markets." },
             { icon: Globe2, title: "Macro & News Shield", desc: "DST sessions, currency strength & blackout gates." },
-            { icon: Sparkles, title: "Read-Only AI Analyst", desc: "Explains regimes & risk blocks without trade keys." },
+            { icon: BrainCircuit, title: "Read-Only AI Analyst", desc: "Explains regimes & risk blocks without trade keys." },
             { icon: Activity, title: "System Observatory", desc: "Verified 5-state infrastructure & feed freshness." },
           ].map((c) => {
             const Icon = c.icon;

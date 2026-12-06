@@ -42,6 +42,14 @@ const SETTINGS_TABS = [
 ] as const;
 type SettingsTab = (typeof SETTINGS_TABS)[number];
 
+const LIVE_UNSUPPORTED_PRESETS = new Set(["simulated_demo", "ctrader_demo", "ibkr_paper"]);
+
+function resolveBrokerAdapterId(presetType: string, env: "demo" | "live"): string {
+  if (env === "demo") return presetType;
+  if (presetType === "mt5_bridge") return "mt5_live";
+  return presetType.endsWith("_demo") ? `${presetType.slice(0, -5)}_live` : presetType;
+}
+
 export default function SettingsHubPage() {
   const { token, user, activeWorkspace, refreshProfile } = useAuth();
   const toast = useToast();
@@ -56,6 +64,9 @@ export default function SettingsHubPage() {
   const [xraySymbol, setXraySymbol] = useState("EURUSD");
   const [tvWebhook, setTvWebhook] = useState<any>(null);
   const [readinessGate, setReadinessGate] = useState<any>(null);
+  const [brokerEnv, setBrokerEnv] = useState<"demo" | "live">("demo");
+  const [liveEnvConfirm, setLiveEnvConfirm] = useState(false);
+  const [envBusy, setEnvBusy] = useState(false);
   const [brokerType, setBrokerType] = useState<string>("ic_markets_demo");
   const [accountLabel, setAccountLabel] = useState("IC Markets Raw Demo");
   const [mt5Login, setMt5Login] = useState("");
@@ -169,7 +180,7 @@ export default function SettingsHubPage() {
     } finally {
       setLoading(false);
     }
-  }, [token, activeWorkspace, toast]);
+  }, [token, activeWorkspace?.id]);
 
   useEffect(() => {
     loadAll();
@@ -282,7 +293,7 @@ export default function SettingsHubPage() {
                 <div>
                   <h3 style={{ margin: 0, fontSize: 15 }}>Top Global Institutional &amp; Retail Brokers</h3>
                   <div style={{ fontSize: 12, color: "var(--cy-text-secondary)" }}>
-                    Click any broker preset to auto-populate its verified Demo server, protocol &amp; specifications.
+                    Click any broker preset to auto-populate its server, protocol &amp; execution specifications.
                   </div>
                 </div>
                 <span className="cy-badge cy-badge-cyan">{brokerDirectory.length} SUPPORTED VENUES</span>
@@ -292,12 +303,21 @@ export default function SettingsHubPage() {
                   <button
                     key={b.broker_type}
                     type="button"
+                    disabled={brokerEnv === "live" && LIVE_UNSUPPORTED_PRESETS.has(b.broker_type)}
                     className={`cy-btn ${brokerType === b.broker_type ? "cy-btn-primary" : "cy-btn-secondary"}`}
                     style={{ padding: "6px 11px", fontSize: 12 }}
                     onClick={() => {
                       setBrokerType(b.broker_type);
-                      setAccountLabel(b.display_name);
-                      setServerName(b.demo_servers?.[0] || "demo-server");
+                      setAccountLabel(
+                        brokerEnv === "live"
+                          ? b.display_name.replace(/\s*\(?Demo\)?/gi, " Live")
+                          : b.display_name,
+                      );
+                      setServerName(
+                        brokerEnv === "live"
+                          ? b.live_servers?.[0] || "live-server"
+                          : b.demo_servers?.[0] || "demo-server",
+                      );
                       if (b.default_endpoint_hint && b.default_endpoint_hint !== "in-process") {
                         setBridgeUrl(b.default_endpoint_hint);
                       }
@@ -313,35 +333,64 @@ export default function SettingsHubPage() {
         <div className="cy-grid-2">
           <div className="cy-card">
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
-              <h3 style={{ margin: 0, fontSize: 15.5 }}>Connect Demo Broker / Automation Account</h3>
-              <span className="cy-badge cy-badge-cyan">
+              <h3 style={{ margin: 0, fontSize: 15.5 }}>
+                Connect {brokerEnv === "live" ? "Live" : "Demo"} Broker Account
+              </h3>
+              <span className={`cy-badge ${brokerEnv === "live" ? "cy-badge-red" : "cy-badge-cyan"}`}>
                 <Lock size={11} /> Fernet Encrypted
               </span>
             </div>
-            <p style={{ margin: "0 0 14px", fontSize: 12.5, color: "var(--cy-text-secondary)", lineHeight: 1.5 }}>
-              First-class presets for <strong>IC Markets</strong>, <strong>Pepperstone</strong>,{" "}
-              <strong>FP Markets</strong>, <strong>Tickmill</strong>, <strong>XM</strong>, <strong>HFM</strong>,{" "}
-              <strong>OANDA v20</strong>, <strong>cTrader Open API</strong> &amp; <strong>IBKR Paper</strong>. Credentials are write-only and locked to DEMO.
+            <p style={{ margin: "0 0 12px", fontSize: 12.5, color: "var(--cy-text-secondary)", lineHeight: 1.5 }}>
+              Supports <strong>IC Markets</strong>, <strong>Pepperstone</strong>, <strong>FP Markets</strong>,{" "}
+              <strong>Tickmill</strong>, <strong>XM</strong>, <strong>HFM</strong>, <strong>OANDA v20</strong>,{" "}
+              <strong>Cloud MT5</strong> &amp; <strong>Windows MT5 Bridge</strong>. Passwords and tokens are write-only.
             </p>
+
+            <div style={{ display: "flex", gap: 8, marginBottom: 12 }}>
+              <button
+                type="button"
+                className={`cy-btn ${brokerEnv === "demo" ? "cy-btn-primary" : "cy-btn-secondary"}`}
+                style={{ flex: 1, fontSize: 12, padding: "7px 10px" }}
+                onClick={() => setBrokerEnv("demo")}
+              >
+                Demo / Practice Account
+              </button>
+              <button
+                type="button"
+                className={`cy-btn ${brokerEnv === "live" ? "cy-btn-danger" : "cy-btn-secondary"}`}
+                style={{ flex: 1, fontSize: 12, padding: "7px 10px" }}
+                onClick={() => {
+                  setBrokerEnv("live");
+                  if (LIVE_UNSUPPORTED_PRESETS.has(brokerType)) {
+                    setBrokerType("ic_markets_demo");
+                    setAccountLabel("IC Markets Live");
+                    setServerName("ICMarketsSC-MT5-2");
+                  }
+                }}
+              >
+                Live Real Account {tradingStatus?.allow_live_trading ? "" : "(Requires .env Opt-In)"}
+              </button>
+            </div>
 
             <div style={{ display: "grid", gap: 10 }}>
               <div>
                 <label style={{ fontSize: 11.5, color: "var(--cy-text-secondary)", display: "block", marginBottom: 4 }}>
-                  Broker Execution Venue
+                  Broker Execution Venue · Adapter:{" "}
+                  <code>{resolveBrokerAdapterId(brokerType, brokerEnv)}</code>
                 </label>
                 <select className="cy-select" value={brokerType} onChange={(e) => setBrokerType(e.target.value)}>
-                  <option value="ic_markets_demo">IC Markets — Raw Spread (MT5 Bridge / cTrader Demo)</option>
-                  <option value="pepperstone_demo">Pepperstone — Razor (MT5 Bridge / cTrader Demo)</option>
-                  <option value="fp_markets_demo">FP Markets — Raw ECN (MT5 Bridge / cTrader Demo)</option>
-                  <option value="tickmill_demo">Tickmill — Raw MT5 Demo</option>
-                  <option value="xm_mt5_demo">XM Global — Ultra Low / Micro MT5 Demo</option>
-                  <option value="hfm_mt5_demo">HFM (HotForex) — Zero / Pro / Cent MT5 Demo</option>
-                  <option value="oanda_demo">OANDA v20 fxTrade Practice (Native REST API)</option>
-                  <option value="ctrader_demo">cTrader Open API Demo (OAuth Gateway)</option>
-                  <option value="ibkr_paper">Interactive Brokers Client Portal Paper</option>
-                  <option value="mt5_bridge">Custom MetaTrader 5 Bridge (Any Windows MT5 Broker)</option>
-                  <option value="cloud_mt5_demo">Cloud MT5 Gateway (Zero Local Worker — MetaAPI Demo)</option>
-                  <option value="simulated_demo">CYRVANTA Institutional Demo Engine (112 Global Instruments)</option>
+                  <option value="ic_markets_demo">IC Markets — Raw Spread (MT5 Bridge)</option>
+                  <option value="pepperstone_demo">Pepperstone — Razor (MT5 Bridge)</option>
+                  <option value="fp_markets_demo">FP Markets — Raw ECN (MT5 Bridge)</option>
+                  <option value="tickmill_demo">Tickmill — Raw MT5</option>
+                  <option value="xm_mt5_demo">XM Global — Ultra Low / Micro MT5</option>
+                  <option value="hfm_mt5_demo">HFM (HotForex) — Zero / Pro / Cent MT5</option>
+                  <option value="oanda_demo">OANDA v20 fxTrade REST API</option>
+                  <option value="ctrader_demo" disabled={brokerEnv === "live"}>cTrader Open API Demo</option>
+                  <option value="ibkr_paper" disabled={brokerEnv === "live"}>Interactive Brokers Client Portal Paper</option>
+                  <option value="mt5_bridge">Custom MetaTrader 5 Bridge (Windows MT5)</option>
+                  <option value="cloud_mt5_demo">Cloud MT5 Gateway (MetaAPI)</option>
+                  <option value="simulated_demo" disabled={brokerEnv === "live"}>CYRVANTA Paper Broker Engine (112 Global Instruments)</option>
                 </select>
               </div>
 
@@ -365,7 +414,11 @@ export default function SettingsHubPage() {
                     className="cy-input"
                     value={serverName}
                     onChange={(e) => setServerName(e.target.value)}
-                    placeholder="e.g. ICMarketsSC-Demo / fxpractice"
+                    placeholder={
+                      brokerEnv === "live"
+                        ? "e.g. ICMarketsSC-MT5-2 / fxtrade"
+                        : "e.g. ICMarketsSC-Demo / fxpractice"
+                    }
                   />
                 </div>
               </div>
@@ -375,7 +428,7 @@ export default function SettingsHubPage() {
                   <div>
                     <label style={{ fontSize: 11.5, color: "var(--cy-text-secondary)", display: "block", marginBottom: 4 }}>
                       {brokerType === "oanda_demo"
-                        ? "OANDA Practice Account ID"
+                        ? `OANDA ${brokerEnv === "live" ? "Live" : "Practice"} Account ID`
                         : brokerType === "cloud_mt5_demo"
                           ? "Cloud MT5 Account ID"
                           : "Account / MT5 Login ID"}
@@ -501,20 +554,21 @@ export default function SettingsHubPage() {
                   checked={autoTradeEnabled}
                   onChange={(e) => setAutoTradeEnabled(e.target.checked)}
                 />
-                Allow CYRVANTA Automation Bot to route Risk-Approved DEMO orders on this profile
+                Allow Automation Bot to route Risk-Approved {brokerEnv.toUpperCase()} orders on this profile
               </label>
 
               <button
                 type="button"
-                className="cy-btn cy-btn-primary"
+                className={`cy-btn ${brokerEnv === "live" ? "cy-btn-danger" : "cy-btn-primary"}`}
                 onClick={async () => {
                   if (!token || !activeWorkspace) return;
                   try {
+                    const resolvedType = resolveBrokerAdapterId(brokerType, brokerEnv);
                     await cyrvantaApi.addBroker(token, activeWorkspace.id, {
-                      broker_type: brokerType,
-                      account_label: accountLabel.trim() || "Demo Broker",
-                      server_name: serverName.trim() || "demo-server",
-                      environment: "demo",
+                      broker_type: resolvedType,
+                      account_label: accountLabel.trim() || (brokerEnv === "live" ? "Live Broker" : "Demo Broker"),
+                      server_name: serverName.trim() || (brokerEnv === "live" ? "live-server" : "demo-server"),
+                      environment: brokerEnv,
                       credentials: {
                         mt5_login: mt5Login.trim(),
                         mt5_password: mt5Password,
@@ -528,14 +582,14 @@ export default function SettingsHubPage() {
                     });
                     setMt5Password("");
                     setBridgeApiKey("");
-                    notify("Encrypted Demo broker profile saved. Passwords & keys are write-only and redacted.");
+                    notify(`Encrypted ${brokerEnv.toUpperCase()} broker profile saved (${resolvedType}). Keys are write-only.`);
                     await loadAll();
                   } catch (e: any) {
                     notify(e?.message || "Failed to save broker connection.", "err");
                   }
                 }}
               >
-                Save Encrypted Demo Broker Profile
+                Save Encrypted {brokerEnv === "live" ? "LIVE" : "Demo"} Broker Profile
               </button>
               <button
                 type="button"
@@ -567,19 +621,112 @@ export default function SettingsHubPage() {
           </div>
 
           <div className="cy-card">
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10, flexWrap: "wrap", gap: 6 }}>
               <h3 style={{ margin: 0, fontSize: 15.5 }}>Configured Broker Profiles ({brokers.length})</h3>
-              <span className="cy-badge cy-badge-neutral">
-                Active Runtime: {tradingStatus?.broker_adapter ?? "simulated_demo"}
-              </span>
+              <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                <span className={`cy-badge ${activeWorkspace?.trading_environment === "live" ? "cy-badge-red" : "cy-badge-cyan"}`}>
+                  Workspace: {String(activeWorkspace?.trading_environment || "demo").toUpperCase()}
+                </span>
+                <span className="cy-badge cy-badge-neutral">
+                  Runtime: {tradingStatus?.broker_adapter ?? "simulated_demo"}
+                </span>
+              </div>
             </div>
+
+            {tradingStatus?.broker_healthy === false && (
+              <div
+                className="cy-card-elevated"
+                style={{
+                  marginBottom: 12,
+                  borderColor: "rgba(239,68,68,0.45)",
+                  color: "#FCA5A5",
+                  fontSize: 12,
+                }}
+              >
+                <strong>Active Broker Offline:</strong> {tradingStatus.broker_error || "Verify bridge/API credentials and click Test Connection."}
+              </div>
+            )}
+
+            <div className="cy-card-elevated" style={{ marginBottom: 12, padding: "10px 12px" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8, marginBottom: 6 }}>
+                <strong style={{ fontSize: 12.5 }}>Workspace Execution Environment</strong>
+                <span className={`cy-badge ${tradingStatus?.allow_live_trading ? "cy-badge-green" : "cy-badge-amber"}`}>
+                  {tradingStatus?.allow_live_trading ? "Live Trading Opt-In Active (.env)" : "Live Locked in .env (Demo Only)"}
+                </span>
+              </div>
+              {activeWorkspace?.trading_environment === "live" ? (
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+                  <span style={{ fontSize: 12, color: "#FCA5A5" }}>
+                    Orders route directly to your active LIVE broker subject to Risk Engine gates.
+                  </span>
+                  <button
+                    type="button"
+                    className="cy-btn cy-btn-secondary"
+                    style={{ fontSize: 12, padding: "5px 10px" }}
+                    disabled={envBusy}
+                    onClick={async () => {
+                      if (!token || !activeWorkspace) return;
+                      setEnvBusy(true);
+                      try {
+                        await cyrvantaApi.updateWorkspaceEnvironment(token, activeWorkspace.id, "demo", false);
+                        setLiveEnvConfirm(false);
+                        await refreshProfile();
+                        await loadAll();
+                        notify("Workspace switched back to isolated DEMO Sandbox.");
+                      } catch (e: any) {
+                        notify(e?.message || "Failed to switch back to DEMO.", "err");
+                      } finally {
+                        setEnvBusy(false);
+                      }
+                    }}
+                  >
+                    Switch Back to DEMO Sandbox
+                  </button>
+                </div>
+              ) : (
+                <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                  <label style={{ display: "flex", alignItems: "center", gap: 7, fontSize: 12, cursor: "pointer" }}>
+                    <input
+                      type="checkbox"
+                      checked={liveEnvConfirm}
+                      onChange={(e) => setLiveEnvConfirm(e.target.checked)}
+                    />
+                    Confirm real-capital execution responsibility (requires active LIVE broker + CYRVANTA_ALLOW_LIVE_TRADING=true)
+                  </label>
+                  <button
+                    type="button"
+                    className="cy-btn cy-btn-danger"
+                    style={{ fontSize: 12, padding: "6px 11px", alignSelf: "flex-start" }}
+                    disabled={envBusy || !liveEnvConfirm || !tradingStatus?.allow_live_trading}
+                    onClick={async () => {
+                      if (!token || !activeWorkspace) return;
+                      setEnvBusy(true);
+                      try {
+                        await cyrvantaApi.updateWorkspaceEnvironment(token, activeWorkspace.id, "live", liveEnvConfirm);
+                        setLiveEnvConfirm(false);
+                        await refreshProfile();
+                        await loadAll();
+                        notify("Workspace switched to LIVE Trading. Risk Engine gates remain enforced.");
+                      } catch (e: any) {
+                        notify(e?.message || "Unable to switch workspace to LIVE.", "err");
+                      } finally {
+                        setEnvBusy(false);
+                      }
+                    }}
+                  >
+                    {envBusy ? "Switching..." : "Switch Workspace to LIVE"}
+                  </button>
+                </div>
+              )}
+            </div>
+
             <p style={{ margin: "0 0 12px", fontSize: 12, color: "var(--cy-text-secondary)" }}>
-              Click <strong>Test Connection</strong> for honest live reachability & latency verification.
+              Click <strong>Test Connection</strong> for honest reachability &amp; latency verification before activating.
             </p>
 
             {brokers.length === 0 ? (
               <div className="cy-card-elevated" style={{ fontSize: 13, color: "var(--cy-text-secondary)" }}>
-                Running on built-in <strong>CYRVANTA Institutional Demo Engine</strong> (112 global instruments).
+                Running on built-in <strong>CYRVANTA Paper Broker Engine</strong> (112 global instruments).
                 Connect IC Markets, Pepperstone, FP Markets, Tickmill, XM, HFM, OANDA, cTrader, or IBKR on the left.
               </div>
             ) : (
@@ -662,9 +809,14 @@ export default function SettingsHubPage() {
                             style={{ padding: "5px 10px", fontSize: 12 }}
                             onClick={async () => {
                               if (!token || !activeWorkspace) return;
-                              await cyrvantaApi.activateBroker(token, activeWorkspace.id, b.id);
-                              notify(`Activated ${b.account_label}.`);
-                              await loadAll();
+                              try {
+                                await cyrvantaApi.activateBroker(token, activeWorkspace.id, b.id);
+                                await refreshProfile();
+                                notify(`Activated ${b.account_label}.`);
+                                await loadAll();
+                              } catch (e: any) {
+                                notify(e?.message || "Failed to activate broker.", "err");
+                              }
                             }}
                           >
                             Set Active
@@ -676,9 +828,14 @@ export default function SettingsHubPage() {
                           style={{ padding: "5px 10px", fontSize: 12, color: "#FCA5A5" }}
                           onClick={async () => {
                             if (!token || !activeWorkspace) return;
-                            await cyrvantaApi.deleteBroker(token, activeWorkspace.id, b.id);
-                            notify(`Deleted ${b.account_label}.`);
-                            await loadAll();
+                            try {
+                              await cyrvantaApi.deleteBroker(token, activeWorkspace.id, b.id);
+                              await refreshProfile();
+                              notify(`Deleted ${b.account_label}.`);
+                              await loadAll();
+                            } catch (e: any) {
+                              notify(e?.message || "Failed to delete broker.", "err");
+                            }
                           }}
                         >
                           <Trash2 size={12} /> Delete
@@ -1119,10 +1276,10 @@ export default function SettingsHubPage() {
             <div className="cy-card" style={{ borderColor: "rgba(0,213,235,0.34)" }}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8, marginBottom: 8 }}>
                 <h3 style={{ margin: 0, fontSize: 15.5 }}>Account Scaling, Risk % &amp; Strict Protection</h3>
-                <span className="cy-badge cy-badge-green">NEVER-BLOW GUARD LOCKED</span>
+                <span className="cy-badge cy-badge-green">SERVER RISK LIMITS LOCKED</span>
               </div>
               <p style={{ margin: "0 0 10px", fontSize: 12, color: "var(--cy-text-secondary)", lineHeight: 1.45 }}>
-                Configure lot precision and risk percentages synced live with the 20-rule server Risk Engine. Server Drawdown Throttle and Hard Stops remain locked on so no setting can blow your account.
+                Configure lot precision and risk percentages synced with the server Risk Engine. Drawdown Throttle and hard stops remain enforced across Demo and Live sessions.
               </p>
               <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 10 }}>
                 <button

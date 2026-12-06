@@ -78,9 +78,11 @@ class SlidingWindowRateLimiterMiddleware(BaseHTTPMiddleware):
         self._last_gc = now
 
     async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
-        # Never rate-limit liveness/readiness probes or emergency stop calls
-        if request.url.path in ("/health", "/health/live", "/health/ready") or request.url.path.endswith(
-            "/risk/emergency-stop"
+        # Never rate-limit CORS preflights, liveness/readiness probes, or emergency stop calls
+        if (
+            request.method == "OPTIONS"
+            or request.url.path in ("/health", "/health/live", "/health/ready")
+            or request.url.path.endswith("/risk/emergency-stop")
         ):
             return await call_next(request)
 

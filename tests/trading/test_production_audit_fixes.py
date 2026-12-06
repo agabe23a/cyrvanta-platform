@@ -624,3 +624,213 @@ def test_windows_mt5_worker_full_bridge_routes(monkeypatch: pytest.MonkeyPatch) 
     assert client.post("/positions/5001/close", headers=hdrs, json={"reason": "test"}).status_code == 200
     assert len(client.get("/positions", headers=hdrs).json()["positions"]) == 0
     assert client.post("/orders/cancel-all", headers=hdrs).json()["cancelled_count"] == 0
+
+
+def test_options_preflight_exempt_from_rate_limiter_and_429_preserves_cors(tmp_path: Path) -> None:
+    settings = Settings(
+        app_env="test",
+        database_url=f"sqlite:///{tmp_path / 'cors_rate.db'}",
+        enable_background_worker=False,
+        rate_limit_requests=10,
+        rate_limit_window_seconds=60,
+        cors_origins="http://localhost:3000",
+    )
+    app = create_app(settings)
+    client = TestClient(app)
+
+    # 15 consecutive CORS OPTIONS preflights MUST succeed without consuming GET quota or returning 429
+    for _ in range(15):
+        opt = client.options(
+            "/api/v1/policies",
+            headers={
+                "Origin": "http://localhost:3000",
+                "Access-Control-Request-Method": "GET",
+                "X-Forwarded-For": "198.51.100.77",
+            },
+        )
+        assert opt.status_code == 200
+        assert opt.headers.get("access-control-allow-origin") == "http://localhost:3000"
+
+    # Trigger 429 on real GET traffic and verify CORSMiddleware STILL attaches CORS headers on the 429 response
+    got_429 = None
+    for _ in range(15):
+        resp = client.get(
+            "/api/v1/policies",
+            headers={"Origin": "http://localhost:3000", "X-Forwarded-For": "198.51.100.77"},
+        )
+        if resp.status_code == 429:
+            got_429 = resp
+            break
+    assert got_429 is not None
+    assert got_429.headers.get("access-control-allow-origin") == "http://localhost:3000"
+
+
+def test_oanda_live_vs_demo_routing_and_workspace_live_environment_flow(tmp_path: Path) -> None:
+    # 1. OandaV20DemoAdapter MUST reject Live URL when demo_only_enforced=True, and allow when LIVE & unlocked
+    with pytest.raises(BrokerConnectionError):
+        OandaV20DemoAdapter(
+            account_id="001-001-123456-001",
+            access_token="live-token",
+            environment=TradingEnvironment.LIVE,
+            demo_only_enforced=True,
+        )
+    oanda_live = OandaV20DemoAdapter(
+        account_id="001-001-123456-001",
+        access_token="live-token",
+        environment=TradingEnvironment.LIVE,
+        demo_only_enforced=False,
+    )
+    assert oanda_live.environment == TradingEnvironment.LIVE
+    assert oanda_live.broker_name == "oanda_live"
+    assert "api-fxtrade.oanda.com" in oanda_live._base_url
+
+    # 2. Full API Workspace LIVE opt-in flow
+    settings = Settings(
+        app_env="test",
+        database_url=f"sqlite:///{tmp_path / 'live_flow.db'}",
+        enable_background_worker=False,
+        allow_live_trading=True,
+    )
+    app = create_app(settings)
+    client = TestClient(app)
+
+    reg = client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": "live_flow@cyrvanta.io",
+            "full_name": "Live Flow Tester",
+            "password": "StrongPassword!2026",
+            "workspace_name": "Live Desk",
+            "age": 30,
+            "country_code": "US",
+            "accept_required_policies": True,
+        },
+    )
+    assert reg.status_code == 201
+    tok = client.post(
+        "/api/v1/auth/login",
+        json={"email": "live_flow@cyrvanta.io", "password": "StrongPassword!2026"},
+    ).json()["access_token"]
+    hdrs = {"Authorization": f"Bearer {tok}"}
+    ws_id = client.get("/api/v1/workspaces", headers=hdrs).json()[0]["id"]
+
+    # Reject switching to LIVE without explicit confirmation
+    no_confirm = client.put(
+        f"/api/v1/workspaces/{ws_id}/environment",
+        headers=hdrs,
+        json={"trading_environment": "live", "confirm_live_capital_risk": False},
+    )
+    assert no_confirm.status_code == 400
+
+    # Reject switching to LIVE without an active LIVE broker connection
+    no_broker = client.put(
+        f"/api/v1/workspaces/{ws_id}/environment",
+        headers=hdrs,
+        json={"trading_environment": "live", "confirm_live_capital_risk": True},
+    )
+    assert no_broker.status_code == 400
+
+    # Link an OANDA LIVE connection
+    added = client.post(
+        f"/api/v1/workspaces/{ws_id}/brokers",
+        headers=hdrs,
+        json={
+            "broker_type": "oanda_live",
+            "account_label": "OANDA Live Real",
+            "server_name": "fxtrade",
+            "environment": "live",
+            "credentials": {"mt5_login": "001-001-999999-001", "mt5_password": "secret-live-token"},
+        },
+    )
+    assert added.status_code == 201, added.text
+    conn_id = added.json()["id"]
+
+    # While workspace is still DEMO, runtime MUST remain isolated on SimulatedDemoBrokerAdapter
+    st_demo = client.get(f"/api/v1/workspaces/{ws_id}/trading/status", headers=hdrs).json()
+    assert st_demo["trading_environment"] == "demo"
+    assert st_demo["broker_adapter"] == "simulated_demo"
+    assert st_demo["allow_live_trading"] is True
+
+    # Switch workspace to LIVE with confirmation -> runtime rebinds to OandaV20DemoAdapter(LIVE)
+    switched = client.put(
+        f"/api/v1/workspaces/{ws_id}/environment",
+        headers=hdrs,
+        json={"trading_environment": "live", "confirm_live_capital_risk": True},
+    )
+    assert switched.status_code == 200, switched.text
+    assert switched.json()["trading_environment"] == "live"
+
+    st_live = client.get(f"/api/v1/workspaces/{ws_id}/trading/status", headers=hdrs).json()
+    assert st_live["trading_environment"] == "live"
+    assert st_live["broker_adapter"] == "oanda_live"
+    assert st_live["demo_only"] is False
+
+    # Deleting active LIVE broker automatically reverts workspace safely back to DEMO
+    del_res = client.delete(f"/api/v1/workspaces/{ws_id}/brokers/{conn_id}", headers=hdrs)
+    assert del_res.status_code == 200
+    st_reverted = client.get(f"/api/v1/workspaces/{ws_id}/trading/status", headers=hdrs).json()
+    assert st_reverted["trading_environment"] == "demo"
+    assert st_reverted["broker_adapter"] == "simulated_demo"
+
+
+def test_external_provider_tick_meta_and_proposal_demo_isolation() -> None:
+    from trading.market_data.providers import _spec_tick_meta
+
+    us100_pip, us100_digits = _spec_tick_meta("US100")
+    xau_pip, xau_digits = _spec_tick_meta("XAUUSD")
+    jpy_pip, jpy_digits = _spec_tick_meta("USDJPY")
+    assert us100_pip == 1.0 and us100_digits == 2
+    assert xau_pip == 0.1 and xau_digits == 2
+    assert jpy_pip == 0.01 and jpy_digits == 3
+
+    # BotOrchestrator.approve_proposal() MUST stay DEMO in a DEMO workspace even when allow_live_trading=True
+    broker = SimulatedDemoBrokerAdapter(initial_balance_usd=10_000.0)
+    risk = RiskEngine(limits=RiskLimits(allow_live_trading=True))
+    exec_engine = ExecutionEngine(broker=broker, risk_engine=risk, portfolio=PortfolioManager())
+    radar = CyrvantaRadar(
+        broker=broker,
+        symbol_mapper=BrokerSymbolMapper(available_symbols=["EURUSD"]),
+        coordinator=StrategyCoordinator(StrategyRegistry()),
+        intelligence=MarketIntelligenceEngine(),
+    )
+    bot = AutomationBotOrchestrator(
+        workspace_id="ws-demo-prop",
+        radar=radar,
+        execution_engine=exec_engine,
+        calendar_service=EconomicCalendarService(provider=DemoReferenceCalendarProvider()),
+        environment=TradingEnvironment.DEMO,
+    )
+    tick = broker.get_latest_tick("EURUSD")
+    from trading.intelligence.radar import RadarOpportunity
+
+    opp = RadarOpportunity(
+        opportunity_id="opp-test-demo-1",
+        symbol="EURUSD",
+        category="majors",
+        direction="bullish",
+        recommended_side="buy",
+        timeframe="M15",
+        strategy_id="eurusd_trend_following",
+        market_regime="trending_bull",
+        signal_timestamp=datetime.now(UTC),
+        entry_price=tick.ask,
+        stop_loss=round(tick.ask - 0.0020, 5),
+        take_profit=round(tick.ask + 0.0040, 5),
+        risk_reward_ratio=2.0,
+        signal_quality_score=85.0,
+        spread_pips=round(tick.spread_pips, 2),
+        data_freshness_seconds=1.0,
+        currency_strength_aligned=True,
+        session_context="London",
+        risk_assessment="Acceptable",
+        explanation="Test setup",
+        radar_angle_deg=45.0,
+        radar_radius_pct=40.0,
+    )
+    prop = bot.stage_proposal(opp)
+    res = bot.approve_proposal(prop.proposal_id, "trader-1")
+    assert res["risk_approval"]["approved"] is True
+    env_check = next(
+        c for c in res["risk_approval"]["rule_checks"] if c["rule_code"] == "LIVE_TRADING_BLOCKED"
+    )
+    assert env_check["observed_value"] == TradingEnvironment.DEMO.value

@@ -9,11 +9,13 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
 
 from backend.authentication.dependencies import (
+    get_app_settings,
     get_authorized_workspace,
     get_db_session,
     record_security_audit,
     require_roles,
 )
+from backend.config import Settings
 from backend.database.models import (
     UserModel,
     WorkspaceModel,
@@ -25,7 +27,7 @@ from backend.database.runtime_store import (
     upsert_proposal,
 )
 from shared.constants.markets import Timeframe, TradingEnvironment, UserRole, get_instrument_spec
-from shared.models.trading import OrderRequest
+from shared.models.trading import AccountSnapshot, OrderRequest
 from shared.schemas.trading import (
     AutonomyModeUpdateRequest,
     BotConfigUpdateRequest,
@@ -36,6 +38,7 @@ from shared.schemas.trading import (
     PriceAlertCreateRequest,
     ProposalRejectRequest,
 )
+from shared.utilities.exceptions import BrokerConnectionError
 from shared.utilities.logging import get_logger
 from trading.brokers.simulated_demo import SimulatedDemoBrokerAdapter
 from trading.market_data.alerts import AlertCondition
@@ -52,25 +55,68 @@ def _get_runtime(request: Request, workspace: WorkspaceModel, db: Session | None
 def trading_status(
     request: Request,
     workspace: WorkspaceModel = Depends(get_authorized_workspace),
+    settings: Settings = Depends(get_app_settings),
     db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
     rt = _get_runtime(request, workspace, db=db)
-    account = rt.broker.get_account_snapshot(workspace_id=workspace.id)
-    tick = rt.broker.get_latest_tick("EURUSD")
+    ws_env = TradingEnvironment(workspace.trading_environment)
+    broker_error: str | None = None
+    broker_healthy = False
+    try:
+        broker_healthy = rt.broker.health_check()
+        account = rt.broker.get_account_snapshot(workspace_id=workspace.id)
+    except BrokerConnectionError as exc:
+        broker_error = str(exc)
+        account = AccountSnapshot(
+            workspace_id=workspace.id,
+            environment=ws_env,
+            balance_usd=0.0,
+            equity_usd=0.0,
+            start_of_day_equity_usd=0.0,
+            high_water_mark_equity_usd=0.0,
+        )
+    except Exception as exc:
+        broker_error = str(exc)
+        account = AccountSnapshot(
+            workspace_id=workspace.id,
+            environment=ws_env,
+            balance_usd=0.0,
+            equity_usd=0.0,
+            start_of_day_equity_usd=0.0,
+            high_water_mark_equity_usd=0.0,
+        )
+
+    tick_payload: dict[str, Any] | None = None
+    try:
+        tick = rt.broker.get_latest_tick("EURUSD")
+        tick_payload = tick.model_dump(mode="json")
+    except Exception as exc:
+        broker_error = broker_error or str(exc)
+
+    open_positions_payload: list[dict[str, Any]] = []
+    try:
+        open_positions_payload = [p.model_dump(mode="json") for p in rt.broker.get_open_positions()]
+    except Exception as exc:
+        broker_error = broker_error or str(exc)
+
     risk_status = rt.risk_engine.compute_risk_status(account)
     return {
         "workspace_id": workspace.id,
         "trading_environment": workspace.trading_environment,
+        "allow_live_trading": settings.allow_live_trading,
+        "demo_only": ws_env == TradingEnvironment.DEMO or not settings.allow_live_trading,
         "autonomy_mode": rt.risk_engine.state.autonomy_mode.value,
         "broker_adapter": rt.broker.broker_name,
-        "broker_healthy": rt.broker.health_check(),
+        "broker_healthy": broker_healthy,
+        "broker_error": broker_error,
+        "active_broker_connection_id": rt.active_broker_connection_id,
         "risk_status": risk_status.value,
         "emergency_stop_active": rt.risk_engine.state.emergency_stop_active,
         "new_trades_disabled": rt.risk_engine.state.new_trades_disabled,
         "account": account.model_dump(mode="json"),
         "allocation_pct": rt.portfolio.allocation_percentages(account),
-        "latest_eurusd_tick": tick.model_dump(mode="json"),
-        "open_positions": [p.model_dump(mode="json") for p in rt.broker.get_open_positions()],
+        "latest_eurusd_tick": tick_payload,
+        "open_positions": open_positions_payload,
     }
 
 
@@ -227,11 +273,20 @@ def list_positions(
     db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
     rt = _get_runtime(request, workspace, db=db)
-    positions = rt.broker.get_open_positions()
-    return {
-        "count": len(positions),
-        "positions": [p.model_dump(mode="json") for p in positions],
-    }
+    try:
+        positions = rt.broker.get_open_positions()
+        return {
+            "count": len(positions),
+            "positions": [p.model_dump(mode="json") for p in positions],
+            "broker_healthy": True,
+        }
+    except BrokerConnectionError as exc:
+        return {
+            "count": 0,
+            "positions": [],
+            "broker_healthy": False,
+            "broker_error": str(exc),
+        }
 
 
 @router.post("/positions/{position_id}/close")
@@ -290,6 +345,11 @@ def update_demo_capital(
     db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
     """Adjust simulated demo equity (adaptive down to $10.00) and micro-sizing mode."""
+    if workspace.trading_environment != TradingEnvironment.DEMO.value:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Demo capital adjustments are disabled on LIVE workspaces.",
+        )
     rt = _get_runtime(request, workspace, db=db)
     if not isinstance(rt.broker, SimulatedDemoBrokerAdapter):
         raise HTTPException(
@@ -314,13 +374,20 @@ def preview_order_risk(
     request: Request,
     workspace: WorkspaceModel = Depends(get_authorized_workspace),
     user: UserModel = Depends(require_roles(UserRole.TRADER, UserRole.ADMIN)),
+    settings: Settings = Depends(get_app_settings),
     db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
     """Run non-mutating pre-trade Risk Engine calculation & sizing preview (supports $10+ equity)."""
     rt = _get_runtime(request, workspace, db=db)
-    tick = rt.broker.get_latest_tick(body.symbol)
-    ref_price = tick.ask if body.side.value == "buy" else tick.bid
-    account = rt.broker.get_account_snapshot(workspace_id=workspace.id)
+    try:
+        tick = rt.broker.get_latest_tick(body.symbol)
+        ref_price = tick.ask if body.side.value == "buy" else tick.bid
+        account = rt.broker.get_account_snapshot(workspace_id=workspace.id)
+    except BrokerConnectionError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"Connected broker is offline: {exc}",
+        ) from exc
 
     rem_total = max(
         0.0,
@@ -384,7 +451,10 @@ def preview_order_risk(
         "risk_reward_ratio": rr,
         "guidance": size.guidance,
         "active_blackout_events": blackout,
-        "demo_only": True,
+        "demo_only": (
+            workspace.trading_environment == TradingEnvironment.DEMO.value
+            or not settings.allow_live_trading
+        ),
     }
 
 

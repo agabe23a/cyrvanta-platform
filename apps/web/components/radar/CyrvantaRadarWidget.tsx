@@ -204,7 +204,7 @@ export function CyrvantaRadarWidget({
           <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
             <button
               type="button"
-              className={`cy-btn ${soundEnabled ? "cy-btn-secondary" : "cy-btn-secondary"}`}
+              className="cy-btn cy-btn-secondary"
               style={{
                 padding: "7px 11px",
                 fontSize: 12,

@@ -19,6 +19,7 @@ from fastapi.responses import RedirectResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from backend.api.runtime import CLOUD_MT5_TYPES, MT5_BRIDGE_TYPES, OANDA_TYPES
 from backend.authentication.dependencies import (
     get_app_settings,
     get_authorized_workspace,
@@ -68,6 +69,7 @@ from shared.schemas.auth import (
     TokenResponse,
     UserResponse,
     WorkspaceCreateRequest,
+    WorkspaceEnvironmentUpdateRequest,
     WorkspaceResponse,
 )
 from shared.schemas.trading import PositionCalculatorRequest
@@ -751,11 +753,16 @@ def create_workspace(
     settings: Settings = Depends(get_app_settings),
     db: Session = Depends(get_db_session),
 ) -> WorkspaceResponse:
+    if body.trading_environment == TradingEnvironment.LIVE and not settings.allow_live_trading:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Live workspaces require CYRVANTA_ALLOW_LIVE_TRADING=true in .env.",
+        )
     ws = WorkspaceModel(
         name=body.name.strip(),
         owner_id=user.id,
         autonomy_mode=body.autonomy_mode.value,
-        trading_environment=TradingEnvironment.DEMO.value,
+        trading_environment=body.trading_environment.value,
         subscription_tier="explorer",
         subscription_status="trialing",
         trial_ends_at=utc_now() + timedelta(days=14),
@@ -780,6 +787,85 @@ def create_workspace(
     db.commit()
     db.refresh(ws)
     return WorkspaceResponse.model_validate(ws)
+
+
+@router.put("/workspaces/{workspace_id}/environment", response_model=WorkspaceResponse)
+def update_workspace_environment(
+    body: WorkspaceEnvironmentUpdateRequest,
+    request: Request,
+    workspace: WorkspaceModel = Depends(get_authorized_workspace),
+    user: UserModel = Depends(require_roles(UserRole.TRADER, UserRole.ADMIN)),
+    settings: Settings = Depends(get_app_settings),
+    db: Session = Depends(get_db_session),
+) -> WorkspaceResponse:
+    """Switch workspace between isolated DEMO sandbox and verified LIVE execution mode."""
+    target_env = body.trading_environment
+    runtime_mgr = request.app.state.runtime_manager
+    rt = runtime_mgr.get_or_create(workspace, workspace.risk_config, db=db)
+
+    active_conn: BrokerConnectionModel | None = None
+    if target_env == TradingEnvironment.LIVE:
+        if not settings.allow_live_trading:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=(
+                    "Live trading is disabled on this server. Set CYRVANTA_ALLOW_LIVE_TRADING=true "
+                    "in .env and restart the backend to enable Live accounts."
+                ),
+            )
+        if not body.confirm_live_capital_risk:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    "Explicit live-capital risk confirmation (confirm_live_capital_risk=true) is required."
+                ),
+            )
+        active_conn = db.scalar(
+            select(BrokerConnectionModel).where(
+                BrokerConnectionModel.workspace_id == workspace.id,
+                BrokerConnectionModel.is_active.is_(True),
+                BrokerConnectionModel.environment == TradingEnvironment.LIVE.value,
+            )
+        )
+        if active_conn is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    "No active LIVE broker connection found. Add and activate a LIVE broker "
+                    "connection in Settings -> Brokers before switching this workspace to LIVE."
+                ),
+            )
+    else:
+        active_conn = db.scalar(
+            select(BrokerConnectionModel).where(
+                BrokerConnectionModel.workspace_id == workspace.id,
+                BrokerConnectionModel.is_active.is_(True),
+                BrokerConnectionModel.environment == TradingEnvironment.DEMO.value,
+            )
+        )
+
+    # Disarm autonomous bot during environment transitions as a fail-safe
+    with rt.lock:
+        rt.bot_orchestrator.config.enabled = False
+        rt.bot_orchestrator.environment = target_env
+
+    workspace.trading_environment = target_env.value
+    db.commit()
+    db.refresh(workspace)
+
+    runtime_mgr.apply_broker_connection(active_conn, rt, workspace_env=target_env, db=db)
+
+    record_security_audit(
+        db,
+        action="workspace.environment.update",
+        resource=f"workspace:{workspace.id}",
+        outcome="success",
+        user_id=user.id,
+        workspace_id=workspace.id,
+        ip_address=request.client.host if request.client else None,
+        details={"trading_environment": workspace.trading_environment},
+    )
+    return WorkspaceResponse.model_validate(workspace)
 
 
 @router.get("/workspaces/{workspace_id}/subscription")
@@ -889,11 +975,28 @@ def add_broker_connection(
     if body.environment != TradingEnvironment.DEMO and not settings.allow_live_trading:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Live broker connections are disabled. Demo accounts only.",
+            detail=(
+                "Live broker connections are disabled. Set CYRVANTA_ALLOW_LIVE_TRADING=true "
+                "in .env to link Live accounts."
+            ),
+        )
+    if body.environment == TradingEnvironment.LIVE and body.broker_type.endswith("_demo"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                f"Broker adapter '{body.broker_type}' is a Demo preset and cannot be registered "
+                "under LIVE environment."
+            ),
         )
 
     cipher = CredentialCipher(settings.encryption_key)
     encrypted = cipher.encrypt_dict(body.credentials)
+
+    existing = db.scalars(
+        select(BrokerConnectionModel).where(BrokerConnectionModel.workspace_id == workspace.id)
+    ).all()
+    for prev in existing:
+        prev.is_active = False
 
     conn = BrokerConnectionModel(
         workspace_id=workspace.id,
@@ -903,6 +1006,17 @@ def add_broker_connection(
         environment=body.environment.value,
         encrypted_credentials=encrypted,
         is_active=True,
+    )
+    db.add(conn)
+    db.commit()
+    db.refresh(conn)
+
+    rt = request.app.state.runtime_manager.get_or_create(workspace, workspace.risk_config, db=db)
+    request.app.state.runtime_manager.apply_broker_connection(
+        conn,
+        rt,
+        workspace_env=TradingEnvironment(workspace.trading_environment),
+        db=db,
     )
     db.add(conn)
     db.commit()
@@ -952,7 +1066,9 @@ def test_broker_connection(
 
     started = time.perf_counter()
     reachable = False
-    demo_verified = conn.environment == TradingEnvironment.DEMO.value
+    conn_env = TradingEnvironment(conn.environment)
+    demo_verified = conn_env == TradingEnvironment.DEMO
+    demo_only_for_test = demo_verified or (not settings.allow_live_trading)
     symbols_detected = 0
     message = ""
 
@@ -965,7 +1081,7 @@ def test_broker_connection(
             if reachable
             else "Simulated Demo Broker reported unhealthy."
         )
-    elif conn.broker_type == "cloud_mt5_demo":
+    elif conn.broker_type in CLOUD_MT5_TYPES:
         cipher = CredentialCipher(settings.encryption_key)
         creds = cipher.decrypt_dict(conn.encrypted_credentials)
         gateway_url = str(
@@ -981,60 +1097,67 @@ def test_broker_connection(
             gateway_url=gateway_url,
             account_id=account_id,
             auth_token=auth_tok,
-            demo_only_enforced=settings.mt5_demo_only_enforced,
+            environment=conn_env,
+            demo_only_enforced=demo_only_for_test,
         )
         probe = cloud.verify_connection()
         reachable = bool(probe.get("reachable"))
-        demo_verified = bool(probe.get("demo_verified"))
+        demo_verified = bool(probe.get("demo_verified")) if demo_only_for_test else False
         message = str(probe.get("detail") or "Cloud MT5 Gateway probe finished.")
-    elif conn.broker_type in {
-        "mt5_bridge",
-        "xm_mt5_demo",
-        "hfm_mt5_demo",
-        "pepperstone_demo",
-        "ic_markets_demo",
-        "fp_markets_demo",
-        "tickmill_demo",
-    }:
+    elif conn.broker_type in MT5_BRIDGE_TYPES:
         cipher = CredentialCipher(settings.encryption_key)
         creds = cipher.decrypt_dict(conn.encrypted_credentials)
         bridge_url = str(creds.get("bridge_url") or settings.mt5_bridge_url or "").strip()
         bridge_api_key = str(creds.get("bridge_api_key") or settings.mt5_bridge_api_key or "").strip()
-        broker_label = conn.broker_type.replace("_demo", "").replace("_mt5", "").replace("_", " ").upper()
+        broker_label = (
+            conn.broker_type.replace("_demo", "")
+            .replace("_live", "")
+            .replace("_mt5", "")
+            .replace("_", " ")
+            .upper()
+        )
+        env_label = "Live" if conn_env == TradingEnvironment.LIVE else "Demo"
         if not bridge_url:
-            message = f"No Windows MT5 Bridge URL configured for {broker_label} Demo."
+            message = f"No Windows MT5 Bridge URL configured for {broker_label} {env_label}."
         else:
             client = MT5BridgeClient(
                 base_url=bridge_url,
                 api_key=bridge_api_key,
                 timeout_seconds=3.0,
-                demo_only_enforced=True,
+                environment=conn_env,
+                demo_only_enforced=demo_only_for_test,
             )
             reachable = client.health_check()
             message = (
-                f"{broker_label} MT5 Demo Bridge at {bridge_url} responded healthy "
-                "(Demo-only enforcement active)."
+                f"{broker_label} MT5 {env_label} Bridge at {bridge_url} responded healthy."
                 if reachable
                 else (
-                    f"{broker_label} Demo credentials saved & encrypted (Server: {conn.server_name}). "
+                    f"{broker_label} {env_label} credentials saved & encrypted (Server: {conn.server_name}). "
                     f"MT5 Bridge at {bridge_url} is offline — start the Windows MT5 Bridge sidecar to "
                     "stream live fills, or click 'Import Broker Symbols' to load its 112-instrument catalog."
                 )
             )
-    elif conn.broker_type == "oanda_demo":
+    elif conn.broker_type in OANDA_TYPES:
         cipher = CredentialCipher(settings.encryption_key)
         creds = cipher.decrypt_dict(conn.encrypted_credentials)
         acct_id = str(creds.get("mt5_login") or creds.get("account_id") or "").strip()
         tok = str(creds.get("mt5_password") or creds.get("access_token") or "").strip()
+        base_url = str(creds.get("bridge_url") or "").strip() or None
         if not acct_id or not tok:
-            message = "Provide OANDA Practice Account ID and API token to test connectivity."
+            message = f"Provide OANDA {conn_env.value.upper()} Account ID and API token to test connectivity."
         else:
-            oanda = OandaV20DemoAdapter(account_id=acct_id, access_token=tok, demo_only_enforced=True)
+            oanda = OandaV20DemoAdapter(
+                account_id=acct_id,
+                access_token=tok,
+                environment=conn_env,
+                base_url=base_url,
+                demo_only_enforced=demo_only_for_test,
+            )
             reachable = oanda.health_check()
             message = (
-                "OANDA v20 fxTrade Practice (DEMO) verified reachable."
+                f"OANDA v20 ({conn_env.value.upper()}) API verified reachable."
                 if reachable
-                else "OANDA v20 Practice API unreachable or token rejected."
+                else f"OANDA v20 {conn_env.value.upper()} API unreachable or token rejected."
             )
     elif conn.broker_type == "ctrader_demo":
         cipher = CredentialCipher(settings.encryption_key)
@@ -1084,6 +1207,7 @@ def test_broker_connection(
         "broker_type": conn.broker_type,
         "environment": conn.environment,
         "demo_verified": demo_verified,
+        "live_verified": conn_env == TradingEnvironment.LIVE and reachable and settings.allow_live_trading,
         "reachable": reachable,
         "latency_ms": latency_ms,
         "symbols_detected": symbols_detected,
@@ -1103,7 +1227,7 @@ def activate_broker_connection(
     settings: Settings = Depends(get_app_settings),
     db: Session = Depends(get_db_session),
 ) -> BrokerConnectionResponse:
-    """Set the selected Demo broker connection as active for workspace automation metadata."""
+    """Activate a stored broker connection and bind its adapter onto the workspace runtime."""
     rows = db.scalars(
         select(BrokerConnectionModel).where(BrokerConnectionModel.workspace_id == workspace.id)
     ).all()
@@ -1113,16 +1237,31 @@ def activate_broker_connection(
     if target.environment != TradingEnvironment.DEMO.value and not settings.allow_live_trading:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Live broker activation is disabled. Demo accounts only.",
+            detail="Live broker activation is disabled. Set CYRVANTA_ALLOW_LIVE_TRADING=true in .env.",
         )
 
     for r in rows:
         r.is_active = r.id == target.id
+    if (
+        target.environment == TradingEnvironment.DEMO.value
+        and workspace.trading_environment == TradingEnvironment.LIVE.value
+    ):
+        workspace.trading_environment = TradingEnvironment.DEMO.value
     db.commit()
     db.refresh(target)
+    db.refresh(workspace)
 
-    rt = request.app.state.runtime_manager.get_or_create(workspace, workspace.risk_config)
-    rt.active_broker_connection_id = target.id
+    runtime_mgr = request.app.state.runtime_manager
+    rt = runtime_mgr.get_or_create(workspace, workspace.risk_config, db=db)
+    if target.environment == TradingEnvironment.DEMO.value:
+        with rt.lock:
+            rt.bot_orchestrator.config.enabled = False
+    runtime_mgr.apply_broker_connection(
+        target,
+        rt,
+        workspace_env=TradingEnvironment(workspace.trading_environment),
+        db=db,
+    )
     try:
         cipher = CredentialCipher(settings.encryption_key)
         creds = cipher.decrypt_dict(target.encrypted_credentials)
@@ -1143,7 +1282,11 @@ def activate_broker_connection(
         outcome="success",
         user_id=user.id,
         workspace_id=workspace.id,
-        details={"broker_type": target.broker_type, "account_label": target.account_label},
+        details={
+            "broker_type": target.broker_type,
+            "account_label": target.account_label,
+            "environment": target.environment,
+        },
     )
     return _build_broker_response(target, settings)
 
@@ -1161,12 +1304,20 @@ def delete_broker_connection(
     if conn is None or conn.workspace_id != workspace.id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Broker connection not found.")
     broker_type = conn.broker_type
+    was_active = conn.is_active
     db.delete(conn)
     db.commit()
 
-    rt = request.app.state.runtime_manager.get_or_create(workspace, workspace.risk_config)
-    if rt.active_broker_connection_id == connection_id:
-        rt.active_broker_connection_id = None
+    runtime_mgr = request.app.state.runtime_manager
+    rt = runtime_mgr.get_or_create(workspace, workspace.risk_config, db=db)
+    if rt.active_broker_connection_id == connection_id or was_active:
+        if workspace.trading_environment == TradingEnvironment.LIVE.value:
+            # Disarm & revert live workspace back to safe DEMO isolation when active live broker removed
+            with rt.lock:
+                rt.bot_orchestrator.config.enabled = False
+            workspace.trading_environment = TradingEnvironment.DEMO.value
+            db.commit()
+        runtime_mgr.apply_broker_connection(None, rt, workspace_env=TradingEnvironment.DEMO, db=db)
 
     record_security_audit(
         db,

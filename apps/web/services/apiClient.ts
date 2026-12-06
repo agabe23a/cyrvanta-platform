@@ -153,6 +153,29 @@ export const cyrvantaApi = {
     apiFetch(`/api/v1/auth/sessions/${sessionId}/revoke`, { method: "POST", token }),
   deleteAccount: (token: string) => apiFetch("/api/v1/auth/account", { method: "DELETE", token }),
   workspaces: (token: string) => apiFetch<WorkspaceItem[]>("/api/v1/workspaces", { token }),
+  createWorkspace: (
+    token: string,
+    body: { name: string; autonomy_mode?: "manual" | "assisted" | "autonomous"; trading_environment?: "demo" | "live" },
+  ) =>
+    apiFetch<WorkspaceItem>("/api/v1/workspaces", {
+      method: "POST",
+      token,
+      body: JSON.stringify(body),
+    }),
+  updateWorkspaceEnvironment: (
+    token: string,
+    wsId: string,
+    tradingEnvironment: "demo" | "live",
+    confirmLiveCapitalRisk = false,
+  ) =>
+    apiFetch<WorkspaceItem>(`/api/v1/workspaces/${wsId}/environment`, {
+      method: "PUT",
+      token,
+      body: JSON.stringify({
+        trading_environment: tradingEnvironment,
+        confirm_live_capital_risk: confirmLiveCapitalRisk,
+      }),
+    }),
   getSubscription: (token: string, wsId: string) =>
     apiFetch<any>(`/api/v1/workspaces/${wsId}/subscription`, { token }),
   changeSubscription: (token: string, wsId: string, tierId: string) =>

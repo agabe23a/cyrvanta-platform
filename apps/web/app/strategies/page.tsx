@@ -63,13 +63,13 @@ export default function StrategiesPage() {
 
   return (
     <AppShell
-      title="6 Core Strategies, Regime Meta-Allocator & Arena"
-      subtitle="Dynamic regime-adaptive capital weights + 6-way out-of-sample Competition Arena"
+      title="Quantitative Strategies, Meta-Allocator & Arena"
+      subtitle="Regime-adaptive capital weights & multi-strategy out-of-sample Competition Arena"
     >
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, marginBottom: 14 }}>
         <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
           <span className="cy-badge cy-badge-cyan">{strategies.length} Registered Engines</span>
-          <span className="cy-badge cy-badge-green">6-Way Arena Ready</span>
+          <span className="cy-badge cy-badge-green">Out-of-Sample Arena Ready</span>
         </div>
         <Link href="/simulation" className="cy-btn cy-btn-secondary" style={{ padding: "7px 12px", fontSize: 12.5 }}>
           <FlaskConical size={14} /> Monte Carlo & Walk-Forward Lab →
@@ -77,7 +77,7 @@ export default function StrategiesPage() {
       </div>
 
       {loading && strategies.length === 0 ? (
-        <div className="cy-card"><CyrvantaLoader label="Loading 6 causal strategies & computing live Regime-Adaptive Meta-Allocator..." /></div>
+        <div className="cy-card"><CyrvantaLoader label="Loading quantitative strategies & computing live Regime-Adaptive Meta-Allocator..." /></div>
       ) : (
         <>
           {/* Multi-Timeframe Weighted Voting Engine & Hard Pre-Trade Gates */}
@@ -326,7 +326,7 @@ export default function StrategiesPage() {
             </div>
           )}
 
-          {/* 6 Core Strategy Cards */}
+          {/* Strategy Cards */}
           <div className="cy-grid-2" style={{ marginBottom: 16 }}>
             {strategies.map((s) => (
               <div key={s.strategy_id} className="cy-card">
@@ -358,27 +358,27 @@ export default function StrategiesPage() {
             ))}
           </div>
 
-          {/* 6-Way Strategy Competition Arena */}
+          {/* Multi-Strategy Competition Arena */}
           <div className="cy-card">
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, marginBottom: 14 }}>
               <div>
                 <h3 style={{ margin: 0, fontSize: 16, display: "flex", alignItems: "center", gap: 7 }}>
-                  <Trophy size={16} color="#00D5EB" /> 6-Way Strategy Competition Arena
+                  <Trophy size={16} color="#00D5EB" /> Strategy Competition Arena
                 </h3>
                 <p style={{ margin: "4px 0 0", fontSize: 12.5, color: "var(--cy-text-secondary)" }}>
-                  Competes all 6 strategies on identical out-of-sample data, spread, commission & slippage drag.
+                  Competes registered strategies on identical out-of-sample data with spread, commission & slippage drag.
                 </p>
               </div>
               <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                 <label style={{ fontSize: 12 }}>Capital ($):</label>
                 <input className="cy-input" type="number" min={10} style={{ width: 96, padding: 7 }} value={capital} onChange={(e) => setCapital(Number(e.target.value))} />
                 <button type="button" className="cy-btn cy-btn-primary" disabled={busy} onClick={runArena}>
-                  {busy ? "Competing All 6 Strategies..." : "Run 6-Way Arena"}
+                  {busy ? "Running Arena..." : "Run Strategy Arena"}
                 </button>
               </div>
             </div>
 
-            {busy && <CyrvantaLoader compact label="Running 6-way out-of-sample competition with cost drag..." />}
+            {busy && <CyrvantaLoader compact label="Running out-of-sample competition with spread & commission drag..." />}
 
             {!busy && arena && (
               <div className="cy-table-wrap">

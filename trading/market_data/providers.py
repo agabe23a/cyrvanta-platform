@@ -147,6 +147,74 @@ def _synthetic_spread_half(symbol: str) -> float:
         return 0.00008
 
 
+def _spec_tick_meta(symbol: str) -> tuple[float, int]:
+    try:
+        spec = get_instrument_spec(symbol)
+        return spec.pip_size, spec.digits
+    except KeyError:
+        return (0.01, 3) if "JPY" in symbol.upper() else (0.0001, 5)
+
+
+_TWELVEDATA_SYMBOL_MAP: dict[str, str] = {
+    "XAUUSD": "XAU/USD",
+    "XAGUSD": "XAG/USD",
+    "XPTUSD": "XPT/USD",
+    "XPDUSD": "XPD/USD",
+    "BTCUSD": "BTC/USD",
+    "ETHUSD": "ETH/USD",
+    "SOLUSD": "SOL/USD",
+    "XRPUSD": "XRP/USD",
+    "ADAUSD": "ADA/USD",
+    "AVAXUSD": "AVAX/USD",
+    "LINKUSD": "LINK/USD",
+    "DOTUSD": "DOT/USD",
+    "LTCUSD": "LTC/USD",
+    "DOGEUSD": "DOGE/USD",
+    "BNBUSD": "BNB/USD",
+    "USOIL": "WTI/USD",
+    "WTICO": "WTI/USD",
+    "UKOIL": "BRENT",
+    "BRENT": "BRENT",
+    "NGAS": "NG/USD",
+    "US100": "NDX",
+    "US500": "SPX",
+    "US30": "DJI",
+}
+
+_FINNHUB_SYMBOL_MAP: dict[str, str] = {
+    "XAUUSD": "OANDA:XAU_USD",
+    "XAGUSD": "OANDA:XAG_USD",
+    "US100": "OANDA:NAS100_USD",
+    "US500": "OANDA:SPX500_USD",
+    "US30": "OANDA:US30_USD",
+    "DE40": "OANDA:DE30_EUR",
+    "UK100": "OANDA:UK100_GBP",
+    "JP225": "OANDA:JP225_USD",
+    "USOIL": "OANDA:WTICO_USD",
+    "UKOIL": "OANDA:BCO_USD",
+    "BTCUSD": "BINANCE:BTCUSDT",
+    "ETHUSD": "BINANCE:ETHUSDT",
+    "SOLUSD": "BINANCE:SOLUSDT",
+    "XRPUSD": "BINANCE:XRPUSDT",
+}
+
+
+def _to_twelvedata_symbol(symbol: str) -> str:
+    clean = symbol.upper().replace("/", "").replace("_", "")
+    if clean in _TWELVEDATA_SYMBOL_MAP:
+        return _TWELVEDATA_SYMBOL_MAP[clean]
+    base, quote = _split_fx_pair(clean)
+    return f"{base}/{quote}"
+
+
+def _to_finnhub_symbol(symbol: str) -> str:
+    clean = symbol.upper().replace("/", "").replace("_", "")
+    if clean in _FINNHUB_SYMBOL_MAP:
+        return _FINNHUB_SYMBOL_MAP[clean]
+    base, quote = _split_fx_pair(clean)
+    return f"OANDA:{base}_{quote}"
+
+
 class BaseExternalMarketProvider(ABC):
     provider_name: str
     requires_api_key: bool = True
@@ -272,10 +340,10 @@ class TwelveDataProvider(BaseExternalMarketProvider):
         self._base_url = base_url.rstrip("/")
 
     def _fetch_quote_raw(self, symbol: str) -> Tick:
-        base, quote = _split_fx_pair(symbol)
+        td_sym = _to_twelvedata_symbol(symbol)
         resp = self._client.get(
             f"{self._base_url}/price",
-            params={"symbol": f"{base}/{quote}", "apikey": self._api_key},
+            params={"symbol": td_sym, "apikey": self._api_key},
         )
         resp.raise_for_status()
         data = resp.json()
@@ -285,15 +353,22 @@ class TwelveDataProvider(BaseExternalMarketProvider):
             raise ValueError(f"Twelve Data missing price: {data.get('message', 'unknown error')}")
         mid = float(data["price"])
         half = _synthetic_spread_half(symbol)
-        return Tick(symbol=symbol, bid=round(mid - half, 5), ask=round(mid + half, 5), timestamp=utc_now())
+        pip_sz, digits = _spec_tick_meta(symbol)
+        return Tick(
+            symbol=symbol,
+            bid=round(mid - half, digits),
+            ask=round(mid + half, digits),
+            pip_size=pip_sz,
+            timestamp=utc_now(),
+        )
 
     def _fetch_candles_raw(self, symbol: str, timeframe: Timeframe, limit: int) -> list[OHLCVBar]:
-        base, quote = _split_fx_pair(symbol)
+        td_sym = _to_twelvedata_symbol(symbol)
         interval = self._TF_MAP.get(timeframe, "15min")
         resp = self._client.get(
             f"{self._base_url}/time_series",
             params={
-                "symbol": f"{base}/{quote}",
+                "symbol": td_sym,
                 "interval": interval,
                 "outputsize": min(200, max(10, limit)),
                 "apikey": self._api_key,
@@ -354,10 +429,10 @@ class FinnhubMarketProvider(BaseExternalMarketProvider):
         self._base_url = base_url.rstrip("/")
 
     def _fetch_quote_raw(self, symbol: str) -> Tick:
-        base, quote = _split_fx_pair(symbol)
+        fh_sym = _to_finnhub_symbol(symbol)
         resp = self._client.get(
             f"{self._base_url}/quote",
-            params={"symbol": f"OANDA:{base}_{quote}", "token": self._api_key},
+            params={"symbol": fh_sym, "token": self._api_key},
         )
         resp.raise_for_status()
         data = resp.json()
@@ -367,19 +442,27 @@ class FinnhubMarketProvider(BaseExternalMarketProvider):
         if price <= 0:
             raise ValueError("Finnhub returned empty quote.")
         half = _synthetic_spread_half(symbol)
+        pip_sz, digits = _spec_tick_meta(symbol)
         ts = datetime.fromtimestamp(int(data["t"]), tz=UTC) if data.get("t") else utc_now()
-        return Tick(symbol=symbol, bid=round(price - half, 5), ask=round(price + half, 5), timestamp=ts)
+        return Tick(
+            symbol=symbol,
+            bid=round(price - half, digits),
+            ask=round(price + half, digits),
+            pip_size=pip_sz,
+            timestamp=ts,
+        )
 
     def _fetch_candles_raw(self, symbol: str, timeframe: Timeframe, limit: int) -> list[OHLCVBar]:
-        base, quote = _split_fx_pair(symbol)
+        fh_sym = _to_finnhub_symbol(symbol)
         res = self._RES_MAP.get(timeframe, "15")
         now_s = int(time.time())
         step_s = timeframe.minutes * 60
         from_s = now_s - (step_s * max(limit, 30) * 2)
+        candle_endpoint = "crypto/candle" if fh_sym.startswith("BINANCE:") else "forex/candle"
         resp = self._client.get(
-            f"{self._base_url}/forex/candle",
+            f"{self._base_url}/{candle_endpoint}",
             params={
-                "symbol": f"OANDA:{base}_{quote}",
+                "symbol": fh_sym,
                 "resolution": res,
                 "from": from_s,
                 "to": now_s,
@@ -460,7 +543,14 @@ class ITickMarketProvider(BaseExternalMarketProvider):
             raise ValueError("iTick quote missing price.")
         bid = float(row.get("b") or (price - _synthetic_spread_half(symbol)))
         ask = float(row.get("a") or (price + _synthetic_spread_half(symbol)))
-        return Tick(symbol=symbol, bid=round(bid, 5), ask=round(ask, 5), timestamp=utc_now())
+        pip_sz, digits = _spec_tick_meta(symbol)
+        return Tick(
+            symbol=symbol,
+            bid=round(bid, digits),
+            ask=round(ask, digits),
+            pip_size=pip_sz,
+            timestamp=utc_now(),
+        )
 
     def _fetch_candles_raw(self, symbol: str, timeframe: Timeframe, limit: int) -> list[OHLCVBar]:
         ktype = self._KTYPE_MAP.get(timeframe, "3")
@@ -543,7 +633,14 @@ class AlphaVantageProvider(BaseExternalMarketProvider):
             raise ValueError("Alpha Vantage missing exchange rate.")
         bid = float(blk.get("8. Bid Price") or (mid - _synthetic_spread_half(symbol)))
         ask = float(blk.get("9. Ask Price") or (mid + _synthetic_spread_half(symbol)))
-        return Tick(symbol=symbol, bid=round(bid, 5), ask=round(ask, 5), timestamp=utc_now())
+        pip_sz, digits = _spec_tick_meta(symbol)
+        return Tick(
+            symbol=symbol,
+            bid=round(bid, digits),
+            ask=round(ask, digits),
+            pip_size=pip_sz,
+            timestamp=utc_now(),
+        )
 
     def _fetch_candles_raw(self, symbol: str, timeframe: Timeframe, limit: int) -> list[OHLCVBar]:
         base, quote = _split_fx_pair(symbol)

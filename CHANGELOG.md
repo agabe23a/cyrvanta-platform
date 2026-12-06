@@ -2,6 +2,26 @@
 
 All notable changes to the CYRVANTA platform are documented in this file.
 
+## [1.2.5] — 2026-12-06 — Opt-In Live Broker Routing, Log Storm Elimination & Institutional UI Polish
+
+### Fixed — Server Logs, Concurrency & Live Safety Isolation
+- **`OPTIONS 429` Storm & `WebSocket 403` Loop (`ToastProvider.tsx`, `settings/page.tsx`, `trade/page.tsx`, `useWorkspaceStream.ts`, `useAuth.tsx`, `middleware.py`, `app.py`, `config.py`)**:
+  - Memoized `ToastProvider` context value and dropped unstable `toast` from `settings/page.tsx`'s `loadAll` `useCallback` dependencies to prevent infinite retry cascades whenever an API call fails.
+  - Exempted `OPTIONS` CORS preflights from `SlidingWindowRateLimiterMiddleware`, raised default `rate_limit_requests` from `120` to `300`, and registered `CORSMiddleware` last (outermost in Starlette) so `429` and error responses preserve CORS headers.
+  - Switched `/trade` `computeSlTpPrices` to read `liveTickRef` instead of re-firing `/orders/preview` on every 3s WebSocket tick, halted tight WS reconnect retries after `4401`/`4403` pre-open rejections (`useWorkspaceStream.ts`), and synced auth tokens across tabs via `storage` listeners (`useAuth.tsx`).
+- **Bot Proposal Env Leakage (`trading/execution/bot_runner.py`)**: Fixed `approve_proposal()` to stamp `TradingEnvironment.LIVE` only when `self.environment == TradingEnvironment.LIVE` AND `allow_live_trading=True`, closing cross-workspace Demo-to-Live order leakage.
+- **External Provider Tick Metadata & Symbol Mapping (`trading/market_data/providers.py`)**: Added `_spec_tick_meta(symbol)`, `_TWELVEDATA_SYMBOL_MAP`, `_FINNHUB_SYMBOL_MAP`, crypto candle routing on Finnhub, and accurate `pip_size` / `digits` across all 4 market-data providers.
+
+### Added — End-to-End Live Account Linking & Institutional Polish
+- **Runtime Broker Hydration & Workspace Environment Switcher (`runtime.py`, `auth.py`, `shared/schemas/auth.py`, broker adapters, `trading.py`, `ws.py`, `background_engine.py`, `v23_institutional.py`)**:
+  - Added `TradingRuntimeManager.apply_broker_connection()` and `hydrate_runtime()` broker rebinding across `OandaV20DemoAdapter` (`api-fxtrade.oanda.com/v3` when `LIVE`), `CloudMT5BridgeAdapter`, `MT5BridgeClient`, and `SimulatedDemoBrokerAdapter`, with strict fail-closed handling so `LIVE` workspaces never silently fall back to simulated paper fills.
+  - Added `PUT /api/v1/workspaces/{workspace_id}/environment` gated by `.env` `CYRVANTA_ALLOW_LIVE_TRADING=true`, `confirm_live_capital_risk=true`, active `LIVE` broker verification, and automatic bot disarming on transitions.
+  - Hardened `/trading/status`, `/trading/positions`, `/orders/preview`, WS frames, and `BackgroundTradingDaemon` against offline `BrokerConnectionError` exceptions.
+- **Settings Hub Live Mode & Anti-AI-Slop Polish (`AppShell.tsx`, `settings/page.tsx`, `dashboard/page.tsx`, `strategies/page.tsx`, `risk/page.tsx`, `page.tsx`, `CyrvantaRadarWidget.tsx`)**:
+  - Removed the blocking full-screen `StartupSequence` splash gate, replaced generic `Sparkles` icons and stale `"6 Core Strategies"` / `"DEMO ENVIRONMENT ONLY"` / `"Non-Bypassable"` copy with dynamic `DEMO SANDBOX` vs `LIVE TRADING ACTIVE` status and understated institutional terminology.
+  - Added `Demo / Practice` vs `Live Real Account` selection, `_live` broker mapping, workspace environment switcher with explicit live confirmation, and `.env` opt-in status banner in `/settings`.
+- **Verification & Documentation (`tests/trading/test_production_audit_fixes.py`, `tests/backend/test_core_foundation.py`, `docs/audit/production-readiness-audit.md`)**: Expanded audit regression coverage (`83/83 pytest`, `14/14` frontend tests, `0 ruff`, `0 mypy`, `25/25 Next.js routes`).
+
 ## [1.2.4] — 2026-12-06 — Full Algorithmic Trading Production-Readiness Audit & Hardening
 
 ### Fixed — Critical & High Algorithmic, Execution, Broker & Concurrency Findings

@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from backend.authentication.security import decode_jwt_token
 from backend.database.models import UserModel, UserSessionModel, WorkspaceModel
 from shared.constants.markets import ADMIN_ROLES
+from shared.utilities.exceptions import BrokerConnectionError
 from shared.utilities.logging import get_logger
 from shared.utilities.time_utils import utc_now
 
@@ -102,7 +103,20 @@ async def workspace_live_stream(
 
     def _build_frame(frame_type: str) -> dict[str, Any]:
         with rt.lock:
-            acct = rt.broker.get_account_snapshot(workspace_id=workspace_id)
+            broker_healthy = True
+            broker_error: str | None = None
+            equity_usd = 0.0
+            open_positions_payload: list[dict[str, Any]] = []
+            try:
+                acct = rt.broker.get_account_snapshot(workspace_id=workspace_id)
+                equity_usd = acct.equity_usd
+            except BrokerConnectionError as exc:
+                broker_healthy = False
+                broker_error = str(exc)
+            except Exception as exc:
+                broker_healthy = False
+                broker_error = str(exc)
+
             tick_map: dict[str, Any] = {}
             for sym in watched:
                 try:
@@ -116,21 +130,36 @@ async def workspace_live_stream(
                     logger.debug("WS tick lookup skipped for %s: %s", sym, exc)
             eur_tick = tick_map.get("EURUSD")
             if eur_tick is None:
-                t0 = rt.broker.get_latest_tick("EURUSD")
-                eur_tick = {
-                    **t0.model_dump(mode="json"),
-                    "mid": t0.mid,
-                    "spread_pips": round(t0.spread_pips, 2),
-                }
+                try:
+                    t0 = rt.broker.get_latest_tick("EURUSD")
+                    eur_tick = {
+                        **t0.model_dump(mode="json"),
+                        "mid": t0.mid,
+                        "spread_pips": round(t0.spread_pips, 2),
+                    }
+                except Exception as exc:
+                    broker_healthy = False
+                    broker_error = broker_error or str(exc)
+
+            try:
+                open_positions_payload = [
+                    p.model_dump(mode="json") for p in rt.broker.get_open_positions()
+                ]
+            except Exception as exc:
+                broker_healthy = False
+                broker_error = broker_error or str(exc)
+
             return {
                 "type": frame_type,
                 "workspace_id": workspace_id,
                 "timestamp": utc_now().isoformat(),
                 "broker_adapter": rt.broker.broker_name,
+                "broker_healthy": broker_healthy,
+                "broker_error": broker_error,
                 "eurusd": eur_tick,
                 "ticks": tick_map,
-                "equity_usd": acct.equity_usd,
-                "open_positions": [p.model_dump(mode="json") for p in rt.broker.get_open_positions()],
+                "equity_usd": equity_usd,
+                "open_positions": open_positions_payload,
                 "pending_proposals_count": len(rt.bot_orchestrator.list_proposals(only_pending=True)),
             }
 
