@@ -119,6 +119,19 @@ from trading.strategies.specialist_desks import SpecialistDesksCoordinator
 from trading.strategies.voting_engine import MultiTimeframeVotingEngine
 
 logger = get_logger(__name__)
+_SHARED_DEMO_FALLBACK: SimulatedDemoBrokerAdapter | None = None
+_SHARED_DEMO_FALLBACK_LOCK = threading.Lock()
+
+
+def _get_shared_demo_fallback() -> SimulatedDemoBrokerAdapter:
+    """Shared read-only synthetic bar fallback so offline brokers never rebuild 112 pairs per call."""
+    global _SHARED_DEMO_FALLBACK
+    if _SHARED_DEMO_FALLBACK is not None:
+        return _SHARED_DEMO_FALLBACK
+    with _SHARED_DEMO_FALLBACK_LOCK:
+        if _SHARED_DEMO_FALLBACK is None:
+            _SHARED_DEMO_FALLBACK = SimulatedDemoBrokerAdapter()
+    return _SHARED_DEMO_FALLBACK
 
 MT5_BRIDGE_TYPES: frozenset[str] = frozenset(
     {
@@ -225,7 +238,7 @@ class WorkspaceRuntime:
             return list(ext_bars)
 
         if self.bot_orchestrator.environment == TradingEnvironment.DEMO:
-            return SimulatedDemoBrokerAdapter().get_historical_bars(sym, timeframe, limit=limit)
+            return _get_shared_demo_fallback().get_historical_bars(sym, timeframe, limit=limit)
         raise BrokerConnectionError(
             f"Historical market bars unavailable for {sym} on live broker {self.broker.broker_name}.",
             retryable=True,

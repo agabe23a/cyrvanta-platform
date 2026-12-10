@@ -13,9 +13,15 @@ from shared.constants.markets import Timeframe, TradingEnvironment, UserRole
 from shared.models.trading import AccountSnapshot
 from shared.schemas.trading import AnalystQueryRequest, BlackoutConfigRequest
 from shared.utilities.exceptions import BrokerConnectionError
+from shared.utilities.logging import get_logger
 from shared.utilities.time_utils import utc_now
 from trading.economic_calendar.models import EconomicImpact
 from trading.news_intelligence.service import NewsVerificationStatus
+from trading.news_intelligence.spike_predictor import NewsFirstSpikePredictor
+
+logger = get_logger(__name__)
+_SPIKE_PREDICTOR = NewsFirstSpikePredictor()
+_DEFAULT_SPIKE_RADAR_SYMBOLS = ("EURUSD", "GBPUSD", "USDJPY", "XAUUSD", "US100", "BTCUSD")
 
 router = APIRouter(prefix="/api/v1/workspaces/{workspace_id}", tags=["Macro, Analyst & Observatory"])
 
@@ -80,6 +86,92 @@ def news_intelligence(
 ) -> dict[str, Any]:
     rt = _get_runtime(request, workspace, db=db)
     return rt.news_service.list_news(currency=currency, verification_status=verification_status)
+
+
+@router.get("/news/spike-analysis")
+def news_first_spike_analysis(
+    request: Request,
+    symbol: str = "EURUSD",
+    include_radar: bool = True,
+    workspace: WorkspaceModel = Depends(get_authorized_workspace),
+    db: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Analyze post-news first spike candle + economic calendar surprises + live Finnhub headlines."""
+    rt = _get_runtime(request, workspace, db=db)
+    sym = symbol.upper().replace("/", "")
+    cal_payload = rt.calendar_service.get_calendar(horizon="weekly")
+    cal_events = list(cal_payload.get("events") or [])
+    news_payload = rt.news_service.list_news()
+    news_items = list(news_payload.get("items") or [])
+    macro_ctx: dict[str, Any] = {}
+    if getattr(rt, "fred_macro", None) is not None:
+        try:
+            snap = rt.fred_macro.get_macro_snapshot()
+            series = snap.get("series") or {}
+            if "FEDFUNDS" in series:
+                macro_ctx["fedfunds_rate"] = series["FEDFUNDS"].get("value")
+        except Exception as exc:
+            logger.debug("FRED macro snapshot unavailable for spike analysis: %s", exc)
+
+    try:
+        bars = rt.get_bars_resilient(sym, Timeframe.M15, limit=80)
+    except BrokerConnectionError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+
+    primary = _SPIKE_PREDICTOR.analyze_symbol(
+        symbol=sym,
+        bars=bars,
+        calendar_events=cal_events,
+        news_items=news_items,
+        macro_context=macro_ctx,
+    )
+
+    radar_items: list[dict[str, Any]] = []
+    if include_radar:
+        for rsym in _DEFAULT_SPIKE_RADAR_SYMBOLS:
+            if rsym == sym:
+                radar_items.append(
+                    {
+                        "symbol": primary["symbol"],
+                        "verdict": primary["verdict"],
+                        "pattern": primary["pattern"],
+                        "confidence_pct": primary["confidence_pct"],
+                        "spike_pips": (primary.get("first_spike") or {}).get("spike_pips", 0.0),
+                        "spike_atr_multiple": (
+                            (primary.get("first_spike") or {}).get("spike_atr_multiple", 0.0)
+                        ),
+                    }
+                )
+                continue
+            try:
+                rbars = rt.get_bars_resilient(rsym, Timeframe.M15, limit=60)
+                rres = _SPIKE_PREDICTOR.analyze_symbol(
+                    symbol=rsym,
+                    bars=rbars,
+                    calendar_events=cal_events,
+                    news_items=news_items,
+                    macro_context=macro_ctx,
+                )
+                radar_items.append(
+                    {
+                        "symbol": rres["symbol"],
+                        "verdict": rres["verdict"],
+                        "pattern": rres["pattern"],
+                        "confidence_pct": rres["confidence_pct"],
+                        "spike_pips": (rres.get("first_spike") or {}).get("spike_pips", 0.0),
+                        "spike_atr_multiple": (rres.get("first_spike") or {}).get("spike_atr_multiple", 0.0),
+                    }
+                )
+            except Exception as exc:
+                logger.debug("Skipping radar spike scan for %s: %s", rsym, exc)
+                continue
+
+    return {
+        "analysis": primary,
+        "multi_pair_radar": radar_items,
+        "news_provider": news_payload.get("provider", "demo_reference"),
+        "calendar_provider": cal_payload.get("provider", "demo_reference"),
+    }
 
 
 @router.post("/analyst/query")

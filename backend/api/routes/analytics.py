@@ -272,3 +272,17 @@ def export_audit_trail_json(
         media_type="application/json; charset=utf-8",
         headers={"Content-Disposition": 'attachment; filename="cyrvanta_audit_trail.json"'},
     )
+
+
+@router.get("/analytics/tca")
+def post_trade_tca(
+    request: Request,
+    workspace: WorkspaceModel = Depends(get_authorized_workspace),
+    db: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Return Post-Trade Transaction Cost Analysis (Implementation Shortfall, Slippage & Spread Drag)."""
+    from trading.analytics.tca import TransactionCostAnalyzer
+
+    rt = _get_runtime(request, workspace, db=db)
+    trades = rt.get_closed_trades()
+    return TransactionCostAnalyzer().analyze(trades)

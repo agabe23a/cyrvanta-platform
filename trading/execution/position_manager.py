@@ -28,6 +28,8 @@ class PositionManagementConfig(BaseModel):
     tp3_r_multiple: float = Field(default=3.0, ge=1.5, le=12.0)
     daily_profit_lock_pct: float | None = Field(default=None, ge=0.5, le=20.0)
     session_killzone_only: bool = False
+    # Realistic Scalper Time-Stop (automatically closes stagnant scalps after N minutes)
+    max_hold_minutes: int | None = Field(default=None, ge=5, le=1440)
 
 
 class PositionAdjustmentEvent(BaseModel):
@@ -51,6 +53,14 @@ class LivePositionManager:
         self._partial_taken: set[str] = set()
         self._initial_risk_dist: dict[str, float] = {}
         self._events: list[PositionAdjustmentEvent] = []
+
+    def is_time_expired(self, position: Position, now: datetime | None = None) -> bool:
+        """Return True when scalping max_hold_minutes time-stop has elapsed."""
+        if self.config.max_hold_minutes is None:
+            return False
+        ref = now or utc_now()
+        elapsed_min = (ref - position.opened_at).total_seconds() / 60.0
+        return elapsed_min >= float(self.config.max_hold_minutes)
 
     def history(self) -> list[PositionAdjustmentEvent]:
         return list(reversed(self._events[-100:]))

@@ -61,9 +61,10 @@ export default function TradePage() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  // Devil's Advocate Pre-Trade Challenge
+  // Devil's Advocate Pre-Trade Challenge & VPIN Microstructure Slicer
   const [daReport, setDaReport] = useState<any>(null);
   const [daBusy, setDaBusy] = useState(false);
+  const [micro, setMicro] = useState<any>(null);
 
   // Price Alerts, Position Calculator & Live FX Converter (Frankfurter / ExchangeRate-API)
   const [alerts, setAlerts] = useState<any[]>([]);
@@ -142,7 +143,13 @@ export default function TradePage() {
         take_profit: prices.take_profit,
         trailing_stop: trailingStop,
       })
-      .then(setPreview)
+      .then((res) => {
+        setPreview(res);
+        cyrvantaApi
+          .executionMicrostructure(token, activeWorkspace.id, symbol, Number(res?.recommended_lots || 0.05), side)
+          .then(setMicro)
+          .catch(() => {});
+      })
       .catch(() => {});
   }, [token, activeWorkspace?.id, symbol, side, orderType, trailingStop, slPips, tpPips, tick, computeSlTpPrices]);
 
@@ -479,6 +486,33 @@ export default function TradePage() {
               <div>
                 Est. Risk: <strong>${preview.estimated_risk_usd}</strong> ({preview.estimated_risk_pct}% of $
                 {preview.equity_usd}) · R:R <strong>{preview.risk_reward_ratio}:1</strong>
+              </div>
+            </div>
+          )}
+
+          {micro && (
+            <div className="cy-card-elevated cy-tabular" style={{ fontSize: 12, display: "grid", gap: 5, borderColor: micro.toxicity_regime === "TOXIC_FLOW_ALERT" ? "rgba(239,68,68,0.5)" : "rgba(0,213,235,0.32)" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                <span style={{ fontWeight: 700, color: "#00D5EB" }}>VPIN Toxicity &amp; Execution Slicer</span>
+                <span
+                  className={`cy-badge ${
+                    micro.toxicity_regime === "TOXIC_FLOW_ALERT"
+                      ? "cy-badge-red"
+                      : micro.toxicity_regime === "ELEVATED_TOXICITY"
+                        ? "cy-badge-amber"
+                        : "cy-badge-green"
+                  }`}
+                >
+                  VPIN {micro.vpin_score}/100 · {String(micro.recommended_style || "").replaceAll("_", " ")}
+                </span>
+              </div>
+              <div style={{ color: "var(--cy-text-secondary)", lineHeight: 1.45 }}>
+                {micro.guidance}
+              </div>
+              <div style={{ display: "flex", gap: 12, flexWrap: "wrap", fontSize: 11.5, color: "#CBD5E1" }}>
+                <span>Spread z: <strong>{micro.spread_shock_zscore >= 0 ? "+" : ""}{micro.spread_shock_zscore}</strong></span>
+                <span>Vol Ratio: <strong>{micro.volatility_expansion_ratio}x</strong></span>
+                <span>Slices: <strong>{(micro.slices ?? []).length}</strong></span>
               </div>
             </div>
           )}

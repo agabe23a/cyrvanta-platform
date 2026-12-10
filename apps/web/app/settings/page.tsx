@@ -548,6 +548,14 @@ export default function SettingsHubPage() {
                 </div>
               )}
 
+              <div className="cy-card-elevated" style={{ fontSize: 12, lineHeight: 1.55, color: "var(--cy-text-secondary)" }}>
+                <strong style={{ color: "#00D5EB" }}>Running MT5 on Ubuntu Linux (No Windows PC)?</strong>{" "}
+                Launch the isolated Docker MT5 bridge in one command:{" "}
+                <code>./scripts/ubuntu_mt5_docker.sh</code> — then open{" "}
+                <code>http://127.0.0.1:6080</code> to sign into your broker (e.g.{" "}
+                <code>XMGlobal-MT5 6</code>) and click <strong>Test Connection</strong>.
+              </div>
+
               <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, cursor: "pointer" }}>
                 <input
                   type="checkbox"
@@ -1202,6 +1210,52 @@ export default function SettingsHubPage() {
                   </label>
                 </div>
               </div>
+
+                <div className="cy-card-elevated" style={{ display: "grid", gap: 8, borderColor: "rgba(0,213,235,0.35)" }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+                    <div>
+                      <div style={{ fontWeight: 700, fontSize: 13 }}>Trading Style Engine (1-Click Desk Profile)</div>
+                      <div style={{ fontSize: 11.5, color: "var(--cy-text-secondary)" }}>
+                        Switch cleanly between disciplined Realistic Scalper (tight spreads, +0.8R BE, 45m time-stop)
+                        and Normal Swing Trading (M15/H4 confluence, 1.8R+ targets).
+                      </div>
+                    </div>
+                    <span className={`cy-badge ${botData?.config?.trading_style === "realistic_scalper" ? "cy-badge-cyan" : "cy-badge-green"}`}>
+                      ACTIVE: {botData?.config?.trading_style === "realistic_scalper" ? "REALISTIC SCALPER" : "NORMAL TRADING"}
+                    </span>
+                  </div>
+                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                    <button
+                      type="button"
+                      className={`cy-btn ${botData?.config?.trading_style === "realistic_scalper" ? "cy-btn-primary" : "cy-btn-secondary"}`}
+                      onClick={async () => {
+                        if (!token || !activeWorkspace) return;
+                        const res = await cyrvantaApi.applyTradingStyle(token, activeWorkspace.id, "realistic_scalper");
+                        notify(res.summary || "Realistic Scalper Mode activated.");
+                        await loadAll();
+                      }}
+                    >
+                      Realistic Scalper Mode ($10–$100+ Safe)
+                    </button>
+                    <button
+                      type="button"
+                      className={`cy-btn ${botData?.config?.trading_style !== "realistic_scalper" ? "cy-btn-primary" : "cy-btn-secondary"}`}
+                      onClick={async () => {
+                        if (!token || !activeWorkspace) return;
+                        const res = await cyrvantaApi.applyTradingStyle(token, activeWorkspace.id, "normal_trading");
+                        notify(res.summary || "Normal Swing Trading Mode activated.");
+                        await loadAll();
+                      }}
+                    >
+                      Normal Trading Mode (M15/H4 Swing)
+                    </button>
+                  </div>
+                  {pm.max_hold_minutes && (
+                    <div style={{ fontSize: 11.5, color: "#38E8FF" }}>
+                      Scalper Time-Stop active: stagnant trades auto-exit after <strong>{pm.max_hold_minutes} minutes</strong>.
+                    </div>
+                  )}
+                </div>
 
                 <div className="cy-grid-2" style={{ gap: 10 }}>
                   <label className="cy-card-elevated" style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer" }}>

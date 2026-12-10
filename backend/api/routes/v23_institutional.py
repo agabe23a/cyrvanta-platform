@@ -934,3 +934,36 @@ def update_session_liquidity_shield(
         details=patch,
     )
     return rt.session_shield.evaluate()
+
+
+@router.get("/workspaces/{workspace_id}/execution/microstructure")
+def get_execution_microstructure(
+    request: Request,
+    symbol: str = "EURUSD",
+    lots: float = 0.05,
+    side: str = "buy",
+    workspace: WorkspaceModel = Depends(get_authorized_workspace),
+    db: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Compute real-time VPIN Order-Flow Toxicity, Spread Shock Z-Score & TWAP/Limit Execution Slicer."""
+    from trading.execution.microstructure_desk import MicrostructureDeskEngine
+
+    rt = _get_runtime(request, workspace, db=db)
+    sym = symbol.upper().replace("/", "")
+    try:
+        bars = rt.get_bars_resilient(sym, Timeframe.M15, limit=60)
+    except BrokerConnectionError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=exc.message) from exc
+    live_sp: float | None = None
+    try:
+        tick = rt.broker.get_latest_tick(sym)
+        live_sp = tick.spread_pips
+    except Exception:
+        live_sp = None
+    return MicrostructureDeskEngine().analyze(
+        symbol=sym,
+        bars=bars,
+        live_spread_pips=live_sp,
+        requested_lots=lots,
+        side=side,
+    )

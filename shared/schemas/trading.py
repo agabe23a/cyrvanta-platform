@@ -183,6 +183,7 @@ class BotConfigUpdateRequest(BaseModel):
     respect_session_filter: bool | None = None
     respect_economic_blackout: bool | None = None
     min_signal_quality: float | None = Field(default=None, ge=40.0, le=95.0)
+    trading_style: str | None = Field(default=None, pattern="^(normal_trading|realistic_scalper)$")
     scalping_mode_enabled: bool | None = None
     strict_a_plus_only: bool | None = None
     max_trades_per_day: int | None = Field(default=None, ge=1, le=50)
@@ -190,6 +191,11 @@ class BotConfigUpdateRequest(BaseModel):
     magic_number: int | None = Field(default=None, ge=1, le=99999999)
     max_slippage_pips: float | None = Field(default=None, ge=0.1, le=15.0)
     position_management: dict[str, Any] | None = None
+
+
+class TradingStylePresetRequest(BaseModel):
+    style: str = Field(pattern="^(normal_trading|realistic_scalper)$")
+    account_balance_hint_usd: float | None = Field(default=None, ge=10.0, le=10_000_000.0)
 
 
 class ProposalRejectRequest(BaseModel):

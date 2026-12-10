@@ -42,6 +42,34 @@ from trading.market_data.symbol_mapper import BrokerSymbolMapper
 
 logger = get_logger(__name__)
 _DEFAULT_H4_CACHE: dict[tuple[str, int], list[OHLCVBar]] = {}
+_DEFAULT_SEED_BARS: dict[str, tuple[list[OHLCVBar], list[OHLCVBar], float]] | None = None
+_DEFAULT_BROKER_SPECS: list[dict[str, Any]] | None = None
+
+
+def _get_default_seed_bars() -> dict[str, tuple[list[OHLCVBar], list[OHLCVBar], float]]:
+    """Build deterministic 112-instrument M15+H4 dataset once per process (<5ms reuse)."""
+    global _DEFAULT_SEED_BARS
+    if _DEFAULT_SEED_BARS is not None:
+        return _DEFAULT_SEED_BARS
+    seeded: dict[str, tuple[list[OHLCVBar], list[OHLCVBar], float]] = {}
+    eur_m15 = generate_synthetic_eurusd_m15(num_bars=1200, seed=42)
+    eur_h4 = resample_bars_causal(eur_m15, Timeframe.H4)
+    seeded["EURUSD"] = (eur_m15, eur_h4, 1.1)
+
+    other_symbols = [p for p in ALL_GLOBAL_INSTRUMENTS if p != "EURUSD"]
+    multi = generate_multi_pair_forex_m15(symbols=other_symbols, num_bars=1040, seed=101)
+    for sym, pair_bars in multi.items():
+        h4_key = (sym, int(pair_bars[-1].timestamp.timestamp()))
+        pair_h4 = _DEFAULT_H4_CACHE.get(h4_key)
+        if pair_h4 is None:
+            pair_h4 = resample_bars_causal(pair_bars, Timeframe.H4)
+            if len(_DEFAULT_H4_CACHE) > 256:
+                _DEFAULT_H4_CACHE.clear()
+            _DEFAULT_H4_CACHE[h4_key] = pair_h4
+        seeded[sym] = (pair_bars, pair_h4, pair_bars[-1].spread_pips)
+
+    _DEFAULT_SEED_BARS = seeded
+    return seeded
 
 
 class SimulatedDemoBrokerAdapter(BrokerAdapter):
@@ -77,32 +105,17 @@ class SimulatedDemoBrokerAdapter(BrokerAdapter):
         self.symbol_mapper = BrokerSymbolMapper()
 
         if data_store is None:
+            global _DEFAULT_BROKER_SPECS
             self._data_store = HistoricalDataStore()
-            m15 = generate_synthetic_eurusd_m15(num_bars=1200, seed=42)
-            h4 = resample_bars_causal(m15, Timeframe.H4)
-            self._data_store.put_bars(m15)
-            self._data_store.put_bars(h4)
-            last_close = m15[-1].close
-            self.set_market_price("EURUSD", last_close, spread_pips=default_spread_pips)
+            seeded = _get_default_seed_bars()
+            for sym, (m15_bars, h4_bars, base_spread) in seeded.items():
+                self._data_store.put_bars(m15_bars)
+                self._data_store.put_bars(h4_bars)
+                sp = default_spread_pips if sym == "EURUSD" else base_spread
+                self.set_market_price(sym, m15_bars[-1].close, spread_pips=sp)
 
-            # Seed 112 global instruments with 1,040 M15 bars (~65 H4 bars -> zero insufficient_data)
-            other_symbols = [p for p in ALL_GLOBAL_INSTRUMENTS if p != "EURUSD"]
-            multi = generate_multi_pair_forex_m15(symbols=other_symbols, num_bars=1040, seed=101)
-            for sym, pair_bars in multi.items():
-                self._data_store.put_bars(pair_bars)
-                h4_key = (sym, int(pair_bars[-1].timestamp.timestamp()))
-                pair_h4 = _DEFAULT_H4_CACHE.get(h4_key)
-                if pair_h4 is None:
-                    pair_h4 = resample_bars_causal(pair_bars, Timeframe.H4)
-                    if len(_DEFAULT_H4_CACHE) > 256:
-                        _DEFAULT_H4_CACHE.clear()
-                    _DEFAULT_H4_CACHE[h4_key] = pair_h4
-                self._data_store.put_bars(pair_h4)
-                self.set_market_price(sym, pair_bars[-1].close, spread_pips=pair_bars[-1].spread_pips)
-
-            # Register all 112 global instruments with institutional contract & adaptive micro/nano specs
-            self.symbol_mapper.discover_from_broker(
-                [
+            if _DEFAULT_BROKER_SPECS is None:
+                _DEFAULT_BROKER_SPECS = [
                     {
                         "symbol": f"{sym}.demo",
                         "contract_size": get_instrument_spec(sym).contract_size,
@@ -113,7 +126,8 @@ class SimulatedDemoBrokerAdapter(BrokerAdapter):
                     }
                     for sym in ALL_GLOBAL_INSTRUMENTS
                 ]
-            )
+            # Register all 112 global instruments with institutional contract & adaptive micro/nano specs
+            self.symbol_mapper.discover_from_broker(_DEFAULT_BROKER_SPECS)
         else:
             self._data_store = data_store
             self.symbol_mapper.discover_from_broker([{"symbol": "EURUSD"}])

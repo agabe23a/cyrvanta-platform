@@ -27,6 +27,7 @@ from backend.database.runtime_store import (
     upsert_proposal,
 )
 from shared.constants.markets import (
+    AccountLotMode,
     OrderType,
     Timeframe,
     TradingEnvironment,
@@ -43,6 +44,7 @@ from shared.schemas.trading import (
     PositionModifyRequest,
     PriceAlertCreateRequest,
     ProposalRejectRequest,
+    TradingStylePresetRequest,
 )
 from shared.utilities.exceptions import BrokerConnectionError
 from shared.utilities.logging import get_logger
@@ -914,4 +916,124 @@ def evaluate_price_alerts(
     return {
         "triggered_count": len(triggered),
         "triggered": [a.model_dump(mode="json") for a in triggered],
+    }
+
+
+@router.post("/style")
+def apply_trading_style_preset(
+    body: TradingStylePresetRequest,
+    request: Request,
+    workspace: WorkspaceModel = Depends(get_authorized_workspace),
+    user: UserModel = Depends(require_roles(UserRole.TRADER, UserRole.ADMIN)),
+    db: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Switch cleanly between Realistic Scalper Mode and Normal Swing Trading Mode."""
+    rt = _get_runtime(request, workspace, db=db)
+    balance_hint = body.account_balance_hint_usd
+    if balance_hint is None:
+        balance_hint = rt.get_equity_baseline(fallback=100.0)
+
+    is_scalper = body.style == "realistic_scalper"
+    lim = rt.risk_engine.limits
+    if is_scalper:
+        lot_mode = AccountLotMode.MICRO if balance_hint < 500.0 else AccountLotMode.MINI
+        lim.max_per_trade_pct = 1.5 if balance_hint <= 250.0 else 1.0
+        lim.max_daily_loss_pct = 4.0
+        lim.max_drawdown_pct = 10.0
+        lim.max_open_positions = 2 if balance_hint <= 250.0 else 3
+        lim.max_spread_pips = 1.6
+        lim.max_spread_to_sl_ratio = 0.35
+        lim.min_risk_reward = 1.5
+        lim.account_lot_mode = lot_mode
+        lim.adaptive_micro_sizing = True
+        bot_patch: dict[str, Any] = {
+            "trading_style": "realistic_scalper",
+            "scalping_mode_enabled": True,
+            "strict_a_plus_only": True,
+            "min_signal_quality": 65.0,
+            "max_trades_per_day": 12,
+            "max_slippage_pips": 0.8,
+            "position_management": {
+                "break_even_enabled": True,
+                "break_even_trigger_r": 0.8,
+                "break_even_buffer_pips": 1.0,
+                "partial_tp_enabled": True,
+                "partial_tp_trigger_r": 1.0,
+                "partial_tp_close_fraction": 0.5,
+                "trailing_stop_enabled": True,
+                "trailing_distance_pips": 10.0,
+                "trailing_step_pips": 2.5,
+                "max_hold_minutes": 45,
+            },
+        }
+        summary = (
+            "Realistic Scalper Mode active: tight spread cap (1.6p), fast +0.8R break-even, "
+            "50% partial TP at +1.0R, 10p trailing stop, 45m max-hold time-stop, and "
+            f"{lot_mode.value.upper()} adaptive sizing safe for ${balance_hint:,.0f} equity."
+        )
+    else:
+        lot_mode = AccountLotMode.MICRO if balance_hint < 500.0 else AccountLotMode.STANDARD
+        lim.max_per_trade_pct = 1.0
+        lim.max_daily_loss_pct = 3.0
+        lim.max_drawdown_pct = 8.0
+        lim.max_open_positions = 3
+        lim.max_spread_pips = 3.0
+        lim.max_spread_to_sl_ratio = 0.45
+        lim.min_risk_reward = 1.8
+        lim.account_lot_mode = lot_mode
+        lim.adaptive_micro_sizing = True
+        bot_patch = {
+            "trading_style": "normal_trading",
+            "scalping_mode_enabled": False,
+            "strict_a_plus_only": True,
+            "min_signal_quality": 62.0,
+            "max_trades_per_day": 5,
+            "max_slippage_pips": 1.5,
+            "position_management": {
+                "break_even_enabled": True,
+                "break_even_trigger_r": 1.0,
+                "break_even_buffer_pips": 2.0,
+                "partial_tp_enabled": False,
+                "partial_tp_trigger_r": 1.5,
+                "partial_tp_close_fraction": 0.5,
+                "trailing_stop_enabled": True,
+                "trailing_distance_pips": 18.0,
+                "trailing_step_pips": 4.0,
+                "max_hold_minutes": None,
+            },
+        }
+        summary = (
+            "Normal Trading Mode active: M15/H4 confluence swing profile, 1.0% max risk, "
+            "1.8R minimum reward, 18p trailing stop, and no forced intraday time-stop."
+        )
+
+    # Persist risk config changes to DB
+    rc = workspace.risk_config
+    if rc is not None:
+        rc.max_per_trade_pct = lim.max_per_trade_pct
+        rc.max_daily_loss_pct = lim.max_daily_loss_pct
+        rc.max_drawdown_pct = lim.max_drawdown_pct
+        rc.max_open_positions = lim.max_open_positions
+        rc.max_spread_pips = lim.max_spread_pips
+        rc.min_risk_reward = lim.min_risk_reward
+        rc.account_lot_mode = lim.account_lot_mode.value
+        rc.adaptive_micro_sizing = lim.adaptive_micro_sizing
+        db.commit()
+
+    updated_bot = rt.bot_orchestrator.update_config(bot_patch)
+    save_bot_config(db, workspace.id, updated_bot)
+    record_security_audit(
+        db,
+        action="trading.style.apply",
+        resource=f"workspace:{workspace.id}",
+        outcome="success",
+        user_id=user.id,
+        workspace_id=workspace.id,
+        details={"style": body.style, "balance_hint_usd": round(balance_hint, 2)},
+    )
+    return {
+        "style": body.style,
+        "summary": summary,
+        "bot_config": updated_bot.model_dump(mode="json"),
+        "risk_limits": lim.model_dump(mode="json"),
     }

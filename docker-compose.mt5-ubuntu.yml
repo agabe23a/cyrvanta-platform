@@ -1,0 +1,29 @@
+# CYRVANTA Ubuntu / Linux MetaTrader 5 Wine-Docker Bridge
+# Runs a full Windows MetaTrader 5 terminal inside an isolated Wine container
+# with a browser desktop (noVNC on http://127.0.0.1:6080) and RPyC Python API
+# on port 18812 so CYRVANTA's MT5 Execution Bridge (:8700) executes REAL MT5
+# Demo or Live orders (e.g., XMGlobal-MT5 6) directly from Ubuntu Linux.
+#
+# Usage:
+#   ./scripts/ubuntu_mt5_docker.sh
+#
+# Never put real passwords in this file. Log into MT5 inside http://127.0.0.1:6080
+# or pass credentials via your local gitignored .env file.
+
+services:
+  mt5-terminal:
+    image: gmag11/metatrader5_vnc:latest
+    container_name: cyrvanta-mt5-ubuntu
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:6080:3000"   # Browser VNC desktop to log into XM / MT5 visually
+      - "127.0.0.1:18812:8001"  # mt5linux RPyC bridge port for CYRVANTA worker
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - TZ=UTC
+    volumes:
+      - cyrvanta_mt5_config:/config
+
+volumes:
+  cyrvanta_mt5_config:

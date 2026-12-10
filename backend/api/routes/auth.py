@@ -1204,14 +1204,26 @@ def test_broker_connection(
                 environment=conn_env,
                 demo_only_enforced=demo_only_for_test,
             )
-            reachable = client.health_check()
+            mt5_login_val = str(creds.get("mt5_login") or "").strip()
+            mt5_pass_val = str(creds.get("mt5_password") or "").strip()
+            if mt5_login_val.isdigit() and mt5_pass_val and conn.server_name:
+                try:
+                    client.connect_account(
+                        login=int(mt5_login_val),
+                        password=mt5_pass_val,
+                        server=conn.server_name,
+                    )
+                except Exception as exc:
+                    logger.debug("Optional MT5 /connect skipped while probing bridge: %s", exc)
+            reachable = client.health_check(force=True)
             message = (
-                f"{broker_label} MT5 {env_label} Bridge at {bridge_url} responded healthy."
+                f"{broker_label} MT5 {env_label} Bridge at {bridge_url} responded healthy "
+                f"(Server: {conn.server_name})."
                 if reachable
                 else (
                     f"{broker_label} {env_label} credentials saved & encrypted (Server: {conn.server_name}). "
-                    f"MT5 Bridge at {bridge_url} is offline — start the Windows MT5 Bridge sidecar to "
-                    "stream live fills, or click 'Import Broker Symbols' to load its 112-instrument catalog."
+                    f"MT5 Bridge at {bridge_url} is offline — on Ubuntu run `./scripts/ubuntu_mt5_docker.sh` "
+                    "(or on Windows run `scripts/start_mt5_bridge.bat`) to stream real MT5 fills."
                 )
             )
     elif conn.broker_type in OANDA_TYPES:

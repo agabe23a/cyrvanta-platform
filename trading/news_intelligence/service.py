@@ -72,8 +72,12 @@ class NewsIntelligenceService:
     ) -> None:
         self._finnhub_key = finnhub_api_key.strip()
         self._finnhub_base_url = finnhub_base_url.rstrip("/")
-        self._client = httpx.Client(timeout=8.0, transport=transport)
+        self._client = httpx.Client(
+            timeout=httpx.Timeout(3.5, connect=2.0),
+            transport=transport,
+        )
         self._cache_exp: float = 0.0
+        self._err_cooldown_until: float = 0.0
         self._cached_live: list[NewsItem] = []
         self._last_error: str | None = None
         self.provider_name = "finnhub_news" if self._finnhub_key else provider_name
@@ -100,11 +104,17 @@ class NewsIntelligenceService:
         now_m = time.monotonic()
         if self._cached_live and now_m < self._cache_exp:
             return self._cached_live
-        resp = self._client.get(
-            f"{self._finnhub_base_url}/news",
-            params={"category": "forex", "token": self._finnhub_key},
-        )
-        resp.raise_for_status()
+        if now_m < self._err_cooldown_until:
+            return self._cached_live
+        try:
+            resp = self._client.get(
+                f"{self._finnhub_base_url}/news",
+                params={"category": "forex", "token": self._finnhub_key},
+            )
+            resp.raise_for_status()
+        except Exception:
+            self._err_cooldown_until = time.monotonic() + 90.0
+            raise
         rows = resp.json() or []
         items: list[NewsItem] = []
         official_sources = {"reuters", "bloomberg", "federal reserve", "ecb", "imf", "wsj"}

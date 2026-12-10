@@ -9,6 +9,7 @@ on an isolated Windows host connected to a DEMO MT5 terminal.
 
 from __future__ import annotations
 
+import time
 from datetime import datetime
 from typing import Any
 
@@ -49,9 +50,11 @@ class MT5BridgeClient(BrokerAdapter):
         self._api_key = api_key
         self._demo_only_enforced = demo_only_enforced
         self._environment = environment
+        self._offline_cooldown_seconds = 10.0
+        self._offline_until: float = 0.0
         self._client = httpx.Client(
             base_url=self._base_url,
-            timeout=timeout_seconds,
+            timeout=httpx.Timeout(timeout_seconds, connect=1.5),
             headers={
                 "X-Cyrvanta-Bridge-Key": api_key,
                 "X-Cyrvanta-Demo-Only": "true" if demo_only_enforced else "false",
@@ -70,15 +73,34 @@ class MT5BridgeClient(BrokerAdapter):
     def close(self) -> None:
         self._client.close()
 
-    def _request(self, method: str, path: str, **kwargs: Any) -> dict[str, Any]:
+    def reset_circuit_breaker(self) -> None:
+        """Clear offline cooldown immediately (e.g. when user clicks Test Connection)."""
+        self._offline_until = 0.0
+
+    def _request(
+        self,
+        method: str,
+        path: str,
+        *,
+        bypass_circuit_breaker: bool = False,
+        **kwargs: Any,
+    ) -> dict[str, Any]:
+        now_m = time.monotonic()
+        if not bypass_circuit_breaker and now_m < self._offline_until:
+            raise BrokerConnectionError(
+                f"MT5 bridge at {self._base_url} is offline (fast-fail cooldown active).",
+                retryable=True,
+            )
         try:
             resp = self._client.request(method, path, **kwargs)
         except httpx.RequestError as exc:
+            self._offline_until = time.monotonic() + self._offline_cooldown_seconds
             raise BrokerConnectionError(
-                f"MT5 Windows bridge unreachable at {self._base_url}: {exc}",
+                f"MT5 bridge unreachable at {self._base_url}: {exc}",
                 retryable=True,
             ) from exc
 
+        self._offline_until = 0.0
         if resp.status_code >= 500:
             raise BrokerConnectionError(
                 f"MT5 bridge server error ({resp.status_code}): {resp.text}",
@@ -93,14 +115,26 @@ class MT5BridgeClient(BrokerAdapter):
             )
         return resp.json()
 
-    def health_check(self) -> bool:
+    def health_check(self, *, force: bool = False) -> bool:
         try:
-            data = self._request("GET", "/health")
+            if force:
+                self.reset_circuit_breaker()
+            data = self._request("GET", "/health", bypass_circuit_breaker=force)
             if self._demo_only_enforced and not data.get("is_demo_account", False):
                 return False
             return bool(data.get("terminal_connected", False))
         except Exception:
             return False
+
+    def connect_account(self, *, login: int, password: str, server: str) -> dict[str, Any]:
+        """Forward explicit login credentials over local bridge to switch/login MT5 terminal."""
+        self.reset_circuit_breaker()
+        return self._request(
+            "POST",
+            "/connect",
+            bypass_circuit_breaker=True,
+            json={"login": int(login), "password": password, "server": server},
+        )
 
     def get_account_snapshot(self, workspace_id: str = "default") -> AccountSnapshot:
         data = self._request("GET", "/account")

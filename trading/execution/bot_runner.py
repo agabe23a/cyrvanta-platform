@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 from uuid import uuid4
 
 from pydantic import BaseModel, Field
@@ -25,6 +25,7 @@ class BotAutomationConfig(BaseModel):
     respect_session_filter: bool = False
     respect_economic_blackout: bool = True
     min_signal_quality: float = Field(default=60.0, ge=40.0, le=95.0)
+    trading_style: Literal["normal_trading", "realistic_scalper"] = "normal_trading"
     scalping_mode_enabled: bool = False
     strict_a_plus_only: bool = True
     max_trades_per_day: int = Field(default=8, ge=1, le=50)
@@ -241,6 +242,15 @@ class AutomationBotOrchestrator:
         )
         for pos in open_positions:
             try:
+                if self.position_manager.is_time_expired(pos):
+                    broker.close_position(pos.position_id, reason="scalp_max_hold_exit")
+                    self._pending_sl_tp_closed_ids.append(pos.position_id)
+                    adjustments += 1
+                    notes.append(
+                        f"Time-stop exit on {pos.symbol} ({pos.position_id}) after "
+                        f"{self.position_manager.config.max_hold_minutes}m scalper limit."
+                    )
+                    continue
                 tick = self.execution_engine.broker.get_latest_tick(pos.symbol)
                 evts = self.position_manager.evaluate_position(pos, tick)
                 adjustments += len(evts)

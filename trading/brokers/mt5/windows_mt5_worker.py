@@ -1,10 +1,14 @@
-"""Isolated Windows MetaTrader 5 Execution Worker Service.
+"""Isolated MetaTrader 5 Execution Worker Service (Windows Native OR Ubuntu Docker/mt5linux).
 
-Run ONLY on a Windows host with MetaTrader 5 terminal installed and logged into a DEMO account:
-    uvicorn trading.brokers.mt5.windows_mt5_worker:app --host 127.0.0.1 --port 8700
+Supports TWO execution modes so both Windows AND Ubuntu Linux traders get real MT5 execution:
+1. Windows Native Host (with MetaTrader 5 terminal installed):
+       uvicorn trading.brokers.mt5.windows_mt5_worker:app --host 127.0.0.1 --port 8700
+2. Ubuntu / Linux Host (with Docker Wine MT5 + mt5linux RPyC bridge on port 18812):
+       CYRVANTA_MT5LINUX_HOST=127.0.0.1 CYRVANTA_MT5LINUX_PORT=18812 \
+       uvicorn trading.brokers.mt5.windows_mt5_worker:app --host 127.0.0.1 --port 8700
 
-On Linux hosts, importing this module does NOT import `MetaTrader5`; runtime endpoints fail
-safely with HTTP 503 if invoked outside Windows.
+On Linux hosts without CYRVANTA_MT5LINUX_HOST configured, importing this module does NOT
+import `MetaTrader5`; runtime endpoints fail safely with HTTP 503.
 """
 
 from __future__ import annotations
@@ -20,10 +24,26 @@ from fastapi import Depends, FastAPI, Header, HTTPException, status
 from shared.constants.markets import get_instrument_spec
 from trading.market_data.symbol_mapper import canonicalize_broker_symbol
 
-app = FastAPI(title="CYRVANTA Windows MT5 Execution Bridge", version="0.1.0")
+app = FastAPI(title="CYRVANTA MT5 Execution Bridge (Windows & Ubuntu Docker)", version="1.2.8")
 
 _BRIDGE_API_KEY = os.getenv("CYRVANTA_MT5_BRIDGE_API_KEY", "")
 _DEMO_ONLY_ENFORCED = os.getenv("CYRVANTA_MT5_DEMO_ONLY_ENFORCED", "true").lower() == "true"
+
+# In-memory session override when user calls POST /connect (never logged or written to disk)
+_RUNTIME_MT5_SESSION: dict[str, Any] = {}
+
+# Common XM / IC Markets / Pepperstone / HFM symbol alias map & suffix candidates
+_BROKER_SYMBOL_ALIASES: dict[str, tuple[str, ...]] = {
+    "XAUUSD": ("GOLD", "XAUUSD", "XAUUSDm", "XAUUSDmicro", "XAUUSD#", "XAUUSD.raw"),
+    "XAGUSD": ("SILVER", "XAGUSD", "XAGUSDm", "XAGUSDmicro", "XAGUSD#"),
+    "US100": ("US100Cash", "USTEC", "NAS100", "US100", "NQ100"),
+    "US30": ("US30Cash", "US30", "DJ30", "WS30"),
+    "US500": ("US500Cash", "US500", "SPX500"),
+    "GER40": ("GER40Cash", "DE40", "GER40", "GER30"),
+    "BTCUSD": ("BTCUSD", "BTCUSDm", "BTCUSD#", "BTCUSD.raw"),
+    "ETHUSD": ("ETHUSD", "ETHUSDm", "ETHUSD#", "ETHUSD.raw"),
+}
+_BROKER_SUFFIX_CANDIDATES: tuple[str, ...] = ("", "micro", "m", "#", ".raw", ".pro", ".r", ".a", "c")
 
 
 def _verify_bridge_auth(x_cyrvanta_bridge_key: str = Header(default="")) -> None:
@@ -39,19 +59,99 @@ def _verify_bridge_auth(x_cyrvanta_bridge_key: str = Header(default="")) -> None
         )
 
 
-def _load_mt5() -> Any:
-    if sys.platform != "win32":
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="MetaTrader5 Python library requires a Windows MT5 terminal host.",
-        )
+def _resolve_mt5_symbol(mt5: Any, raw_symbol: str) -> str:
+    """Resolve canonical symbol (e.g. EURUSD, XAUUSD) to broker's exact MT5 MarketWatch symbol."""
+    clean = raw_symbol.upper().replace("/", "").strip()
+    candidates: list[str] = []
+    if clean in _BROKER_SYMBOL_ALIASES:
+        candidates.extend(_BROKER_SYMBOL_ALIASES[clean])
+    for suffix in _BROKER_SUFFIX_CANDIDATES:
+        cand = f"{clean}{suffix}"
+        if cand not in candidates:
+            candidates.append(cand)
+
+    for cand in candidates:
+        info = mt5.symbol_info(cand)
+        if info is not None:
+            if not getattr(info, "visible", True) and hasattr(mt5, "symbol_select"):
+                mt5.symbol_select(cand, True)
+            return cand
+    # Best effort ensure selected on raw symbol
+    if hasattr(mt5, "symbol_select"):
+        mt5.symbol_select(clean, True)
+    return clean
+
+
+def _resolve_filling_mode(mt5: Any, sym_info: Any) -> int:
+    """Read broker symbol filling_mode bitmask so XM/ECN orders avoid retcode 10030."""
+    fok = int(getattr(mt5, "ORDER_FILLING_FOK", 0))
+    ioc = int(getattr(mt5, "ORDER_FILLING_IOC", 1))
+    ret = int(getattr(mt5, "ORDER_FILLING_RETURN", 2))
+    mask = int(getattr(sym_info, "filling_mode", 0) or 0) if sym_info is not None else 0
+    if mask & 2:
+        return ioc
+    if mask & 1:
+        return fok
+    if mask == 0:
+        return ioc
+    return ret
+
+
+def _maybe_login_mt5(mt5: Any) -> None:
+    """Optionally sign in using runtime /connect session or CYRVANTA_MT5_* env vars."""
+    login_raw = _RUNTIME_MT5_SESSION.get("login") or os.getenv("CYRVANTA_MT5_LOGIN", "").strip()
+    password = _RUNTIME_MT5_SESSION.get("password") or os.getenv("CYRVANTA_MT5_PASSWORD", "").strip()
+    server = _RUNTIME_MT5_SESSION.get("server") or os.getenv("CYRVANTA_MT5_SERVER", "").strip()
+    if not (login_raw and password and server):
+        return
     try:
-        import MetaTrader5 as mt5  # type: ignore[import-not-found]
-    except ImportError as exc:
+        login_int = int(str(login_raw).strip())
+    except ValueError:
+        return
+    current = mt5.account_info()
+    if current is not None and int(getattr(current, "login", 0) or 0) == login_int:
+        return
+    if hasattr(mt5, "login"):
+        ok = mt5.login(login=login_int, password=password, server=server)
+        if not ok:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=f"MT5 login failed for {login_int} on {server}: {mt5.last_error()}",
+            )
+
+
+def _load_mt5() -> Any:
+    mt5linux_host = os.getenv("CYRVANTA_MT5LINUX_HOST", "").strip()
+    mt5linux_port = int(os.getenv("CYRVANTA_MT5LINUX_PORT", "18812") or "18812")
+
+    if sys.platform == "win32":
+        try:
+            import MetaTrader5 as mt5  # type: ignore[import-not-found]
+        except ImportError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="MetaTrader5 package is not installed in this Windows environment.",
+            ) from exc
+    elif mt5linux_host:
+        try:
+            from mt5linux import MetaTrader5  # type: ignore[import-not-found]
+
+            mt5 = MetaTrader5(host=mt5linux_host, port=mt5linux_port)
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=(
+                    f"Ubuntu mt5linux Docker bridge unreachable at {mt5linux_host}:{mt5linux_port}: {exc}"
+                ),
+            ) from exc
+    else:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="MetaTrader5 package is not installed in this Windows environment.",
-        ) from exc
+            detail=(
+                "MetaTrader5 Python library requires Windows OR Ubuntu Docker mt5linux "
+                "(set CYRVANTA_MT5LINUX_HOST=127.0.0.1 and run ./scripts/ubuntu_mt5_docker.sh)."
+            ),
+        )
 
     if not mt5.initialize():
         raise HTTPException(
@@ -59,11 +159,13 @@ def _load_mt5() -> Any:
             detail=f"MT5 terminal initialization failed: {mt5.last_error()}",
         )
 
+    _maybe_login_mt5(mt5)
+
     info = mt5.account_info()
     if info is None:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="MT5 account info unavailable; ensure terminal is logged into a DEMO account.",
+            detail="MT5 account info unavailable; ensure terminal is logged into an MT5 account.",
         )
     if _DEMO_ONLY_ENFORCED and info.trade_mode != mt5.ACCOUNT_TRADE_MODE_DEMO:
         mt5.shutdown()
@@ -74,14 +176,38 @@ def _load_mt5() -> Any:
     return mt5
 
 
+@app.post("/connect", dependencies=[Depends(_verify_bridge_auth)])
+def mt5_connect_account(body: dict[str, Any]) -> dict[str, Any]:
+    """Authenticate the running MT5 terminal (Windows or Ubuntu Docker) into a specific account."""
+    login = int(body.get("login") or 0)
+    password = str(body.get("password") or "")
+    server = str(body.get("server") or "").strip()
+    if login <= 0 or not password or not server:
+        raise HTTPException(status_code=400, detail="Valid login, password, and server are required.")
+    _RUNTIME_MT5_SESSION.update({"login": login, "password": password, "server": server})
+    mt5 = _load_mt5()
+    info = mt5.account_info()
+    return {
+        "connected": True,
+        "login": int(getattr(info, "login", login)),
+        "server": str(getattr(info, "server", server)),
+        "is_demo_account": bool(info.trade_mode == mt5.ACCOUNT_TRADE_MODE_DEMO),
+        "balance_usd": float(getattr(info, "balance", 0.0)),
+    }
+
+
 @app.get("/health", dependencies=[Depends(_verify_bridge_auth)])
 def mt5_health() -> dict[str, Any]:
     mt5 = _load_mt5()
     info = mt5.account_info()
+    mode = "windows_native" if sys.platform == "win32" else "ubuntu_mt5linux_docker"
     return {
         "terminal_connected": True,
         "is_demo_account": bool(info.trade_mode == mt5.ACCOUNT_TRADE_MODE_DEMO),
         "platform": sys.platform,
+        "bridge_mode": mode,
+        "account_login": int(getattr(info, "login", 0) or 0),
+        "account_server": str(getattr(info, "server", "") or ""),
     }
 
 
@@ -106,12 +232,12 @@ def mt5_account() -> dict[str, Any]:
 @app.get("/ticks/{symbol}", dependencies=[Depends(_verify_bridge_auth)])
 def mt5_tick(symbol: str) -> dict[str, Any]:
     mt5 = _load_mt5()
-    tick = mt5.symbol_info_tick(symbol.upper())
+    sym_raw = _resolve_mt5_symbol(mt5, symbol)
+    tick = mt5.symbol_info_tick(sym_raw)
     if tick is None:
         raise HTTPException(status_code=404, detail=f"Tick unavailable for {symbol}")
     from datetime import UTC, datetime
 
-    sym_raw = symbol.upper()
     canon, _, _ = canonicalize_broker_symbol(sym_raw)
     try:
         if not canon:
@@ -124,7 +250,8 @@ def mt5_tick(symbol: str) -> dict[str, Any]:
         pip_size = point * 10.0 if digits in (3, 5) else point
 
     return {
-        "symbol": sym_raw,
+        "symbol": canon or sym_raw,
+        "broker_symbol": sym_raw,
         "timestamp": datetime.fromtimestamp(tick.time, tz=UTC).isoformat(),
         "bid": float(tick.bid),
         "ask": float(tick.ask),
@@ -178,7 +305,7 @@ def mt5_bars(
     end_time: str | None = None,
 ) -> dict[str, Any]:
     mt5 = _load_mt5()
-    sym_raw = symbol.upper()
+    sym_raw = _resolve_mt5_symbol(mt5, symbol)
     tf_map = {
         "M1": getattr(mt5, "TIMEFRAME_M1", 1),
         "M5": getattr(mt5, "TIMEFRAME_M5", 5),
@@ -265,33 +392,59 @@ def mt5_submit_order(body: dict[str, Any]) -> dict[str, Any]:
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Live order blocked while CYRVANTA_MT5_DEMO_ONLY_ENFORCED=true.",
         )
-    sym_raw = str(body.get("symbol", "")).upper().replace("/", "")
+    req_sym = str(body.get("symbol", "")).upper().replace("/", "")
     lots = float(body.get("approved_lots") or body.get("requested_lots") or 0.0)
-    if not sym_raw or lots <= 0:
+    if not req_sym or lots <= 0:
         raise HTTPException(status_code=400, detail="Valid symbol and positive approved_lots required.")
+
+    sym_raw = _resolve_mt5_symbol(mt5, req_sym)
+    s_info = mt5.symbol_info(sym_raw)
+    filling_mode = _resolve_filling_mode(mt5, s_info)
 
     side_str = str(body.get("side", "buy")).lower()
     is_buy = side_str == "buy"
+    order_type_str = str(body.get("order_type", "market")).lower()
     tick = mt5.symbol_info_tick(sym_raw)
     if tick is None:
         raise HTTPException(status_code=404, detail=f"Live tick unavailable for {sym_raw}.")
 
-    exec_price = float(tick.ask if is_buy else tick.bid)
-    req_price = float(body.get("requested_price") or exec_price)
+    market_price = float(tick.ask if is_buy else tick.bid)
+    req_price = float(body.get("requested_price") or market_price)
     client_id = str(body.get("client_order_id") or "")
-    _, pip_sz = _symbol_pip_size(mt5, sym_raw)
+    canon, pip_sz = _symbol_pip_size(mt5, sym_raw)
+
+    is_pending = order_type_str in {"limit", "stop"} and body.get("requested_price") is not None
+    if is_pending:
+        action_code = getattr(mt5, "TRADE_ACTION_PENDING", 5)
+        if order_type_str == "limit":
+            mt5_type = (
+                getattr(mt5, "ORDER_TYPE_BUY_LIMIT", 2)
+                if is_buy
+                else getattr(mt5, "ORDER_TYPE_SELL_LIMIT", 3)
+            )
+        else:
+            mt5_type = (
+                getattr(mt5, "ORDER_TYPE_BUY_STOP", 4)
+                if is_buy
+                else getattr(mt5, "ORDER_TYPE_SELL_STOP", 5)
+            )
+        exec_price = req_price
+    else:
+        action_code = getattr(mt5, "TRADE_ACTION_DEAL", 1)
+        mt5_type = getattr(mt5, "ORDER_TYPE_BUY", 0) if is_buy else getattr(mt5, "ORDER_TYPE_SELL", 1)
+        exec_price = market_price
 
     mt5_req: dict[str, Any] = {
-        "action": getattr(mt5, "TRADE_ACTION_DEAL", 1),
+        "action": action_code,
         "symbol": sym_raw,
         "volume": lots,
-        "type": getattr(mt5, "ORDER_TYPE_BUY", 0) if is_buy else getattr(mt5, "ORDER_TYPE_SELL", 1),
+        "type": mt5_type,
         "price": exec_price,
         "deviation": 20,
         "magic": int((body.get("metadata") or {}).get("magic_number", 202601)),
         "comment": client_id[:31],
         "type_time": getattr(mt5, "ORDER_TIME_GTC", 0),
-        "type_filling": getattr(mt5, "ORDER_FILLING_IOC", 1),
+        "type_filling": filling_mode,
     }
     if body.get("stop_loss"):
         mt5_req["sl"] = float(body["stop_loss"])
@@ -309,21 +462,23 @@ def mt5_submit_order(body: dict[str, Any]) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=f"MT5 order_send failed ({retcode}): {comment}")
 
     fill_px = float(getattr(res, "price", 0.0) or exec_price)
-    slip_pips = round(
-        ((fill_px - req_price) / pip_sz) if is_buy else ((req_price - fill_px) / pip_sz), 3
+    slip_pips = (
+        0.0
+        if is_pending
+        else round(((fill_px - req_price) / pip_sz) if is_buy else ((req_price - fill_px) / pip_sz), 3)
     )
     order_id = str(getattr(res, "order", "") or "")
     return {
         "client_order_id": client_id,
         "broker_order_id": order_id,
-        "position_id": order_id or None,
-        "symbol": sym_raw,
+        "position_id": None if is_pending else (order_id or None),
+        "symbol": canon or req_sym,
         "side": side_str,
-        "status": "filled",
+        "status": "submitted" if is_pending else "filled",
         "requested_lots": lots,
-        "filled_lots": float(getattr(res, "volume", lots) or lots),
+        "filled_lots": 0.0 if is_pending else float(getattr(res, "volume", lots) or lots),
         "requested_price": req_price,
-        "fill_price": fill_px,
+        "fill_price": None if is_pending else fill_px,
         "slippage_pips": slip_pips,
         "stop_loss": body.get("stop_loss"),
         "take_profit": body.get("take_profit"),
@@ -375,6 +530,7 @@ def mt5_close_position(position_id: str, body: dict[str, Any] | None = None) -> 
     if tick is None:
         raise HTTPException(status_code=404, detail=f"Close tick unavailable for {sym}.")
     close_px = float(tick.bid if is_long else tick.ask)
+    s_info = mt5.symbol_info(sym)
     close_req: dict[str, Any] = {
         "action": getattr(mt5, "TRADE_ACTION_DEAL", 1),
         "symbol": sym,
@@ -384,7 +540,7 @@ def mt5_close_position(position_id: str, body: dict[str, Any] | None = None) -> 
         "price": close_px,
         "deviation": 20,
         "type_time": getattr(mt5, "ORDER_TIME_GTC", 0),
-        "type_filling": getattr(mt5, "ORDER_FILLING_IOC", 1),
+        "type_filling": _resolve_filling_mode(mt5, s_info),
         "comment": str((body or {}).get("reason", "close"))[:31],
     }
     res = mt5.order_send(close_req)
@@ -436,7 +592,7 @@ _HISTORY_LOOKBACK_DEFAULT = timedelta(days=1)
 def mt5_symbol_terms(symbol: str) -> dict[str, Any]:
     """Return dynamic MT5 contract size, leverage, margin rate, and swap specifications."""
     mt5 = _load_mt5()
-    sym_raw = symbol.upper().replace("/", "")
+    sym_raw = _resolve_mt5_symbol(mt5, symbol)
     canon, _, _ = canonicalize_broker_symbol(sym_raw)
     s_info = mt5.symbol_info(sym_raw)
     if s_info is None and canon:

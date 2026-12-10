@@ -796,4 +796,36 @@ export const cyrvantaApi = {
     apiFetch<any>(`/api/v1/workspaces/${wsId}/analytics/trade-replay/${encodeURIComponent(tradeId)}`, {
       token,
     }),
+  newsSpikeAnalysis: (token: string, wsId: string, symbol = "EURUSD", includeRadar = true) =>
+    apiFetch<any>(
+      `/api/v1/workspaces/${wsId}/news/spike-analysis?symbol=${encodeURIComponent(symbol)}&include_radar=${includeRadar ? "true" : "false"}`,
+      { token },
+    ),
+  applyTradingStyle: (
+    token: string,
+    wsId: string,
+    style: "normal_trading" | "realistic_scalper",
+    accountBalanceHintUsd?: number,
+  ) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/trading/style`, {
+      method: "POST",
+      token,
+      body: JSON.stringify({
+        style,
+        account_balance_hint_usd: accountBalanceHintUsd ?? null,
+      }),
+    }),
+  executionMicrostructure: (
+    token: string,
+    wsId: string,
+    symbol = "EURUSD",
+    lots = 0.05,
+    side = "buy",
+  ) =>
+    apiFetch<any>(
+      `/api/v1/workspaces/${wsId}/execution/microstructure?symbol=${encodeURIComponent(symbol)}&lots=${encodeURIComponent(String(lots))}&side=${encodeURIComponent(side)}`,
+      { token, silent: true },
+    ),
+  postTradeTca: (token: string, wsId: string) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/analytics/tca`, { token }),
 };

@@ -83,7 +83,13 @@ python scripts/run_backtest.py
 
 ### 5. Run CYRVANTA (Backend + Frontend Together)
 
-#### Option A — Single Command Launcher (Recommended)
+#### Option A — Fast Prebuilt Launcher (Recommended on Ubuntu / Linux / macOS — `<150ms` Page Loads)
+
+```bash
+./scripts/start_fast.sh
+```
+
+Or for hot-reload UI development:
 
 ```bash
 ./scripts/dev_start.sh
@@ -93,7 +99,7 @@ Then open **http://127.0.0.1:3000** (Institutional Homepage -> *Launch Interacti
 
 #### Option B — Separate Terminals (Full Control)
 
-Terminal 1 — FastAPI Backend (`:8000`, 100+ OpenAPI endpoints):
+Terminal 1 — FastAPI Backend (`:8000`, 160+ OpenAPI endpoints):
 
 ```bash
 source .venv/bin/activate
@@ -114,9 +120,19 @@ API docs & health probes:
 
 ---
 
-## Important Note on MetaTrader 5 (MT5)
+## Running Real MetaTrader 5 (MT5) on Ubuntu Linux (No Windows PC Needed)
 
-The official Python `MetaTrader5` library operates exclusively against a Windows MT5 terminal. On Linux development and production servers, CYRVANTA isolates MT5 behind the `BrokerAdapter` protocol and communicates with an isolated Windows MT5 execution worker (`trading/brokers/mt5/windows_mt5_worker.py`) over authenticated HTTP/JSON (`MT5BridgeClient`), enforcing demo-account verification (`ACCOUNT_TRADE_MODE_DEMO`) by default.
+The official Python `MetaTrader5` library requires a Windows MT5 terminal. On **Ubuntu / Linux**, CYRVANTA provides two clean production paths:
+
+1. **Local Ubuntu Docker MT5 Bridge (Free, Self-Hosted)**:
+   ```bash
+   ./scripts/ubuntu_mt5_docker.sh
+   ```
+   This starts an isolated Wine MetaTrader 5 container (`docker-compose.mt5-ubuntu.yml`), exposes the MT5 desktop inside your browser at `http://127.0.0.1:6080` (sign into your broker e.g. `XMGlobal-MT5 6` and enable *Algo Trading*), and launches CYRVANTA's MT5 Execution Bridge (`trading/brokers/mt5/windows_mt5_worker.py`) on `http://127.0.0.1:8700` over `mt5linux` (`:18812`) with XM symbol aliasing (`GOLD`, `EURUSDmicro`), dynamic `FOK`/`IOC`/`RETURN` filling mode detection, and pending limit/stop execution.
+2. **Cloud MT5 Gateway (Zero-Install Alternative)**:
+   Select **Cloud MT5 Gateway (MetaAPI)** in `Settings -> Brokers` using your MetaAPI Account ID and Token to trade any MT5 broker directly from Linux without Docker or Windows.
+
+On Windows hosts, `scripts/start_mt5_bridge.bat` runs the native MT5 terminal bridge directly on `http://127.0.0.1:8700`. Demo-account enforcement (`ACCOUNT_TRADE_MODE_DEMO`) remains on by default unless explicitly opted in.
 
 ---
 

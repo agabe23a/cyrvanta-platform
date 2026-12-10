@@ -15,6 +15,7 @@ export default function AnalyticsPage() {
   const [passport, setPassport] = useState<any>(null);
   const [autopsy, setAutopsy] = useState<any>(null);
   const [shadow, setShadow] = useState<any>(null);
+  const [tca, setTca] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
   const [expanded, setExpanded] = useState<string | null>(null);
@@ -24,18 +25,20 @@ export default function AnalyticsPage() {
     if (!token || !activeWorkspace) return;
     setLoading(true);
     try {
-      const [sum, jrn, pp, aut, shd] = await Promise.all([
+      const [sum, jrn, pp, aut, shd, tcaRes] = await Promise.all([
         cyrvantaApi.analyticsSummary(token, activeWorkspace.id),
         cyrvantaApi.analyticsJournal(token, activeWorkspace.id, search),
         cyrvantaApi.strategyPassport(token, activeWorkspace.id),
         cyrvantaApi.tradeAutopsy(token, activeWorkspace.id).catch(() => null),
         cyrvantaApi.shadowPlaybook(token, activeWorkspace.id).catch(() => null),
+        cyrvantaApi.postTradeTca(token, activeWorkspace.id).catch(() => null),
       ]);
       setSummary(sum.summary);
       setJournal(jrn);
       setPassport(pp.passport);
       setAutopsy(aut);
       setShadow(shd);
+      setTca(tcaRes);
     } finally {
       setLoading(false);
     }
@@ -90,6 +93,53 @@ export default function AnalyticsPage() {
               <span style={{ color: "var(--cy-text-secondary)" }}>Root Hash:</span> <code>{passport.chain_root_hash.slice(0, 24)}…</code>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Post-Trade Transaction Cost Analysis (TCA) & Implementation Shortfall */}
+      {tca && (
+        <div className="cy-card" style={{ marginBottom: 16, borderColor: "rgba(0,213,235,0.35)" }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8, marginBottom: 10 }}>
+            <div>
+              <h3 style={{ margin: 0, fontSize: 15.5, display: "flex", alignItems: "center", gap: 7 }}>
+                <Activity size={16} color="#00D5EB" /> Post-Trade Transaction Cost Analysis (TCA)
+              </h3>
+              <div style={{ fontSize: 11.5, color: "var(--cy-text-secondary)", marginTop: 2 }}>
+                Implementation Shortfall, Arrival-Price Slippage &amp; Broker Friction Attribution ({tca.trade_count} trades)
+              </div>
+            </div>
+            <span className={`cy-badge ${tca.execution_grade === "A" || tca.execution_grade === "B" ? "cy-badge-green" : "cy-badge-amber"}`}>
+              EXECUTION GRADE: {tca.execution_grade}
+            </span>
+          </div>
+          <div
+            className="cy-tabular"
+            style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 8, marginBottom: 10 }}
+          >
+            <div className="cy-card-elevated" style={{ padding: "8px 10px" }}>
+              <div style={{ fontSize: 10.5, color: "var(--cy-text-secondary)" }}>TOTAL COST DRAG</div>
+              <div style={{ fontSize: 15, fontWeight: 700 }}>${Number(tca.total_cost_drag_usd ?? 0).toFixed(2)}</div>
+            </div>
+            <div className="cy-card-elevated" style={{ padding: "8px 10px" }}>
+              <div style={{ fontSize: 10.5, color: "var(--cy-text-secondary)" }}>AVG SHORTFALL</div>
+              <div style={{ fontSize: 15, fontWeight: 700 }}>{Number(tca.avg_shortfall_bps ?? 0).toFixed(2)} bps</div>
+            </div>
+            <div className="cy-card-elevated" style={{ padding: "8px 10px" }}>
+              <div style={{ fontSize: 10.5, color: "var(--cy-text-secondary)" }}>AVG SLIPPAGE</div>
+              <div style={{ fontSize: 15, fontWeight: 700 }}>{Number(tca.avg_slippage_pips ?? 0).toFixed(2)} pips</div>
+            </div>
+            <div className="cy-card-elevated" style={{ padding: "8px 10px" }}>
+              <div style={{ fontSize: 10.5, color: "var(--cy-text-secondary)" }}>SPREAD / COMM / SLIP</div>
+              <div style={{ fontSize: 12.5, fontWeight: 700 }}>
+                {tca.cost_share_pct?.spread ?? 0}% / {tca.cost_share_pct?.commission ?? 0}% / {tca.cost_share_pct?.slippage ?? 0}%
+              </div>
+            </div>
+          </div>
+          {(tca.recommendations ?? []).map((rec: string, i: number) => (
+            <div key={i} style={{ fontSize: 12, color: "var(--cy-text-secondary)", marginTop: 3 }}>
+              • {rec}
+            </div>
+          ))}
         </div>
       )}
 
