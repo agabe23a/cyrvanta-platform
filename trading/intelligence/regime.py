@@ -48,7 +48,9 @@ class MarketIntelligenceEngine:
         spec = get_instrument_spec(sym)
 
         if not m15_bars or len(m15_bars) < max(self.m15_ema_slow, self.m15_atr_period) + 5:
-            ts = m15_bars[-1].timestamp if m15_bars else h4_bars[-1].timestamp
+            from shared.utilities.time_utils import utc_now
+
+            ts = m15_bars[-1].timestamp if m15_bars else (h4_bars[-1].timestamp if h4_bars else utc_now())
             return MarketContext(
                 symbol=sym,
                 timestamp=ts,
@@ -123,12 +125,59 @@ class MarketIntelligenceEngine:
 
         # Volatility classification against rolling median ATR
         atr_median = float(m15_atr.tail(96).median()) if len(m15_atr) >= 20 else m15_atr_val
+        atr_ratio = round(m15_atr_val / atr_median, 3) if atr_median > 0 else 1.0
         if atr_median > 0 and m15_atr_val > atr_median * 2.2:
             vol_regime = "high"
         elif atr_median > 0 and m15_atr_val < atr_median * 0.55:
             vol_regime = "low"
         else:
             vol_regime = "normal"
+
+        # Momentum regime from RSI + M15 EMA alignment
+        if m15_rsi_val >= 65.0 and m15_fast_val > m15_slow_val:
+            momentum_regime = "strong_bullish"
+        elif m15_rsi_val >= 54.0 and m15_fast_val >= m15_slow_val:
+            momentum_regime = "bullish"
+        elif m15_rsi_val <= 35.0 and m15_fast_val < m15_slow_val:
+            momentum_regime = "strong_bearish"
+        elif m15_rsi_val <= 46.0 and m15_fast_val <= m15_slow_val:
+            momentum_regime = "bearish"
+        else:
+            momentum_regime = "neutral"
+
+        # Liquidity & market stress scoring (spread-to-ATR ratio + volatility expansion)
+        atr_pips = m15_atr_val / max(pip_size, 1e-9)
+        spread_to_atr = spread_pips / max(atr_pips, 0.1)
+        if spread_to_atr >= 0.45:
+            liquidity_regime = "stressed"
+        elif spread_to_atr >= 0.25:
+            liquidity_regime = "thin"
+        elif spread_to_atr <= 0.10:
+            liquidity_regime = "high"
+        else:
+            liquidity_regime = "normal"
+
+        stress_score = round(
+            min(
+                1.0,
+                max(0.0, 0.45 * max(0.0, (atr_ratio - 1.0) / 2.0) + 0.55 * min(1.0, spread_to_atr / 0.5)),
+            ),
+            3,
+        )
+
+        # Previous regime transition check (1 H4 step earlier if available)
+        prev_regime: MarketRegime | None = None
+        if len(h4_fast) >= 3 and len(h4_slow) >= 3 and len(h4_adx) >= 2:
+            pf = float(h4_fast.iloc[-2])
+            ps = float(h4_slow.iloc[-2])
+            pc = float(h4_df["close"].iloc[-2])
+            pa = float(h4_adx.iloc[-2])
+            if pf > ps and pc > pf and pa >= self.h4_min_adx:
+                prev_regime = MarketRegime.TRENDING_BULLISH
+            elif pf < ps and pc < pf and pa >= self.h4_min_adx:
+                prev_regime = MarketRegime.TRENDING_BEARISH
+            else:
+                prev_regime = MarketRegime.RANGING
 
         # H4 Directional Bias
         h4_slope_up = h4_fast_val > h4_fast_prev
@@ -178,8 +227,69 @@ class MarketIntelligenceEngine:
             m15_rsi=round(m15_rsi_val, 2),
             current_spread_pips=round(spread_pips, 2),
             volatility_regime=vol_regime,
+            momentum_regime=momentum_regime,
+            liquidity_regime=liquidity_regime,
+            stress_score=stress_score,
+            atr_to_median_ratio=atr_ratio,
+            previous_regime=prev_regime,
+            regime_changed=bool(prev_regime is not None and prev_regime != regime),
             notes=notes,
         )
+
+    def validate_regime_history(
+        self,
+        symbol: str,
+        m15_bars: list[OHLCVBar],
+        h4_bars: list[OHLCVBar],
+        *,
+        sample_stride: int = 16,
+    ) -> dict[str, object]:
+        """Historically validate regime persistence, transitions & forward return separation."""
+        sym = symbol.upper().replace("/", "")
+        min_m15 = max(self.m15_ema_slow, self.m15_atr_period) + 10
+        if len(m15_bars) < min_m15 + sample_stride:
+            return {
+                "symbol": sym,
+                "samples_evaluated": 0,
+                "regime_counts": {},
+                "transition_count": 0,
+                "persistence_pct": 0.0,
+                "avg_forward_return_bps_by_regime": {},
+            }
+
+        counts: dict[str, int] = {}
+        fwd_returns: dict[str, list[float]] = {}
+        transitions = 0
+        prev_r: str | None = None
+        evaluated = 0
+        for idx in range(min_m15, len(m15_bars) - sample_stride, max(1, sample_stride)):
+            sub_m15 = m15_bars[max(0, idx - 160) : idx + 1]
+            ctx = self.analyze(sym, sub_m15, h4_bars)
+            r_val = ctx.regime.value
+            counts[r_val] = counts.get(r_val, 0) + 1
+            if prev_r is not None and prev_r != r_val:
+                transitions += 1
+            prev_r = r_val
+            evaluated += 1
+            c0 = m15_bars[idx].close
+            c1 = m15_bars[idx + sample_stride].close
+            if c0 > 0:
+                fwd_returns.setdefault(r_val, []).append(((c1 - c0) / c0) * 10_000.0)
+
+        persistence_pct = (
+            round((1.0 - (transitions / max(1, evaluated - 1))) * 100.0, 2) if evaluated > 1 else 100.0
+        )
+        avg_fwd = {
+            k: round(sum(v) / len(v), 2) for k, v in fwd_returns.items() if v
+        }
+        return {
+            "symbol": sym,
+            "samples_evaluated": evaluated,
+            "regime_counts": counts,
+            "transition_count": transitions,
+            "persistence_pct": persistence_pct,
+            "avg_forward_return_bps_by_regime": avg_fwd,
+        }
 
     def generate_advisory_insight(self, context: MarketContext) -> AIInsight:
         """Convert quantitative regime detection into an explicit advisory-only insight."""

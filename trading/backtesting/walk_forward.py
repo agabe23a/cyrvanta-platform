@@ -187,11 +187,21 @@ class WalkForwardValidator:
 
         avg_is = sum(is_returns) / len(is_returns) if is_returns else 0.0
         avg_oos = sum(oos_returns) / len(oos_returns) if oos_returns else 0.0
-        wfe = round(avg_oos / avg_is, 2) if abs(avg_is) > 0.05 else (1.0 if avg_oos >= 0 else 0.0)
+        # Never treat negative/negative return ratio as positive walk-forward efficiency
+        if avg_is > 0.05:
+            wfe = round(avg_oos / avg_is, 2)
+        elif avg_is <= 0.0 and avg_oos <= 0.0:
+            wfe = 0.0
+        else:
+            wfe = 1.0 if avg_oos > 0 else 0.0
         pos_folds = sum(1 for r in oos_returns if r > 0)
         pos_pct = round((pos_folds / len(oos_returns)) * 100.0, 1) if oos_returns else 0.0
 
-        overfit = "low" if wfe >= 0.65 and pos_pct >= 60.0 else ("moderate" if wfe >= 0.35 else "elevated")
+        overfit = (
+            "low"
+            if (avg_oos > 0 and wfe >= 0.65 and pos_pct >= 60.0 and total_oos_trades >= 15)
+            else ("moderate" if (avg_oos >= 0 and wfe >= 0.35) else "elevated")
+        )
         notes = [
             f"Evaluated across {k} chronological walk-forward folds with spread, commission & swap drag.",
             f"Walk-Forward Efficiency (OOS/IS): {wfe:.2f}; Positive OOS folds: {pos_pct:.1f}%.",

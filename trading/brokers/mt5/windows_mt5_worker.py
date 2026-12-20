@@ -215,16 +215,42 @@ def mt5_health() -> dict[str, Any]:
 def mt5_account() -> dict[str, Any]:
     mt5 = _load_mt5()
     info = mt5.account_info()
+    balance = float(info.balance)
+    equity = float(info.equity)
+    floating = float(info.profit)
+    realized_today = 0.0
+    if hasattr(mt5, "history_deals_get"):
+        try:
+            now_utc = datetime.now(UTC)
+            day_start = now_utc.replace(hour=0, minute=0, second=0, microsecond=0)
+            entry_out_codes = {
+                getattr(mt5, "DEAL_ENTRY_OUT", 1),
+                getattr(mt5, "DEAL_ENTRY_OUT_BY", 3),
+            }
+            for deal in mt5.history_deals_get(day_start, now_utc) or []:
+                if getattr(deal, "entry", -1) in entry_out_codes:
+                    realized_today += (
+                        float(getattr(deal, "profit", 0.0) or 0.0)
+                        + float(getattr(deal, "commission", 0.0) or 0.0)
+                        + float(getattr(deal, "swap", 0.0) or 0.0)
+                    )
+        except Exception:
+            realized_today = 0.0
+    start_of_day = round(max(0.01, balance - realized_today), 2)
     return {
         "environment": "demo" if info.trade_mode == mt5.ACCOUNT_TRADE_MODE_DEMO else "live",
-        "balance_usd": float(info.balance),
-        "equity_usd": float(info.equity),
+        "account_login": int(getattr(info, "login", 0) or 0),
+        "account_server": str(getattr(info, "server", "") or ""),
+        "account_currency": str(getattr(info, "currency", "USD") or "USD"),
+        "leverage": float(getattr(info, "leverage", 30) or 30),
+        "balance_usd": balance,
+        "equity_usd": equity,
         "margin_used_usd": float(info.margin),
         "free_margin_usd": float(info.margin_free),
-        "start_of_day_equity_usd": float(info.balance),
-        "high_water_mark_equity_usd": max(float(info.balance), float(info.equity)),
-        "daily_realized_pnl_usd": 0.0,
-        "daily_unrealized_pnl_usd": float(info.profit),
+        "start_of_day_equity_usd": start_of_day,
+        "high_water_mark_equity_usd": max(balance, equity, start_of_day),
+        "daily_realized_pnl_usd": round(realized_today, 2),
+        "daily_unrealized_pnl_usd": floating,
         "open_positions_count": int(mt5.positions_total() or 0),
     }
 

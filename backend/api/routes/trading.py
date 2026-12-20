@@ -23,6 +23,7 @@ from backend.database.models import (
 from backend.database.runtime_store import (
     delete_price_alert_row,
     save_bot_config,
+    sync_risk_watermark,
     upsert_price_alert,
     upsert_proposal,
 )
@@ -73,6 +74,8 @@ def trading_status(
     try:
         broker_healthy = rt.broker.health_check()
         account = rt.broker.get_account_snapshot(workspace_id=workspace.id)
+        if account.equity_usd > 0:
+            account = sync_risk_watermark(db, workspace.id, account)
     except BrokerConnectionError as exc:
         broker_error = str(exc)
         account = AccountSnapshot(
@@ -351,6 +354,9 @@ def reconcile(
 ) -> dict[str, Any]:
     rt = _get_runtime(request, workspace, db=db)
     report = rt.execution_engine.reconcile_positions(halt_on_mismatch=True)
+    if not report.is_clean and workspace.risk_config is not None:
+        workspace.risk_config.new_trades_disabled = True
+        db.commit()
     return {
         "is_clean": report.is_clean,
         "report": report.model_dump(mode="json"),
@@ -559,25 +565,36 @@ def modify_position_sl_tp(
     user: UserModel = Depends(require_roles(UserRole.TRADER, UserRole.ADMIN)),
     db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
-    """Modify Stop Loss, Take Profit, or Trailing Stop on an open position."""
+    """Modify Stop Loss, Take Profit, or Trailing Stop on an open position (broker-persisted)."""
     rt = _get_runtime(request, workspace, db=db)
-    positions = rt.broker.get_open_positions()
-    pos = next((p for p in positions if p.position_id == position_id), None)
-    if pos is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail=f"Position '{position_id}' not found."
-        )
-    try:
-        evt = rt.position_manager.modify_sl_tp(
-            pos,
-            stop_loss=body.stop_loss,
-            take_profit=body.take_profit,
-            trailing_stop=body.trailing_stop,
-            actor=user.id,
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    with rt.lock:
+        positions = rt.broker.get_open_positions()
+        pos = next((p for p in positions if p.position_id == position_id), None)
+        if pos is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail=f"Position '{position_id}' not found."
+            )
+        try:
+            evt = rt.position_manager.modify_sl_tp(
+                pos,
+                stop_loss=body.stop_loss,
+                take_profit=body.take_profit,
+                trailing_stop=body.trailing_stop,
+                actor=user.id,
+            )
+            try:
+                pos = rt.execution_engine.modify_position(
+                    position_id,
+                    stop_loss=pos.stop_loss,
+                    take_profit=pos.take_profit,
+                    trailing_stop=pos.trailing_stop,
+                )
+            except Exception as broker_mod_exc:
+                logger.warning("Broker-side SL/TP modify warning for %s: %s", position_id, broker_mod_exc)
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
+    request.app.state.runtime_manager.persist_broker_state(db, rt)
     record_security_audit(
         db,
         action="trading.position.modify",
@@ -647,14 +664,15 @@ def run_bot_cycle(
 ) -> dict[str, Any]:
     """Trigger one deterministic bot cycle (manage SL/TP, scan Radar, stage proposals or auto-execute)."""
     rt = _get_runtime(request, workspace, db=db)
-    report = rt.bot_orchestrator.run_cycle()
+    with rt.lock:
+        report = rt.bot_orchestrator.run_cycle()
+        sl_tp_closed = rt.bot_orchestrator.drain_sl_tp_closed_ids()
+        auto_events = rt.bot_orchestrator.drain_executed_events()
     for p in rt.bot_orchestrator.list_proposals(only_pending=True):
         upsert_proposal(db, p)
     mgr = request.app.state.runtime_manager
-    sl_tp_closed = rt.bot_orchestrator.drain_sl_tp_closed_ids()
     for closed_pid in sl_tp_closed:
         mgr.record_close_outcome(db, rt, workspace, position_id=closed_pid)
-    auto_events = rt.bot_orchestrator.drain_executed_events()
     for ord_req, app_res, exec_rep, audit_rec in auto_events:
         mgr.record_order_outcome(
             db,
@@ -723,13 +741,16 @@ def approve_trade_proposal(
     db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
     rt = _get_runtime(request, workspace, db=db)
-    before_ids = {p.position_id for p in rt.broker.get_open_positions()}
-    try:
-        result = rt.bot_orchestrator.approve_proposal(proposal_id, user_id=user.id)
-    except KeyError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    with rt.lock:
+        before_ids = {p.position_id for p in rt.broker.get_open_positions()}
+        try:
+            result = rt.bot_orchestrator.approve_proposal(proposal_id, user_id=user.id)
+        except KeyError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        executed_events = rt.bot_orchestrator.drain_executed_events()
+        after_positions = rt.broker.get_open_positions()
 
     approved_prop = next(
         (p for p in rt.bot_orchestrator.list_proposals(only_pending=False) if p.proposal_id == proposal_id),
@@ -737,21 +758,26 @@ def approve_trade_proposal(
     )
     if approved_prop is not None:
         upsert_proposal(db, approved_prop)
-    env = TradingEnvironment(workspace.trading_environment)
-    for pos in rt.broker.get_open_positions():
-        if pos.position_id not in before_ids:
-            rt.shadow_playbook.register_entry(
-                trade_id=pos.position_id,
-                symbol=pos.symbol,
-                side=pos.side,
-                entry_price=pos.entry_price,
-                stop_loss=pos.stop_loss,
-                take_profit=pos.take_profit,
-                lots=pos.lots,
-                environment=env,
-            )
-    request.app.state.runtime_manager.persist_broker_state(db, rt)
-    request.app.state.runtime_manager.persist_intelligence_state(db, rt)
+
+    new_positions = [p for p in after_positions if p.position_id not in before_ids]
+    mgr = request.app.state.runtime_manager
+    for ord_req, app_res, exec_rep, audit_rec in executed_events:
+        mgr.record_order_outcome(
+            db,
+            rt,
+            workspace,
+            order=ord_req,
+            approval=app_res,
+            report=exec_rep,
+            audit=audit_rec,
+            event_type="proposal_approved_order",
+            summary=f"Approved Proposal {ord_req.symbol} {ord_req.side.value.upper()}",
+            position_id_hint=exec_rep.position_id
+            or (new_positions[0].position_id if new_positions else None),
+        )
+
+    mgr.persist_broker_state(db, rt)
+    mgr.persist_intelligence_state(db, rt)
 
     record_security_audit(
         db,
@@ -1037,3 +1063,45 @@ def apply_trading_style_preset(
         "bot_config": updated_bot.model_dump(mode="json"),
         "risk_limits": lim.model_dump(mode="json"),
     }
+
+
+@router.get("/portfolio/intelligence")
+def portfolio_intelligence(
+    request: Request,
+    workspace: WorkspaceModel = Depends(get_authorized_workspace),
+    db: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Return institutional Portfolio Intelligence: risk budgets, attribution, drift & audit decisions."""
+    rt = _get_runtime(request, workspace, db=db)
+    account = rt.broker.get_account_snapshot(workspace_id=workspace.id)
+    try:
+        rt.portfolio.sync_from_broker(rt.broker.get_open_positions())
+    except Exception as exc:
+        logger.debug("Portfolio intelligence broker sync skipped: %s", exc)
+    snap = rt.portfolio_allocator.snapshot(
+        strategy_ids=rt.strategy_registry.enabled_ids(),
+        portfolio=rt.portfolio,
+        account=account,
+        closed_trades=rt.get_closed_trades(),
+    )
+    return {
+        "snapshot": snap.model_dump(mode="json"),
+        "recent_allocation_decisions": rt.portfolio_allocator.recent_decisions(limit=25),
+    }
+
+
+@router.get("/portfolio/capabilities")
+def multi_market_capabilities(
+    request: Request,
+    workspace: WorkspaceModel = Depends(get_authorized_workspace),
+    db: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Return honest 13-dimension Multi-Market Instrument Capability Registry (Section 5)."""
+    from trading.portfolio.capability_registry import InstrumentCapabilityRegistry
+
+    rt = _get_runtime(request, workspace, db=db)
+    has_live = any(p.is_configured for p in rt.market_data_router.providers)
+    return InstrumentCapabilityRegistry.evaluate(
+        broker=rt.broker,
+        has_live_data_providers=has_live,
+    )

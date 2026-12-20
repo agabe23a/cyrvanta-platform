@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from uuid import uuid4
 
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String, Text
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from backend.database.session import Base
@@ -59,6 +59,7 @@ class UserSessionModel(Base):
     device_label: Mapped[str] = mapped_column(String(160), default="Web Client", nullable=False)
     ip_address: Mapped[str | None] = mapped_column(String(64), nullable=True)
     revoked: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    token_version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
 
@@ -108,6 +109,7 @@ class WorkspaceModel(Base):
     )
     autonomy_mode: Mapped[str] = mapped_column(String(32), default="assisted", nullable=False)
     trading_environment: Mapped[str] = mapped_column(String(16), default="demo", nullable=False)
+    operating_mode: Mapped[str] = mapped_column(String(32), default="paper_demo", nullable=False)
     subscription_tier: Mapped[str] = mapped_column(String(32), default="explorer", nullable=False)
     subscription_status: Mapped[str] = mapped_column(String(32), default="trialing", nullable=False)
     trial_ends_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -167,9 +169,14 @@ class RiskConfigModel(Base):
     )
     max_per_trade_pct: Mapped[float] = mapped_column(Float, default=1.0, nullable=False)
     max_daily_loss_pct: Mapped[float] = mapped_column(Float, default=3.0, nullable=False)
+    max_weekly_loss_pct: Mapped[float] = mapped_column(Float, default=6.0, nullable=False)
     max_drawdown_pct: Mapped[float] = mapped_column(Float, default=10.0, nullable=False)
     max_exposure_pct: Mapped[float] = mapped_column(Float, default=30.0, nullable=False)
     max_single_instrument_exposure_pct: Mapped[float] = mapped_column(Float, default=15.0, nullable=False)
+    max_currency_concentration_pct: Mapped[float] = mapped_column(Float, default=25.0, nullable=False)
+    max_strategy_exposure_pct: Mapped[float] = mapped_column(Float, default=25.0, nullable=False)
+    max_correlation_threshold: Mapped[float] = mapped_column(Float, default=0.80, nullable=False)
+    leverage: Mapped[float] = mapped_column(Float, default=30.0, nullable=False)
     max_open_positions: Mapped[int] = mapped_column(Integer, default=3, nullable=False)
     max_position_lots: Mapped[float] = mapped_column(Float, default=1.0, nullable=False)
     min_risk_reward: Mapped[float] = mapped_column(Float, default=1.5, nullable=False)
@@ -185,8 +192,13 @@ class RiskConfigModel(Base):
     max_total_open_risk_pct: Mapped[float] = mapped_column(Float, default=4.0, nullable=False)
     max_consecutive_losses: Mapped[int] = mapped_column(Integer, default=3, nullable=False)
     loss_streak_pause_minutes: Mapped[int] = mapped_column(Integer, default=60, nullable=False)
+    economic_blackout_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    economic_pre_event_minutes: Mapped[int] = mapped_column(Integer, default=15, nullable=False)
+    economic_post_event_minutes: Mapped[int] = mapped_column(Integer, default=15, nullable=False)
     max_spread_to_sl_ratio: Mapped[float] = mapped_column(Float, default=0.45, nullable=False)
     rollover_guard_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    market_hours_guard_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    volatility_scaling_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     enforce_margin_sufficiency: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     max_slippage_warning_pips: Mapped[float] = mapped_column(Float, default=2.0, nullable=False)
     emergency_stop_active: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
@@ -382,9 +394,13 @@ class NotificationChannelModel(Base):
 
 
 class AuditHashChainModel(Base):
-    """Persists append-only SHA-256 hash-chained Strategy Passport entries."""
+    """Persists append-only SHA-256/HMAC hash-chained Strategy Passport entries."""
 
     __tablename__ = "audit_hash_chain"
+    __table_args__ = (
+        UniqueConstraint("workspace_id", "seq", name="uq_audit_hash_chain_ws_seq"),
+        Index("ix_audit_hash_chain_ws_created", "workspace_id", "created_at"),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
     workspace_id: Mapped[str] = mapped_column(
@@ -470,6 +486,29 @@ class HybridCopilotStateModel(Base):
     )
     state_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
     session_shield_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False
+    )
+
+
+class RiskWatermarkModel(Base):
+    """Persists per-workspace/environment HWM, daily & weekly PnL watermarks across restarts."""
+
+    __tablename__ = "risk_watermarks"
+    __table_args__ = (UniqueConstraint("workspace_id", "environment", name="uq_risk_watermarks_ws_env"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    workspace_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("workspaces.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    environment: Mapped[str] = mapped_column(String(16), default="demo", nullable=False)
+    trading_day_utc: Mapped[str] = mapped_column(String(16), nullable=False)
+    week_key_utc: Mapped[str] = mapped_column(String(16), nullable=False)
+    start_of_day_equity_usd: Mapped[float] = mapped_column(Float, nullable=False)
+    high_water_mark_equity_usd: Mapped[float] = mapped_column(Float, nullable=False)
+    weekly_start_equity_usd: Mapped[float] = mapped_column(Float, nullable=False)
+    daily_realized_pnl_usd: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    weekly_realized_pnl_usd: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False
     )

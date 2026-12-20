@@ -182,11 +182,11 @@ class HybridCopilotEngine:
                 )
                 continue
 
-            # 2. Weekend Gap Guard (non-crypto Friday >= 20:00 UTC)
+            # 2. Weekend Gap Guard (non-digital-asset Friday >= 20:00 UTC)
             if (
                 self.config.weekend_gap_guard_enabled
                 and is_friday_close
-                and spec.asset_class.value != "crypto"
+                and spec.asset_class.value != "digital_assets"
             ):
                 actions.append(
                     HygieneAction(

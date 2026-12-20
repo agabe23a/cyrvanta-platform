@@ -65,8 +65,17 @@ class ProviderQuotaGuard:
         return None
 
     def set_cached(self, key: str, val: Any, ttl_override: int | None = None) -> None:
+        now_m = time.monotonic()
+        if len(self._cache) >= 512:
+            # Evict expired entries first, then oldest keys to bound memory
+            expired = [k for k, (exp, _) in self._cache.items() if exp <= now_m]
+            for k in expired:
+                self._cache.pop(k, None)
+            if len(self._cache) >= 512:
+                for k in list(self._cache.keys())[:128]:
+                    self._cache.pop(k, None)
         ttl = ttl_override if ttl_override is not None else self.cache_ttl_seconds
-        self._cache[key] = (time.monotonic() + ttl, val)
+        self._cache[key] = (now_m + ttl, val)
 
     def _prune(self, now_mono: float) -> None:
         min_cut = now_mono - 60.0
@@ -724,12 +733,21 @@ class MarketDataFailoverRouter:
         }
 
     def get_candles_with_failover(self, symbol: str, timeframe: Timeframe, limit: int = 80) -> dict[str, Any]:
+        from trading.market_data.validator import DataValidator
+
+        validator = DataValidator(max_single_bar_move_pct=25.0)
         failovers: list[dict[str, str]] = []
         for prov in self.providers:
             if not prov.is_configured:
                 continue
             try:
                 bars, cached = prov.get_candles(symbol, timeframe, limit)
+                if bars:
+                    # Deduplicate by timestamp & sort chronologically, then validate integrity (Foundation 8)
+                    dedup = {b.timestamp: b for b in bars}
+                    clean_bars = [dedup[ts] for ts in sorted(dedup.keys())]
+                    validator.validate_bars(clean_bars, expected_timeframe=timeframe)
+                    bars = clean_bars
                 return {
                     "bars": bars,
                     "provider": prov.provider_name,

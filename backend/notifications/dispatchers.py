@@ -10,7 +10,7 @@ from urllib.parse import urlparse
 import httpx
 
 from backend.config import Settings
-from shared.utilities.logging import get_logger
+from shared.utilities.logging import get_logger, redact_secret_params
 from shared.utilities.time_utils import utc_now
 
 logger = get_logger(__name__)
@@ -48,8 +48,9 @@ class NotificationDispatcher:
                 "sent_at": utc_now().isoformat(),
             }
         except Exception as exc:
-            logger.warning("Telegram dispatch failed: %s", exc)
-            return {"delivered": False, "channel": "telegram", "reason": str(exc)}
+            safe_err = redact_secret_params(str(exc))
+            logger.warning("Telegram dispatch failed: %s", safe_err)
+            return {"delivered": False, "channel": "telegram", "reason": safe_err}
 
     def send_discord(self, *, webhook_url: str, text: str) -> dict[str, Any]:
         url = webhook_url.strip()

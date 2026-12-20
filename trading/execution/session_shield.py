@@ -49,8 +49,29 @@ class SessionLiquidityShield:
         symbol: str | None = None,
     ) -> dict[str, Any]:
         """Evaluate current UTC window and return risk_multiplier + diagnostic metadata."""
-        _ = symbol
+        from shared.constants.markets import AssetClass, get_instrument_spec
+
         ref = ensure_utc(now).astimezone(UTC) if now is not None else utc_now().astimezone(UTC)
+        if symbol:
+            try:
+                spec = get_instrument_spec(symbol)
+                if spec.asset_class == AssetClass.DIGITAL_ASSETS:
+                    return {
+                        "enabled": self.config.enabled,
+                        "status": "CLEAR",
+                        "risk_multiplier": 1.0,
+                        "raw_multiplier": 1.0,
+                        "active_windows": [],
+                        "reasons": ["24/7 digital asset exempt from FX rollover/fix session cuts."],
+                        "countdowns": {
+                            "minutes_to_ny_cut": _minutes_until_utc_time(ref, 14, 50),
+                            "minutes_to_london_fix": _minutes_until_utc_time(ref, 15, 50),
+                            "minutes_to_rollover": _minutes_until_utc_time(ref, 21, 50),
+                        },
+                        "evaluated_at_utc": ref.isoformat(),
+                    }
+            except KeyError:
+                pass
         minute_of_day = ref.hour * 60 + ref.minute
         weekday = ref.weekday()  # Mon=0 .. Sun=6
 

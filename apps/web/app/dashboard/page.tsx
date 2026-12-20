@@ -7,12 +7,19 @@ import { useRouter } from "next/navigation";
 import { ShieldCheck, BrainCircuit, Radar, CalendarDays, Activity, RefreshCw, Bot, Bell, Check, X } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
 import { useToast } from "@/components/common/ToastProvider";
-import { EmergencyStopPanel } from "@/components/risk/EmergencyStopPanel";
-import { CyrvantaLoader } from "@/components/motion/CyrvantaLoader";
+import {
+  CyrvantaChartSkeleton,
+  CyrvantaSkeleton,
+  CyrvantaWorkspaceSkeleton,
+} from "@/components/motion/CyrvantaLoader";
 
+const EmergencyStopPanel = dynamic(
+  () => import("@/components/risk/EmergencyStopPanel").then((m) => m.EmergencyStopPanel),
+  { ssr: false, loading: () => <CyrvantaSkeleton height={110} /> },
+);
 const TradingViewChart = dynamic(
   () => import("@/components/charts/TradingViewChart").then((m) => m.TradingViewChart),
-  { ssr: false, loading: () => <CyrvantaLoader compact label="Loading chart module..." /> },
+  { ssr: false, loading: () => <CyrvantaChartSkeleton height={380} /> },
 );
 import { KpiCountUp } from "@/components/motion/KpiCountUp";
 import { cyrvantaApi } from "@/services/apiClient";
@@ -101,7 +108,9 @@ export default function DashboardPage() {
 
       {/* Top KPI Strip */}
       {loading && !status ? (
-        <div className="cy-card"><CyrvantaLoader label={`Synchronizing live ${symbol} telemetry, 8-strategy Radar, Calendar & Risk Engine...`} /></div>
+        <CyrvantaWorkspaceSkeleton
+          label={`Synchronizing live ${symbol} telemetry, 8-strategy Radar, Calendar & Risk Engine...`}
+        />
       ) : (
         <>
       <div className="cy-grid-4 cy-tabular" style={{ marginBottom: 16 }}>

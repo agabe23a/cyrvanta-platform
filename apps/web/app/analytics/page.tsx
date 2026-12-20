@@ -2,9 +2,9 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { Download, FileJson, ShieldCheck, Fingerprint, ExternalLink, Activity } from "lucide-react";
+import { Download, FileJson, ShieldCheck, Fingerprint, ExternalLink, Activity, ClipboardCheck } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
-import { CyrvantaLoader } from "@/components/motion/CyrvantaLoader";
+import { CyrvantaWorkspaceSkeleton } from "@/components/motion/CyrvantaLoader";
 import { cyrvantaApi } from "@/services/apiClient";
 import { useAuth } from "@/hooks/useAuth";
 
@@ -16,6 +16,8 @@ export default function AnalyticsPage() {
   const [autopsy, setAutopsy] = useState<any>(null);
   const [shadow, setShadow] = useState<any>(null);
   const [tca, setTca] = useState<any>(null);
+  const [twoWeek, setTwoWeek] = useState<any>(null);
+  const [auditWindow, setAuditWindow] = useState(14);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
   const [expanded, setExpanded] = useState<string | null>(null);
@@ -25,13 +27,14 @@ export default function AnalyticsPage() {
     if (!token || !activeWorkspace) return;
     setLoading(true);
     try {
-      const [sum, jrn, pp, aut, shd, tcaRes] = await Promise.all([
+      const [sum, jrn, pp, aut, shd, tcaRes, twRes] = await Promise.all([
         cyrvantaApi.analyticsSummary(token, activeWorkspace.id),
         cyrvantaApi.analyticsJournal(token, activeWorkspace.id, search),
         cyrvantaApi.strategyPassport(token, activeWorkspace.id),
         cyrvantaApi.tradeAutopsy(token, activeWorkspace.id).catch(() => null),
         cyrvantaApi.shadowPlaybook(token, activeWorkspace.id).catch(() => null),
         cyrvantaApi.postTradeTca(token, activeWorkspace.id).catch(() => null),
+        cyrvantaApi.twoWeekAudit(token, activeWorkspace.id, auditWindow, "all").catch(() => null),
       ]);
       setSummary(sum.summary);
       setJournal(jrn);
@@ -39,10 +42,11 @@ export default function AnalyticsPage() {
       setAutopsy(aut);
       setShadow(shd);
       setTca(tcaRes);
+      setTwoWeek(twRes?.report ?? null);
     } finally {
       setLoading(false);
     }
-  }, [token, activeWorkspace, search]);
+  }, [token, activeWorkspace, search, auditWindow]);
 
   useEffect(() => {
     load().catch(() => {});
@@ -57,7 +61,7 @@ export default function AnalyticsPage() {
       subtitle="Transparent gross vs net performance, cost drag attribution & replayable trade timelines"
     >
       {loading && !summary ? (
-        <div className="cy-card"><CyrvantaLoader label="Computing gross vs net analytics, cost attribution & SHA-256 Strategy Passport..." /></div>
+        <CyrvantaWorkspaceSkeleton label="Computing gross vs net analytics, 2-Week audit, cost attribution & SHA-256 Strategy Passport..." />
       ) : (
         <>
       {/* Cryptographically Verified Strategy Passport */}
@@ -279,6 +283,64 @@ export default function AnalyticsPage() {
           })}
         </div>
       </div>
+
+      {/* 2-Week Auditable Live/Paper Trading Evaluation & Decision Engine */}
+      {twoWeek && (
+        <div className="cy-card" style={{ marginBottom: 16, borderColor: "rgba(0,213,235,0.45)" }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, marginBottom: 12 }}>
+            <div>
+              <h3 style={{ margin: 0, fontSize: 15.5, display: "flex", alignItems: "center", gap: 7 }}>
+                <ClipboardCheck size={16} color="#00D5EB" /> {auditWindow}-Day Auditable Trading Evaluation &amp; Adjustment Console
+              </h3>
+              <div style={{ fontSize: 11.5, color: "var(--cy-text-secondary)", marginTop: 2 }}>
+                Continuous live/paper attribution by Strategy, Symbol &amp; UTC Session with actionable Risk Engine adjustment decisions.
+              </div>
+            </div>
+            <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+              <select
+                className="cy-select"
+                style={{ width: 120, padding: "5px 9px", fontSize: 12 }}
+                value={auditWindow}
+                onChange={(e) => setAuditWindow(Number(e.target.value))}
+              >
+                <option value={7}>7-Day Window</option>
+                <option value={14}>14-Day (2 Weeks)</option>
+                <option value={30}>30-Day Window</option>
+              </select>
+              <button
+                type="button"
+                className="cy-btn cy-btn-secondary"
+                style={{ padding: "6px 11px", fontSize: 12 }}
+                onClick={() => token && activeWorkspace && cyrvantaApi.downloadAuditBundle(token, activeWorkspace.id)}
+              >
+                <Download size={13} /> Tamper-Evident Audit Bundle
+              </button>
+              <span className={`cy-badge ${twoWeek.sample_sufficient ? "cy-badge-green" : "cy-badge-amber"}`}>
+                {twoWeek.sample_sufficient ? "SAMPLE SUFFICIENT (15+)" : `${twoWeek.summary?.total_trades ?? 0}/15 TRADES`}
+              </span>
+            </div>
+          </div>
+
+          <div style={{ display: "grid", gap: 8 }}>
+            {(twoWeek.recommendations ?? []).map((rec: any, i: number) => (
+              <div key={i} className="cy-card-elevated" style={{ fontSize: 12.5 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 4 }}>
+                  <span className={`cy-badge ${rec.priority === "HIGH" ? "cy-badge-red" : rec.priority === "MEDIUM" ? "cy-badge-amber" : "cy-badge-cyan"}`}>
+                    {rec.priority} · {rec.category}
+                  </span>
+                  <strong>{rec.title}</strong>
+                </div>
+                <div style={{ color: "var(--cy-text-secondary)", fontSize: 12 }}>
+                  Evidence: {rec.evidence}
+                </div>
+                <div style={{ color: "#38E8FF", fontSize: 12, marginTop: 2 }}>
+                  Adjustment: {rec.suggested_action}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Searchable Trading Intelligence Journal */}
       <div className="cy-card">

@@ -87,6 +87,23 @@ class BrokerAdapter(ABC):
         _ = since, limit
         return []
 
+    def modify_position(
+        self,
+        position_id: str,
+        *,
+        stop_loss: float | None = None,
+        take_profit: float | None = None,
+        trailing_stop: bool | None = None,
+    ) -> Position:
+        """Modify SL/TP/trailing stop directly on the broker (override in capable adapters)."""
+        from shared.utilities.exceptions import ExecutionError
+
+        _ = position_id, stop_loss, take_profit, trailing_stop
+        raise ExecutionError(
+            f"Broker adapter '{self.broker_name}' does not support live position SL/TP modification.",
+            code="MODIFY_NOT_SUPPORTED",
+        )
+
     def get_symbol_trading_terms(self, symbol: str) -> dict[str, Any]:
         """Return dynamic margin, leverage, contract-size, and swap terms for a symbol."""
         sym = symbol.upper().replace("/", "")

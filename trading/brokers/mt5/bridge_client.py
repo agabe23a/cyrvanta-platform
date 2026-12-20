@@ -172,12 +172,39 @@ class MT5BridgeClient(BrokerAdapter):
 
     def find_order_by_client_id(self, client_order_id: str) -> ExecutionReport | None:
         try:
-            data = self._request("GET", f"/orders/{client_order_id}")
+            data = self._request("GET", f"/orders/{client_order_id}", bypass_circuit_breaker=True)
         except ExecutionError:
             return None
         if not data or not data.get("found", True):
             return None
         return ExecutionReport.model_validate(data["report"] if "report" in data else data)
+
+    def list_symbols(self) -> list[dict[str, Any]]:
+        try:
+            data = self._request("GET", "/symbols")
+            syms = data.get("symbols") or []
+            return list(syms) if isinstance(syms, list) else []
+        except Exception:
+            return []
+
+    def modify_position(
+        self,
+        position_id: str,
+        *,
+        stop_loss: float | None = None,
+        take_profit: float | None = None,
+        trailing_stop: bool | None = None,
+    ) -> Position:
+        data = self._request(
+            "PUT",
+            f"/positions/{position_id}",
+            json={
+                "stop_loss": stop_loss,
+                "take_profit": take_profit,
+                "trailing_stop": trailing_stop,
+            },
+        )
+        return Position.model_validate(data["position"] if "position" in data else data)
 
     def get_open_positions(self, symbol: str | None = None) -> list[Position]:
         params = {"symbol": symbol.upper().replace("/", "")} if symbol else {}

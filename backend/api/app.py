@@ -77,10 +77,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = cfg
     app.state.db_engine = engine
     app.state.session_factory = session_factory
-    app.state.runtime_manager = TradingRuntimeManager(cfg)
+    app.state.observatory = SystemObservatory()
+    app.state.runtime_manager = TradingRuntimeManager(
+        cfg,
+        observatory=app.state.observatory,
+        session_factory=session_factory,
+    )
     app.state.notifications = NotificationService()
     app.state.dispatcher = NotificationDispatcher(cfg)
-    app.state.observatory = SystemObservatory()
     app.state.scaling = DistributedScalingCoordinator(
         redis_url=cfg.redis_url,
         enabled=cfg.enable_redis_scaling and cfg.app_env != "test",

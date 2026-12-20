@@ -30,14 +30,20 @@ def compute_atr(df: pd.DataFrame, period: int = 14) -> pd.Series:
 
 
 def compute_rsi(series: pd.Series, period: int = 14) -> pd.Series:
-    """Wilder Relative Strength Index (0 - 100)."""
-    delta = series.diff()
+    """Wilder Relative Strength Index (0 - 100) with exact edge-case handling."""
+    clean = pd.to_numeric(series, errors="coerce").ffill()
+    delta = clean.diff()
     gain = delta.clip(lower=0.0)
     loss = (-delta).clip(lower=0.0)
     avg_gain = gain.ewm(alpha=1.0 / period, adjust=False, min_periods=period).mean()
     avg_loss = loss.ewm(alpha=1.0 / period, adjust=False, min_periods=period).mean()
     rs = avg_gain / avg_loss.replace(0.0, np.nan)
     rsi = 100.0 - (100.0 / (1.0 + rs))
+    # Pure-gain window (avg_loss == 0 and avg_gain > 0) has RSI = 100.0; flat window = 50.0
+    pure_gain = (avg_loss == 0.0) & (avg_gain > 0.0)
+    rsi = rsi.where(~pure_gain, 100.0)
+    pure_loss = (avg_gain == 0.0) & (avg_loss > 0.0)
+    rsi = rsi.where(~pure_loss, 0.0)
     return rsi.fillna(50.0)
 
 

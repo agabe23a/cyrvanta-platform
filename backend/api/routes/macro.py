@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from backend.authentication.dependencies import get_authorized_workspace, get_db_session, require_roles
@@ -88,10 +89,24 @@ def news_intelligence(
     return rt.news_service.list_news(currency=currency, verification_status=verification_status)
 
 
+class CustomNewsSpikeRequest(BaseModel):
+    symbol: str = Field(default="EURUSD", min_length=3, max_length=16)
+    headline: str = Field(min_length=3, max_length=400)
+    currency: str = Field(default="USD", min_length=2, max_length=6)
+    actual: str | None = Field(default=None, max_length=32)
+    consensus: str | None = Field(default=None, max_length=32)
+    previous: str | None = Field(default=None, max_length=32)
+    impact: str = Field(default="high", pattern="^(low|medium|high)$")
+    timeframe: Timeframe = Timeframe.M15
+    include_radar: bool = True
+
+
 @router.get("/news/spike-analysis")
 def news_first_spike_analysis(
     request: Request,
     symbol: str = "EURUSD",
+    timeframe: Timeframe = Timeframe.M15,
+    headline: str | None = None,
     include_radar: bool = True,
     workspace: WorkspaceModel = Depends(get_authorized_workspace),
     db: Session = Depends(get_db_session),
@@ -114,17 +129,38 @@ def news_first_spike_analysis(
             logger.debug("FRED macro snapshot unavailable for spike analysis: %s", exc)
 
     try:
-        bars = rt.get_bars_resilient(sym, Timeframe.M15, limit=80)
+        bars = rt.get_bars_resilient(sym, timeframe, limit=80)
     except BrokerConnectionError as exc:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+    if len(bars) < 20 and timeframe != Timeframe.M15:
+        try:
+            bars = rt.get_bars_resilient(sym, Timeframe.M15, limit=80)
+        except Exception as exc:
+            logger.debug("M15 fallback for spike scan on %s skipped: %s", sym, exc)
 
-    primary = _SPIKE_PREDICTOR.analyze_symbol(
-        symbol=sym,
-        bars=bars,
-        calendar_events=cal_events,
-        news_items=news_items,
-        macro_context=macro_ctx,
-    )
+    try:
+        tick = rt.broker.get_latest_tick(sym)
+        macro_ctx["current_spread_pips"] = tick.spread_pips
+    except Exception as exc:
+        logger.debug("Live tick spread lookup unavailable for %s: %s", sym, exc)
+
+    if headline and headline.strip():
+        primary = _SPIKE_PREDICTOR.analyze_custom_news(
+            symbol=sym,
+            bars=bars,
+            headline=headline.strip(),
+            calendar_events=cal_events,
+            news_items=news_items,
+            current_spread_pips=macro_ctx.get("current_spread_pips"),
+        )
+    else:
+        primary = _SPIKE_PREDICTOR.analyze_symbol(
+            symbol=sym,
+            bars=bars,
+            calendar_events=cal_events,
+            news_items=news_items,
+            macro_context=macro_ctx,
+        )
 
     radar_items: list[dict[str, Any]] = []
     if include_radar:
@@ -144,7 +180,7 @@ def news_first_spike_analysis(
                 )
                 continue
             try:
-                rbars = rt.get_bars_resilient(rsym, Timeframe.M15, limit=60)
+                rbars = rt.get_bars_resilient(rsym, timeframe, limit=60)
                 rres = _SPIKE_PREDICTOR.analyze_symbol(
                     symbol=rsym,
                     bars=rbars,
@@ -167,10 +203,96 @@ def news_first_spike_analysis(
                 continue
 
     return {
+        "timeframe": timeframe.value,
         "analysis": primary,
         "multi_pair_radar": radar_items,
         "news_provider": news_payload.get("provider", "demo_reference"),
         "calendar_provider": cal_payload.get("provider", "demo_reference"),
+    }
+
+
+@router.post("/news/spike-analyze")
+def analyze_any_custom_news_spike(
+    body: CustomNewsSpikeRequest,
+    request: Request,
+    workspace: WorkspaceModel = Depends(get_authorized_workspace),
+    db: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Evaluate any custom news release or headline for first-spike trade impact."""
+    rt = _get_runtime(request, workspace, db=db)
+    sym = body.symbol.upper().replace("/", "")
+    cal_payload = rt.calendar_service.get_calendar(horizon="weekly")
+    cal_events = list(cal_payload.get("events") or [])
+    news_payload = rt.news_service.list_news()
+    news_items = list(news_payload.get("items") or [])
+
+    try:
+        bars = rt.get_bars_resilient(sym, body.timeframe, limit=80)
+    except BrokerConnectionError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+    if len(bars) < 20 and body.timeframe != Timeframe.M15:
+        try:
+            bars = rt.get_bars_resilient(sym, Timeframe.M15, limit=80)
+        except Exception as exc:
+            logger.debug("M15 fallback for custom spike scan on %s skipped: %s", sym, exc)
+
+    spread_pips: float | None = None
+    try:
+        spread_pips = rt.broker.get_latest_tick(sym).spread_pips
+    except Exception:
+        spread_pips = None
+
+    primary = _SPIKE_PREDICTOR.analyze_custom_news(
+        symbol=sym,
+        bars=bars,
+        headline=body.headline,
+        currency=body.currency,
+        actual=body.actual,
+        consensus=body.consensus,
+        previous=body.previous,
+        impact=body.impact,
+        current_spread_pips=spread_pips,
+        calendar_events=cal_events,
+        news_items=news_items,
+    )
+
+    affected_ranking: list[dict[str, Any]] = []
+    if body.include_radar:
+        for rsym in _DEFAULT_SPIKE_RADAR_SYMBOLS:
+            try:
+                rbars = bars if rsym == sym else rt.get_bars_resilient(rsym, body.timeframe, limit=60)
+                rres = _SPIKE_PREDICTOR.analyze_custom_news(
+                    symbol=rsym,
+                    bars=rbars,
+                    headline=body.headline,
+                    currency=body.currency,
+                    actual=body.actual,
+                    consensus=body.consensus,
+                    previous=body.previous,
+                    impact=body.impact,
+                    calendar_events=cal_events,
+                    news_items=news_items,
+                )
+                affected_ranking.append(
+                    {
+                        "symbol": rres["symbol"],
+                        "verdict": rres["verdict"],
+                        "pattern": rres["pattern"],
+                        "confidence_pct": rres["confidence_pct"],
+                        "scalping_readiness": rres.get("scalping_readiness"),
+                        "spike_pips": (rres.get("first_spike") or {}).get("spike_pips", 0.0),
+                        "spike_atr_multiple": (rres.get("first_spike") or {}).get("spike_atr_multiple", 0.0),
+                    }
+                )
+            except Exception as exc:
+                logger.debug("Skipping custom spike ranking on %s: %s", rsym, exc)
+        affected_ranking.sort(key=lambda r: r["confidence_pct"], reverse=True)
+
+    return {
+        "timeframe": body.timeframe.value,
+        "analysis": primary,
+        "affected_instruments_ranking": affected_ranking,
+        "news_provider": news_payload.get("provider", "demo_reference"),
     }
 
 

@@ -187,6 +187,7 @@ class AutomationBotOrchestrator:
             metadata={"magic_number": self.config.magic_number, "proposal_id": prop.proposal_id},
         )
         approval, report, audit = self.execution_engine.submit_with_risk_check(order)
+        self._pending_executed_events.append((order, approval, report, audit))
         if approval.approved:
             prop.status = "approved_executed"
             prop.resolution_note = f"Approved by {user_id}; broker order {report.broker_order_id}."
@@ -224,6 +225,7 @@ class AutomationBotOrchestrator:
                 if filled_pending:
                     self._pending_limit_filled_count += len(filled_pending)
                     adjustments += len(filled_pending)
+                    self.execution_engine.portfolio.sync_from_broker(broker.get_open_positions())
             except Exception as exc:
                 notes.append(f"Pending order check skipped: {exc}")
         if hasattr(broker, "evaluate_sl_tp_triggers") and broker.health_check():
@@ -232,6 +234,7 @@ class AutomationBotOrchestrator:
                 if hit_ids:
                     self._pending_sl_tp_closed_ids.extend(hit_ids)
                     adjustments += len(hit_ids)
+                    self.execution_engine.portfolio.sync_from_broker(broker.get_open_positions())
             except Exception as exc:
                 notes.append(f"SL/TP check skipped: {exc}")
 
@@ -243,7 +246,7 @@ class AutomationBotOrchestrator:
         for pos in open_positions:
             try:
                 if self.position_manager.is_time_expired(pos):
-                    broker.close_position(pos.position_id, reason="scalp_max_hold_exit")
+                    self.execution_engine.close_position(pos.position_id, reason="scalp_max_hold_exit")
                     self._pending_sl_tp_closed_ids.append(pos.position_id)
                     adjustments += 1
                     notes.append(
@@ -253,6 +256,16 @@ class AutomationBotOrchestrator:
                     continue
                 tick = self.execution_engine.broker.get_latest_tick(pos.symbol)
                 evts = self.position_manager.evaluate_position(pos, tick)
+                if evts:
+                    try:
+                        self.execution_engine.modify_position(
+                            pos.position_id,
+                            stop_loss=pos.stop_loss,
+                            take_profit=pos.take_profit,
+                            trailing_stop=pos.trailing_stop,
+                        )
+                    except Exception as mod_exc:
+                        notes.append(f"Broker SL/TP modify skipped on {pos.symbol}: {mod_exc}")
                 adjustments += len(evts)
             except Exception as exc:
                 notes.append(f"Position maintenance error on {pos.symbol}: {exc}")

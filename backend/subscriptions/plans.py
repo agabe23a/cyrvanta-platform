@@ -153,18 +153,44 @@ class StripeWebhookBillingAdapter(BillingProviderAdapter):
         self._webhook_secret = webhook_secret.strip()
 
     @staticmethod
-    def verify_signature(payload_bytes: bytes, signature_header: str, secret: str) -> bool:
-        """Verify Stripe-style `t=<ts>,v1=<hmac_sha256>` signature in constant time."""
+    def verify_signature(
+        payload_bytes: bytes,
+        signature_header: str,
+        secret: str,
+        *,
+        max_age_seconds: int | None = None,
+        now_ts: float | None = None,
+    ) -> bool:
+        """Verify Stripe-style `t=<ts>,v1=<hmac_sha256>` signature in constant time with replay check."""
+        import time
+
         if not secret or not signature_header:
             return False
-        parts = dict(item.split("=", 1) for item in signature_header.split(",") if "=" in item)
-        timestamp = parts.get("t")
-        sig = parts.get("v1")
-        if not timestamp or not sig:
+        timestamp: str | None = None
+        v1_sigs: list[str] = []
+        for item in signature_header.split(","):
+            if "=" not in item:
+                continue
+            k, v = item.split("=", 1)
+            k = k.strip()
+            v = v.strip()
+            if k == "t":
+                timestamp = v
+            elif k == "v1":
+                v1_sigs.append(v)
+        if not timestamp or not v1_sigs:
             return False
+        try:
+            ts_int = int(timestamp)
+        except ValueError:
+            return False
+        if max_age_seconds is not None:
+            ref_now = time.time() if now_ts is None else now_ts
+            if abs(ref_now - ts_int) > max_age_seconds:
+                return False
         signed_payload = f"{timestamp}.".encode() + payload_bytes
         expected = hmac.new(secret.encode("utf-8"), signed_payload, hashlib.sha256).hexdigest()
-        return hmac.compare_digest(expected, sig)
+        return any(hmac.compare_digest(expected, sig) for sig in v1_sigs)
 
     def change_subscription(
         self,

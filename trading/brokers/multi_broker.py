@@ -101,6 +101,8 @@ class OandaV20DemoAdapter(BrokerAdapter):
         timeout_seconds: float = 8.0,
         transport: httpx.BaseTransport | None = None,
     ) -> None:
+        from shared.utilities.network_security import validate_outbound_broker_url
+
         resolved_url = (
             base_url
             if base_url
@@ -110,10 +112,17 @@ class OandaV20DemoAdapter(BrokerAdapter):
                 else "https://api-fxpractice.oanda.com/v3"
             )
         )
-        if demo_only_enforced and "fxpractice" not in resolved_url and "127.0.0.1" not in resolved_url:
-            raise BrokerConnectionError(
-                "OANDA live endpoint rejected while demo_only_enforced=True. Use api-fxpractice.oanda.com."
-            )
+        allowed_oanda_hosts = (
+            frozenset({"api-fxpractice.oanda.com"})
+            if demo_only_enforced
+            else frozenset({"api-fxpractice.oanda.com", "api-fxtrade.oanda.com"})
+        )
+        resolved_url = validate_outbound_broker_url(
+            resolved_url,
+            allow_loopback=True,
+            allowed_hosts=allowed_oanda_hosts,
+            require_https_for_remote=True,
+        )
         self._account_id = account_id.strip()
         self._base_url = resolved_url.rstrip("/")
         self._demo_only = demo_only_enforced
@@ -166,10 +175,13 @@ class OandaV20DemoAdapter(BrokerAdapter):
 
     def get_latest_tick(self, symbol: str) -> Tick:
         inst = _to_oanda_instrument(symbol)
-        resp = self._client.get(
-            f"{self._base_url}/accounts/{self._account_id}/pricing",
-            params={"instruments": inst},
-        )
+        try:
+            resp = self._client.get(
+                f"{self._base_url}/accounts/{self._account_id}/pricing",
+                params={"instruments": inst},
+            )
+        except httpx.RequestError as exc:
+            raise BrokerConnectionError(f"OANDA pricing connection error: {exc}", retryable=True) from exc
         if resp.status_code != 200:
             raise BrokerConnectionError(f"OANDA pricing failed ({resp.status_code}).")
         prices = resp.json().get("prices") or []
@@ -179,7 +191,12 @@ class OandaV20DemoAdapter(BrokerAdapter):
         bid = float((p.get("bids") or [{}])[0].get("price", 0.0))
         ask = float((p.get("asks") or [{}])[0].get("price", 0.0))
         ts = ensure_utc(datetime.fromisoformat(str(p.get("time")).replace("Z", "+00:00")))
-        return Tick(symbol=symbol.upper().replace("/", ""), bid=bid, ask=ask, timestamp=ts)
+        sym = symbol.upper().replace("/", "")
+        try:
+            pip_size = get_instrument_spec(sym).pip_size
+        except KeyError:
+            pip_size = 0.01 if sym.endswith("JPY") else 0.0001
+        return Tick(symbol=sym, bid=bid, ask=ask, pip_size=pip_size, timestamp=ts)
 
     def get_historical_bars(
         self,
@@ -280,36 +297,71 @@ class OandaV20DemoAdapter(BrokerAdapter):
         units = max(1, int(round(approved_lots * contract_size)))
         if order.side == OrderSide.SELL:
             units = -units
-        payload: dict[str, Any] = {
-            "order": {
-                "units": str(units),
-                "instrument": _to_oanda_instrument(order.symbol),
-                "timeInForce": "FOK",
-                "type": "MARKET",
-                "positionFill": "DEFAULT",
-                "clientExtensions": {"id": order.client_order_id[:128]},
-            }
+        from shared.constants.markets import OrderType
+
+        oanda_order_type = {
+            OrderType.MARKET: "MARKET",
+            OrderType.LIMIT: "LIMIT",
+            OrderType.STOP: "STOP",
+        }.get(order.order_type, "MARKET")
+        order_body: dict[str, Any] = {
+            "units": str(units),
+            "instrument": _to_oanda_instrument(order.symbol),
+            "timeInForce": "FOK" if oanda_order_type == "MARKET" else "GTC",
+            "type": oanda_order_type,
+            "positionFill": "DEFAULT",
+            "clientExtensions": {"id": order.client_order_id[:128]},
         }
+        if oanda_order_type != "MARKET":
+            order_body["price"] = str(order.requested_price)
+        payload: dict[str, Any] = {"order": order_body}
         if order.stop_loss:
             payload["order"]["stopLossOnFill"] = {"price": str(order.stop_loss)}
         if order.take_profit:
             payload["order"]["takeProfitOnFill"] = {"price": str(order.take_profit)}
 
-        resp = self._client.post(f"{self._base_url}/accounts/{self._account_id}/orders", json=payload)
+        try:
+            resp = self._client.post(f"{self._base_url}/accounts/{self._account_id}/orders", json=payload)
+        except httpx.RequestError as exc:
+            raise BrokerConnectionError(f"OANDA order network error: {exc}", retryable=True) from exc
+        if resp.status_code >= 500:
+            raise BrokerConnectionError(f"OANDA server error ({resp.status_code}).", retryable=True)
         if resp.status_code not in (200, 201):
             raise ExecutionError(f"OANDA order rejected ({resp.status_code}): {resp.text[:200]}")
-        fill = resp.json().get("orderFillTransaction") or {}
+        body_json = resp.json()
+        fill = body_json.get("orderFillTransaction") or {}
+        if not fill and oanda_order_type != "MARKET":
+            created = body_json.get("orderCreateTransaction") or {}
+            return ExecutionReport(
+                client_order_id=order.client_order_id,
+                broker_order_id=str(created.get("id", "oanda-pending")),
+                position_id=None,
+                symbol=order.symbol,
+                side=order.side,
+                status=OrderStatus.PENDING,
+                requested_lots=approved_lots,
+                filled_lots=0.0,
+                requested_price=order.requested_price,
+                fill_price=None,
+                stop_loss=order.stop_loss,
+                take_profit=order.take_profit,
+            )
         trade_opened = fill.get("tradeOpened") or {}
         pos_id = str(trade_opened.get("tradeID") or fill.get("id") or "")
+        filled_units = abs(float(fill.get("units", units) or units))
+        filled_lots = round(filled_units / contract_size, 5) if contract_size > 0 else approved_lots
+        ord_status = (
+            OrderStatus.PARTIALLY_FILLED if filled_lots + 1e-6 < approved_lots else OrderStatus.FILLED
+        )
         return ExecutionReport(
             client_order_id=order.client_order_id,
             broker_order_id=str(fill.get("id", "oanda-fill")),
             position_id=pos_id or None,
             symbol=order.symbol,
             side=order.side,
-            status=OrderStatus.FILLED,
+            status=ord_status,
             requested_lots=approved_lots,
-            filled_lots=approved_lots,
+            filled_lots=filled_lots,
             requested_price=order.requested_price,
             fill_price=float(fill.get("price", order.requested_price)),
             stop_loss=order.stop_loss,

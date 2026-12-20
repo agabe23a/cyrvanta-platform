@@ -90,12 +90,12 @@ class CloudMT5BridgeAdapter(BrokerAdapter):
             if r.status_code != 200:
                 return False
             data = r.json()
-            if self.demo_only_enforced and str(data.get("type", "")).upper() == "ACCOUNT_TRADE_MODE_REAL":
+            acct_type = str(data.get("type", "")).upper()
+            is_demo = acct_type == "ACCOUNT_TRADE_MODE_DEMO"
+            if self.demo_only_enforced and not is_demo:
                 self._verified_demo_account = False
                 return False
-            self._verified_demo_account = (
-                str(data.get("type", "")).upper() == "ACCOUNT_TRADE_MODE_DEMO"
-            )
+            self._verified_demo_account = is_demo
             return True
         except Exception:
             return False
@@ -126,13 +126,16 @@ class CloudMT5BridgeAdapter(BrokerAdapter):
                     "detail": f"Cloud MT5 Gateway returned HTTP {r.status_code}.",
                 }
             info = r.json()
-            is_demo = str(info.get("type", "")).upper() != "ACCOUNT_TRADE_MODE_REAL"
+            is_demo = str(info.get("type", "")).upper() == "ACCOUNT_TRADE_MODE_DEMO"
             if self.demo_only_enforced and not is_demo:
                 return {
                     "reachable": True,
                     "broker_type": self.broker_name,
                     "demo_verified": False,
-                    "detail": "Blocked: Live MT5 account detected while DEMO-only safety lock is active.",
+                    "detail": (
+                        "Blocked: Cloud MT5 account did not verify as ACCOUNT_TRADE_MODE_DEMO "
+                        "while DEMO-only safety lock is active."
+                    ),
                 }
             return {
                 "reachable": True,
@@ -195,6 +198,11 @@ class CloudMT5BridgeAdapter(BrokerAdapter):
         eq = float(d.get("equity", bal))
         margin = float(d.get("margin", 0.0))
         free_m = float(d.get("freeMargin", max(0.0, eq - margin)))
+        open_count = 0
+        try:
+            open_count = len(self.get_open_positions())
+        except Exception:
+            open_count = int(d.get("positionsCount", 0) or 0)
         return AccountSnapshot(
             workspace_id=workspace_id,
             environment=self.environment,
@@ -206,6 +214,7 @@ class CloudMT5BridgeAdapter(BrokerAdapter):
             high_water_mark_equity_usd=max(bal, eq),
             daily_realized_pnl_usd=0.0,
             daily_unrealized_pnl_usd=round(eq - bal, 2),
+            open_positions_count=open_count,
         )
 
     def get_open_positions(self, symbol: str | None = None) -> list[Position]:
@@ -270,12 +279,19 @@ class CloudMT5BridgeAdapter(BrokerAdapter):
         res = r.json()
         numeric_code = res.get("numericCode")
         string_code = str(res.get("stringCode") or "")
-        if numeric_code not in (None, 0, 10008, 10009) or (
-            string_code and string_code not in ("ERR_NO_ERROR", "TRADE_RETCODE_PLACED", "TRADE_RETCODE_DONE")
-        ):
+        accepted_codes = (None, 0, 10008, 10009, 10010)
+        accepted_strings = (
+            "ERR_NO_ERROR",
+            "TRADE_RETCODE_PLACED",
+            "TRADE_RETCODE_DONE",
+            "TRADE_RETCODE_DONE_PARTIAL",
+        )
+        if numeric_code not in accepted_codes or (string_code and string_code not in accepted_strings):
+            # Non-retryable so ExecutionEngine never retries deterministic broker rejections
             raise BrokerConnectionError(
                 f"Cloud MT5 broker rejected trade ({string_code or numeric_code}): "
-                f"{res.get('message', 'unknown retcode')}"
+                f"{res.get('message', 'unknown retcode')}",
+                retryable=False,
             )
         spec = get_instrument_spec(order.symbol)
         fill_px = float(res.get("openPrice") or res.get("price") or order.requested_price)
@@ -284,6 +300,12 @@ class CloudMT5BridgeAdapter(BrokerAdapter):
         else:
             slip_pips = round((order.requested_price - fill_px) / spec.pip_size, 3)
         pos_id = str(res.get("positionId") or res.get("orderId") or "")
+        filled_vol = float(res.get("volume") or approved_lots)
+        is_partial = (
+            numeric_code == 10010
+            or string_code == "TRADE_RETCODE_DONE_PARTIAL"
+            or filled_vol + 1e-6 < approved_lots
+        )
         return ExecutionReport(
             client_order_id=order.client_order_id,
             broker_order_id=str(res.get("orderId") or pos_id),
@@ -291,24 +313,26 @@ class CloudMT5BridgeAdapter(BrokerAdapter):
             symbol=order.symbol,
             side=order.side,
             requested_lots=approved_lots,
-            filled_lots=float(res.get("volume") or approved_lots),
+            filled_lots=filled_vol,
             requested_price=order.requested_price,
             fill_price=fill_px,
             slippage_pips=slip_pips,
             commission_usd=float(res.get("commission") or 0.0),
             stop_loss=order.stop_loss,
             take_profit=order.take_profit,
-            status=OrderStatus.FILLED,
+            status=OrderStatus.PARTIALLY_FILLED if is_partial else OrderStatus.FILLED,
         )
 
     def find_order_by_client_id(self, client_order_id: str) -> ExecutionReport | None:
         if not self.account_id or not self.auth_token:
             return None
+        truncated = client_order_id[:32]
         for pos in self.get_open_positions():
-            if pos.client_order_id == client_order_id:
+            if pos.client_order_id in (client_order_id, truncated):
                 return ExecutionReport(
                     client_order_id=client_order_id,
                     broker_order_id=pos.position_id,
+                    position_id=pos.position_id,
                     symbol=pos.symbol,
                     side=pos.side,
                     requested_lots=pos.volume_lots,

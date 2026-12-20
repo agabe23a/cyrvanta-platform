@@ -15,14 +15,23 @@ from shared.utilities.exceptions import AuthenticationError
 from shared.utilities.time_utils import utc_now
 
 
+def _prepare_bcrypt_bytes(plain_password: str) -> bytes:
+    """Handle passwords >72 UTF-8 bytes without bcrypt>=4.0 ValueError or silent truncation."""
+    raw = plain_password.encode("utf-8")
+    if len(raw) <= 72:
+        return raw
+    # Pre-hash long passwords deterministically to 64 ASCII hex chars (within 72-byte bcrypt limit)
+    return hashlib.sha256(raw).hexdigest().encode("ascii")
+
+
 def hash_password(plain_password: str) -> str:
     salt = bcrypt.gensalt(rounds=12)
-    return bcrypt.hashpw(plain_password.encode("utf-8"), salt).decode("utf-8")
+    return bcrypt.hashpw(_prepare_bcrypt_bytes(plain_password), salt).decode("utf-8")
 
 
 def verify_password(plain_password: str, password_hash: str) -> bool:
     try:
-        return bcrypt.checkpw(plain_password.encode("utf-8"), password_hash.encode("utf-8"))
+        return bcrypt.checkpw(_prepare_bcrypt_bytes(plain_password), password_hash.encode("utf-8"))
     except ValueError:
         return False
 
@@ -46,6 +55,7 @@ def create_jwt_token(
     settings: Settings,
     expires_delta: timedelta,
     session_id: str | None = None,
+    token_version: int | None = None,
 ) -> str:
     now = utc_now()
     payload: dict[str, Any] = {
@@ -58,6 +68,8 @@ def create_jwt_token(
     }
     if session_id is not None:
         payload["jti"] = session_id
+    if token_version is not None:
+        payload["tv"] = int(token_version)
     return jwt.encode(payload, settings.jwt_secret_key, algorithm=settings.jwt_algorithm)
 
 

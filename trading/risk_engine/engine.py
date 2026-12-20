@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from datetime import datetime, timedelta
 from typing import Any
 
 from shared.constants.markets import (
+    AssetClass,
     AutonomyMode,
     OrderSide,
     RiskStatus,
@@ -57,9 +59,38 @@ class RiskEngine:
             TradingEnvironment.DEMO.value: None,
             TradingEnvironment.LIVE.value: None,
         }
-        self._seen_client_order_ids: set[str] = set()
+        self._max_tracked_orders: int = 10_000
+        self._seen_client_order_ids: OrderedDict[str, None] = OrderedDict()
         self._last_trade_by_symbol_side: dict[tuple[str, str, str], datetime] = {}
-        self._issued_approvals: dict[str, RiskApproval] = {}
+        self._issued_approvals: OrderedDict[str, RiskApproval] = OrderedDict()
+
+    def hydrate_seen_order_ids(self, client_order_ids: list[str]) -> None:
+        """Restore persisted client_order_ids from DB on startup so duplicate prevention survives restarts."""
+        for cid in client_order_ids[-self._max_tracked_orders :]:
+            if cid:
+                self._seen_client_order_ids[cid] = None
+                self._seen_client_order_ids.move_to_end(cid)
+        while len(self._seen_client_order_ids) > self._max_tracked_orders:
+            self._seen_client_order_ids.popitem(last=False)
+
+    def _remember_order_and_approval(
+        self,
+        client_order_id: str,
+        cooldown_key: tuple[str, str, str],
+        evaluated_at: datetime,
+        approval: RiskApproval,
+    ) -> None:
+        self._seen_client_order_ids[client_order_id] = None
+        self._seen_client_order_ids.move_to_end(client_order_id)
+        while len(self._seen_client_order_ids) > self._max_tracked_orders:
+            self._seen_client_order_ids.popitem(last=False)
+
+        self._last_trade_by_symbol_side[cooldown_key] = evaluated_at
+
+        self._issued_approvals[approval.approval_id] = approval
+        self._issued_approvals.move_to_end(approval.approval_id)
+        while len(self._issued_approvals) > self._max_tracked_orders:
+            self._issued_approvals.popitem(last=False)
 
     def record_trade_outcome(
         self,
@@ -148,22 +179,46 @@ class RiskEngine:
             and stored.approved_lots == approval.approved_lots
         )
 
-    def engage_emergency_stop(self, reason: str, actor: str) -> KillSwitchState:
-        self.state.emergency_stop_active = True
-        self.state.emergency_stop_reason = reason
-        self.state.emergency_stop_triggered_at = utc_now()
-        self.state.emergency_stop_triggered_by = actor
-        self.state.new_trades_disabled = True
+    def engage_emergency_stop(
+        self,
+        reason: str,
+        actor: str,
+        *,
+        scope: str = "workspace",
+        scope_target: str | None = None,
+    ) -> KillSwitchState:
+        if scope == "symbol" and scope_target:
+            self.state.halted_symbols.add(scope_target.upper().replace("/", ""))
+        elif scope == "strategy" and scope_target:
+            self.state.halted_strategies.add(scope_target.strip())
+        elif scope == "desk" and scope_target:
+            self.state.halted_desks.add(scope_target.strip())
+        else:
+            self.state.emergency_stop_active = True
+            self.state.emergency_stop_reason = reason
+            self.state.emergency_stop_triggered_at = utc_now()
+            self.state.emergency_stop_triggered_by = actor
+            self.state.new_trades_disabled = True
         logger.warning(
             "Emergency Stop ENGAGED",
-            extra={"reason": reason, "actor": actor},
+            extra={"reason": reason, "actor": actor, "scope": scope, "scope_target": scope_target},
         )
         return self.state
 
-    def reset_emergency_stop(self, actor: str, *, reenable_new_trades: bool = False) -> KillSwitchState:
+    def reset_emergency_stop(
+        self,
+        actor: str,
+        *,
+        reenable_new_trades: bool = False,
+        clear_scoped_halts: bool = True,
+    ) -> KillSwitchState:
         self.state.emergency_stop_active = False
         self.state.emergency_stop_reason = None
         self.state.new_trades_disabled = not reenable_new_trades
+        if clear_scoped_halts:
+            self.state.halted_symbols.clear()
+            self.state.halted_strategies.clear()
+            self.state.halted_desks.clear()
         logger.info(
             "Emergency Stop RESET",
             extra={"actor": actor, "reenable_new_trades": reenable_new_trades},
@@ -216,6 +271,9 @@ class RiskEngine:
         account_to_usd_rate: float = 1.0,
         symbol_terms: dict[str, Any] | None = None,
         session_risk_multiplier: float = 1.0,
+        custom_guardrail_blocks: list[str] | None = None,
+        volatility_atr_ratio: float | None = None,
+        portfolio_risk_multiplier: float = 1.0,
     ) -> RiskApproval:
         """Run all deterministic risk checks and issue a RiskApproval verdict."""
         ref_now = ensure_utc(now) if now is not None else utc_now()
@@ -241,7 +299,7 @@ class RiskEngine:
             if not passed:
                 rejections.append(f"{code}: {msg}")
 
-        # 1. Emergency Stop
+        # 1. Emergency Stop & Scoped Halts (symbol / strategy / desk)
         record(
             "EMERGENCY_STOP_ACTIVE",
             not self.state.emergency_stop_active,
@@ -251,6 +309,32 @@ class RiskEngine:
             observed=self.state.emergency_stop_active,
             threshold=False,
         )
+        desk_tag = str(order.metadata.get("desk_id", "")).strip()
+        scoped_halt_reasons: list[str] = []
+        if order.symbol in self.state.halted_symbols:
+            scoped_halt_reasons.append(f"symbol:{order.symbol}")
+        if order.strategy_id in self.state.halted_strategies:
+            scoped_halt_reasons.append(f"strategy:{order.strategy_id}")
+        if desk_tag and desk_tag in self.state.halted_desks:
+            scoped_halt_reasons.append(f"desk:{desk_tag}")
+        if scoped_halt_reasons:
+            record(
+                "SCOPED_HALT_ACTIVE",
+                False,
+                f"Scoped trading halt active for {', '.join(scoped_halt_reasons)}.",
+                observed=scoped_halt_reasons,
+                threshold=[],
+            )
+
+        # 1B. Central Custom Risk Guardrails (cannot be bypassed by any route/worker)
+        if custom_guardrail_blocks:
+            record(
+                "CUSTOM_GUARDRAIL_VIOLATION",
+                False,
+                " | ".join(custom_guardrail_blocks),
+                observed=custom_guardrail_blocks,
+                threshold=[],
+            )
 
         # 2. New trades disabled
         record(
@@ -312,13 +396,17 @@ class RiskEngine:
             threshold=self.limits.max_data_age_seconds,
         )
 
-        # 6. Spread check (category-aware: honors exotic pair wider natural spreads when within spec)
+        # 6. Spread check (always honors tighter user/scalper caps below 3.0p; allows wider natural
+        # spreads on exotics/commodities/indices/crypto when user leaves default >= 3.0p)
         spec = get_instrument_spec(order.symbol)
-        spread_limit = (
-            spec.default_max_spread_pips
-            if spec.default_max_spread_pips > self.limits.max_spread_pips and order.symbol not in ("EURUSD",)
-            else min(self.limits.max_spread_pips, spec.default_max_spread_pips)
-        )
+        if self.limits.max_spread_pips < 3.0 or order.symbol == "EURUSD":
+            spread_limit = min(self.limits.max_spread_pips, spec.default_max_spread_pips)
+        else:
+            spread_limit = (
+                spec.default_max_spread_pips
+                if spec.default_max_spread_pips > self.limits.max_spread_pips
+                else min(self.limits.max_spread_pips, spec.default_max_spread_pips)
+            )
         spread_ok = latest_tick.spread_pips <= spread_limit
         record(
             "EXCESSIVE_SPREAD",
@@ -369,7 +457,8 @@ class RiskEngine:
         ref_utc = ensure_utc(ref_now)
         minute_of_day = ref_utc.hour * 60 + ref_utc.minute
         in_rollover = (21 * 60 + 50) <= minute_of_day <= (22 * 60 + 15)
-        rollover_ok = (not self.limits.rollover_guard_enabled) or (not in_rollover)
+        is_24_7_crypto = spec.asset_class == AssetClass.DIGITAL_ASSETS
+        rollover_ok = (not self.limits.rollover_guard_enabled) or is_24_7_crypto or (not in_rollover)
         record(
             "ROLLOVER_LIQUIDITY_GUARD",
             rollover_ok,
@@ -379,6 +468,24 @@ class RiskEngine:
             observed=f"{ref_utc.hour:02d}:{ref_utc.minute:02d} UTC",
             threshold="21:50-22:15 UTC",
         )
+
+        # 7C. Market-hours / weekend closure gate (24/7 digital assets exempt)
+        if self.limits.market_hours_guard_enabled and not is_24_7_crypto:
+            wd = ref_utc.weekday()  # Mon=0 .. Sun=6
+            market_closed = (
+                (wd == 4 and minute_of_day >= 22 * 60)  # Friday >= 22:00 UTC
+                or wd == 5  # Saturday
+                or (wd == 6 and minute_of_day < 22 * 60)  # Sunday < 22:00 UTC
+            )
+            record(
+                "MARKET_HOURS_CLOSED",
+                not market_closed,
+                f"Market closed for {order.symbol} ({spec.asset_class.value}) during weekend closure."
+                if market_closed
+                else "Within active market trading hours.",
+                observed=f"weekday={wd} {ref_utc.hour:02d}:{ref_utc.minute:02d} UTC",
+                threshold="Sun 22:00 - Fri 22:00 UTC",
+            )
 
         session_mult = max(0.0, min(1.0, float(session_risk_multiplier)))
         session_ok = session_mult > 0.0
@@ -463,7 +570,7 @@ class RiskEngine:
             threshold=self.limits.duplicate_cooldown_seconds,
         )
 
-        # 9. Daily loss limit check
+        # 9. Daily & Weekly loss limit checks
         daily_ok = account.daily_loss_pct < self.limits.max_daily_loss_pct
         record(
             "DAILY_LOSS_LIMIT_BREACHED",
@@ -476,6 +583,21 @@ class RiskEngine:
             else f"Daily loss {account.daily_loss_pct:.2f}% within limit.",
             observed=round(account.daily_loss_pct, 2),
             threshold=self.limits.max_daily_loss_pct,
+        )
+
+        weekly_loss_pct = account.weekly_loss_pct
+        weekly_ok = weekly_loss_pct < self.limits.max_weekly_loss_pct
+        record(
+            "WEEKLY_LOSS_LIMIT_BREACHED",
+            weekly_ok,
+            (
+                f"Weekly loss {weekly_loss_pct:.2f}% reached/exceeded limit "
+                f"{self.limits.max_weekly_loss_pct:.2f}%."
+            )
+            if not weekly_ok
+            else f"Weekly loss {weekly_loss_pct:.2f}% within limit.",
+            observed=round(weekly_loss_pct, 2),
+            threshold=self.limits.max_weekly_loss_pct,
         )
 
         # 10. Maximum drawdown check
@@ -531,7 +653,7 @@ class RiskEngine:
             threshold=self.limits.max_consecutive_losses,
         )
 
-        # 12. Automatic Drawdown Throttle + Position Sizing (never increases risk above configured limit)
+        # 12. Automatic Drawdown Throttle + Volatility Scaling + Portfolio Risk Budget (never scales > 1.0x)
         self.drawdown_throttle.enabled = self.limits.drawdown_throttle_enabled
         self.drawdown_throttle.trigger_dd_pct = self.limits.drawdown_throttle_trigger_pct
         self.drawdown_throttle.min_scale = self.limits.drawdown_throttle_min_scale_pct / 100.0
@@ -540,8 +662,48 @@ class RiskEngine:
             configured_max_risk_pct=self.limits.max_per_trade_pct,
             environment=env_key,
         )
+        vol_scale = 1.0
+        if (
+            self.limits.volatility_scaling_enabled
+            and volatility_atr_ratio is not None
+            and volatility_atr_ratio > self.limits.volatility_target_atr_ratio
+        ):
+            vol_scale = max(
+                0.35,
+                min(1.0, self.limits.volatility_target_atr_ratio / volatility_atr_ratio),
+            )
+            record(
+                "VOLATILITY_RISK_SCALING",
+                True,
+                f"Elevated volatility (ATR ratio {volatility_atr_ratio:.2f}x) "
+                f"scaled risk to {vol_scale:.2f}x.",
+                observed=round(volatility_atr_ratio, 2),
+                threshold=self.limits.volatility_target_atr_ratio,
+            )
+
+        port_mult = max(0.0, min(1.0, float(portfolio_risk_multiplier)))
+        if port_mult <= 0.0:
+            record(
+                "PORTFOLIO_RISK_BUDGET_EXHAUSTED",
+                False,
+                "Portfolio allocation engine exhausted risk budget for this strategy/instrument.",
+                observed=port_mult,
+                threshold=0.01,
+            )
+        elif port_mult < 1.0:
+            record(
+                "PORTFOLIO_RISK_BUDGET_SCALING",
+                True,
+                f"Portfolio allocation engine scaled risk budget to {port_mult:.2f}x.",
+                observed=port_mult,
+                threshold=1.0,
+            )
+
         effective_per_trade_risk_pct = round(
-            throttle_snap.effective_risk_pct * max(0.0, min(1.0, float(session_risk_multiplier))),
+            throttle_snap.effective_risk_pct
+            * max(0.0, min(1.0, float(session_risk_multiplier)))
+            * vol_scale
+            * port_mult,
             4,
         )
         record(
@@ -843,8 +1005,6 @@ class RiskEngine:
         )
 
         if approved:
-            self._seen_client_order_ids.add(order.client_order_id)
-            self._last_trade_by_symbol_side[cooldown_key] = ref_now
-            self._issued_approvals[approval.approval_id] = approval
+            self._remember_order_and_approval(order.client_order_id, cooldown_key, ref_now, approval)
 
         return approval

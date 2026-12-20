@@ -25,6 +25,7 @@ class BrokerExecutionQuote(BaseModel):
     estimated_spread_pips: float
     commission_pips_equivalent: float
     observed_slippage_pips: float
+    slippage_cost_basis: str = "estimated_catalog"  # "observed_broker" | "estimated_catalog"
     all_in_cost_pips: float
     all_in_cost_usd_per_lot: float
     overnight_swap_drag_usd_per_lot: float
@@ -107,12 +108,16 @@ class SmartBrokerXRayRouter:
             broker_samples = self._observed_slippage_by_broker.get(prof.broker_type)
             if broker_samples:
                 obs_slip = round(sum(broker_samples) / len(broker_samples), 3)
+                slip_basis = "observed_broker"
             elif prof.tier == "Tier-1 ECN / Raw":
                 obs_slip = 0.14
+                slip_basis = "estimated_catalog"
             elif prof.tier == "Direct API":
                 obs_slip = 0.18
+                slip_basis = "estimated_catalog"
             else:
                 obs_slip = 0.26
+                slip_basis = "estimated_catalog"
 
             all_in_pips = round(est_spread + comm_pips + obs_slip, 3)
             all_in_usd = round(all_in_pips * pip_val, 2)
@@ -124,6 +129,7 @@ class SmartBrokerXRayRouter:
                     "est_spread": est_spread,
                     "comm_pips": comm_pips,
                     "obs_slip": obs_slip,
+                    "slip_basis": slip_basis,
                     "all_in_pips": all_in_pips,
                     "all_in_usd": all_in_usd,
                     "swap_drag": swap_drag,
@@ -155,6 +161,7 @@ class SmartBrokerXRayRouter:
                     estimated_spread_pips=r["est_spread"],
                     commission_pips_equivalent=r["comm_pips"],
                     observed_slippage_pips=r["obs_slip"],
+                    slippage_cost_basis=r["slip_basis"],
                     all_in_cost_pips=r["all_in_pips"],
                     all_in_cost_usd_per_lot=r["all_in_usd"],
                     overnight_swap_drag_usd_per_lot=r["swap_drag"],

@@ -35,7 +35,10 @@ class AutonomyModeUpdateRequest(BaseModel):
 
 class EmergencyStopRequest(BaseModel):
     reason: str = Field(min_length=3, max_length=255)
-    flatten_positions: bool = True
+    # Safe default: never liquidate open positions automatically unless explicitly requested
+    flatten_positions: bool = False
+    scope: Literal["workspace", "symbol", "strategy", "desk"] = "workspace"
+    scope_target: str | None = Field(default=None, max_length=64)
 
 
 class ResetHaltRequest(BaseModel):
@@ -51,6 +54,7 @@ class DisableNewTradesRequest(BaseModel):
 class RiskLimitsUpdateRequest(BaseModel):
     max_per_trade_pct: float | None = Field(default=None, gt=0.0, le=5.0)
     max_daily_loss_pct: float | None = Field(default=None, gt=0.0, le=15.0)
+    max_weekly_loss_pct: float | None = Field(default=None, gt=0.0, le=25.0)
     max_drawdown_pct: float | None = Field(default=None, gt=0.0, le=30.0)
     max_exposure_pct: float | None = Field(default=None, gt=0.0, le=100.0)
     max_single_instrument_exposure_pct: float | None = Field(default=None, gt=0.0, le=50.0)
@@ -77,6 +81,8 @@ class RiskLimitsUpdateRequest(BaseModel):
     loss_streak_pause_minutes: int | None = Field(default=None, ge=0, le=1440)
     max_spread_to_sl_ratio: float | None = Field(default=None, ge=0.05, le=1.0)
     rollover_guard_enabled: bool | None = None
+    market_hours_guard_enabled: bool | None = None
+    volatility_scaling_enabled: bool | None = None
     enforce_margin_sufficiency: bool | None = None
     max_slippage_warning_pips: float | None = Field(default=None, gt=0.1, le=20.0)
 

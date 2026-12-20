@@ -139,23 +139,33 @@ def emergency_stop(
     db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
     rt = _get_runtime(request, workspace, db=db)
-    result = rt.execution_engine.trigger_emergency_stop(
-        reason=body.reason,
-        actor=user.email,
-        flatten_positions=body.flatten_positions,
-    )
-    if workspace.risk_config is not None:
+    with rt.lock:
+        result = rt.execution_engine.trigger_emergency_stop(
+            reason=body.reason,
+            actor=user.email,
+            flatten_positions=body.flatten_positions,
+            scope=body.scope,
+            scope_target=body.scope_target,
+        )
+        if body.scope == "workspace":
+            rt.bot_orchestrator.config.enabled = False
+    mgr = request.app.state.runtime_manager
+    for closed_pid in result.get("closed_position_ids") or []:
+        mgr.record_close_outcome(db, rt, workspace, position_id=closed_pid)
+    if body.scope == "workspace" and workspace.risk_config is not None:
         workspace.risk_config.emergency_stop_active = True
         workspace.risk_config.emergency_stop_reason = body.reason
         workspace.risk_config.new_trades_disabled = True
         db.commit()
+    mgr.persist_broker_state(db, rt)
+    mgr.persist_intelligence_state(db, rt)
 
     request.app.state.notifications.emit(
         workspace_id=workspace.id,
         severity="critical",
         category="risk",
         title="Emergency Stop Engaged",
-        message=f"Trading halted by {user.email}: {body.reason}",
+        message=f"Trading halted ({body.scope}) by {user.email}: {body.reason}",
         metadata=result,
     )
     record_security_audit(

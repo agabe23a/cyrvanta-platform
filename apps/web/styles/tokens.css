@@ -1,13 +1,12 @@
-/* CYRVANTA Design System Tokens — Derived from docs/design/design-system.md
- * Full screen styling intentionally deferred pending Product Owner approval
- * of docs/design/screen-specifications.md.
- */
+/* CYRVANTA Design System Tokens — Liquid Glassmorphism & Institutional Motion */
 
 :root {
-  --cy-bg-primary: #071426;
-  --cy-bg-surface: #0d1e36;
-  --cy-bg-surface-elevated: #132947;
-  --cy-border-subtle: #1e3a5f;
+  --cy-bg-primary: #050e1d;
+  --cy-bg-surface: rgba(11, 25, 48, 0.62);
+  --cy-bg-surface-elevated: rgba(17, 37, 68, 0.66);
+  --cy-border-subtle: rgba(125, 185, 255, 0.16);
+  --cy-glass-highlight: rgba(255, 255, 255, 0.13);
+  --cy-glass-blur: blur(22px) saturate(165%);
 
   --cy-brand-blue: #1e6bf1;
   --cy-accent-cyan: #00d5eb;
@@ -17,16 +16,16 @@
   --cy-warning: #f59e0b;
 
   --cy-text-primary: #f8fafc;
-  --cy-text-secondary: #94a3b8;
+  --cy-text-secondary: #9fb3cc;
   --cy-text-muted: #64748b;
 
   --cy-font-sans: "Inter", system-ui, -apple-system, sans-serif;
   --cy-font-display: "Manrope", "Inter", system-ui, sans-serif;
   --cy-font-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
 
-  --cy-radius-sm: 8px;
-  --cy-radius-md: 10px;
-  --cy-radius-lg: 14px;
+  --cy-radius-sm: 10px;
+  --cy-radius-md: 12px;
+  --cy-radius-lg: 18px;
   --cy-radius-full: 9999px;
 }
 

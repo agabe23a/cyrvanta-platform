@@ -32,6 +32,7 @@ from backend.database.runtime_store import (
     load_shadow_playbook_state,
     load_simulated_broker_state,
     load_specialist_desks_state,
+    record_risk_watermark_close,
     save_adaptive_learner_state,
     save_hybrid_copilot_state,
     save_live_closed_trade,
@@ -40,6 +41,7 @@ from backend.database.runtime_store import (
     save_shadow_playbook_state,
     save_simulated_broker_state,
     save_specialist_desks_state,
+    sync_risk_watermark,
 )
 from shared.constants.markets import (
     ALL_GLOBAL_INSTRUMENTS,
@@ -95,7 +97,7 @@ from trading.market_data.fx_rates import (
     FrankfurterProvider,
     FXConverterRouter,
 )
-from trading.market_data.historical import generate_synthetic_eurusd_m15
+from trading.market_data.historical import generate_synthetic_bars_for_symbol
 from trading.market_data.providers import (
     AlphaVantageProvider,
     BaseExternalMarketProvider,
@@ -105,7 +107,9 @@ from trading.market_data.providers import (
     TwelveDataProvider,
 )
 from trading.market_data.symbol_mapper import BrokerSymbolMapper
+from trading.market_data.validator import DataValidator
 from trading.news_intelligence.service import NewsIntelligenceService
+from trading.portfolio.allocator import PortfolioAllocationEngine
 from trading.portfolio.manager import PortfolioManager
 from trading.risk_engine.correlation_shield import CrossAssetCorrelationShield
 from trading.risk_engine.custom_guardrails import CustomGuardrailEvaluator
@@ -161,6 +165,8 @@ class WorkspaceRuntime:
     broker: BrokerAdapter
     symbol_mapper: BrokerSymbolMapper
     portfolio: PortfolioManager
+    portfolio_allocator: PortfolioAllocationEngine
+    data_validator: DataValidator
     risk_engine: RiskEngine
     execution_engine: ExecutionEngine
     position_manager: LivePositionManager
@@ -208,9 +214,14 @@ class WorkspaceRuntime:
         return list(self.closed_trades)
 
     def get_equity_baseline(self, fallback: float = 10_000.0) -> float:
+        """Compute true starting capital (excluding already-realized PnL) to avoid double counting."""
         try:
             acct = self.broker.get_account_snapshot(workspace_id=self.workspace_id)
             if acct.balance_usd > 0:
+                realized_sum = sum(t.net_pnl_usd for t in self.get_closed_trades())
+                inferred_initial = round(float(acct.balance_usd) - realized_sum, 2)
+                if inferred_initial > 0:
+                    return inferred_initial
                 return float(acct.balance_usd)
         except Exception as exc:
             logger.debug("Using fallback equity baseline for %s: %s", self.workspace_id, exc)
@@ -282,15 +293,23 @@ class WorkspaceRuntime:
                     retryable=True,
                 )
 
-        bars = generate_synthetic_eurusd_m15(num_bars=num_bars, seed=seed)
+        bars = generate_synthetic_bars_for_symbol(sym, num_bars=num_bars, seed=seed)
         return bars, "synthetic_reference", True
 
 
 class TradingRuntimeManager:
     """Manages tenant-isolated trading runtimes keyed by workspace_id with shared API quota routers."""
 
-    def __init__(self, settings: Settings) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        *,
+        observatory: Any | None = None,
+        session_factory: Any | None = None,
+    ) -> None:
         self._settings = settings
+        self._observatory = observatory
+        self._session_factory = session_factory
         self._runtimes: dict[str, WorkspaceRuntime] = {}
         # Share external market-data & FX-rate quota routers across workspaces to protect free quotas
         self.shared_market_router = self._create_market_data_router()
@@ -565,6 +584,17 @@ class TradingRuntimeManager:
             runtime.alert_engine._alerts[alert.alert_id] = alert
         runtime.guardrails.load_rules(load_guardrail_rows(db, ws_id))
         hydrate_passport_ledger(db, ws_id, runtime.passport_ledger)
+        # Restore persisted client_order_ids so duplicate-order idempotency survives restarts
+        persisted_cids = list(
+            db.scalars(
+                select(TradeOrderModel.client_order_id)
+                .where(TradeOrderModel.workspace_id == ws_id)
+                .order_by(TradeOrderModel.created_at.desc())
+                .limit(2000)
+            ).all()
+        )
+        if persisted_cids:
+            runtime.risk_engine.hydrate_seen_order_ids(list(reversed(persisted_cids)))
         seen_trade_ids = {t.trade_id for t in runtime.closed_trades}
         for ct in load_live_closed_trades(db, ws_id):
             if ct.trade_id not in seen_trade_ids:
@@ -748,7 +778,19 @@ class TradingRuntimeManager:
         self.persist_broker_state(db, rt)
         last_closed: ClosedTrade | None = None
         if isinstance(rt.broker, SimulatedDemoBrokerAdapter) and rt.broker.closed_trades:
-            last_closed = rt.broker.closed_trades[-1]
+            # Match by position's recorded client_order_id or fall back cleanly without duplicating
+            popped = rt.execution_engine.pop_closed_trade(position_id)
+            if popped is not None:
+                last_closed = next(
+                    (
+                        t
+                        for t in reversed(rt.broker.closed_trades)
+                        if t.client_order_id == popped.client_order_id
+                    ),
+                    popped,
+                )
+            else:
+                last_closed = rt.broker.closed_trades[-1]
         else:
             last_closed = rt.execution_engine.pop_closed_trade(position_id)
             if last_closed is not None:
@@ -778,6 +820,14 @@ class TradingRuntimeManager:
                 current_drawdown_pct=drawdown_pct,
                 environment=env,
             )
+            try:
+                acct_eq = acct.equity_usd if "acct" in locals() and acct is not None else 0.0
+                if acct_eq > 0:
+                    record_risk_watermark_close(
+                        db, workspace.id, env.value, last_closed.net_pnl_usd, acct_eq
+                    )
+            except Exception as exc:
+                logger.debug("Watermark close update skipped for %s: %s", workspace.id, exc)
             rt.adaptive_learner.record_trade_outcome(
                 symbol=last_closed.symbol,
                 strategy_id=last_closed.strategy_id,
@@ -850,6 +900,12 @@ class TradingRuntimeManager:
                 current_drawdown_pct=drawdown_pct,
                 environment=env,
             )
+            try:
+                acct_eq = acct.equity_usd if "acct" in locals() and acct is not None else 0.0
+                if acct_eq > 0:
+                    record_risk_watermark_close(db, workspace.id, env.value, ct.net_pnl_usd, acct_eq)
+            except Exception as exc:
+                logger.debug("Watermark external sync update skipped: %s", exc)
             rt.adaptive_learner.record_trade_outcome(
                 symbol=ct.symbol,
                 strategy_id=ct.strategy_id,
@@ -894,9 +950,14 @@ class TradingRuntimeManager:
             RiskLimits(
                 max_per_trade_pct=risk_config.max_per_trade_pct,
                 max_daily_loss_pct=risk_config.max_daily_loss_pct,
+                max_weekly_loss_pct=getattr(risk_config, "max_weekly_loss_pct", 6.0),
                 max_drawdown_pct=risk_config.max_drawdown_pct,
                 max_exposure_pct=risk_config.max_exposure_pct,
                 max_single_instrument_exposure_pct=risk_config.max_single_instrument_exposure_pct,
+                max_currency_concentration_pct=getattr(risk_config, "max_currency_concentration_pct", 25.0),
+                max_strategy_exposure_pct=getattr(risk_config, "max_strategy_exposure_pct", 25.0),
+                max_correlation_threshold=getattr(risk_config, "max_correlation_threshold", 0.80),
+                leverage=getattr(risk_config, "leverage", 30.0),
                 max_open_positions=risk_config.max_open_positions,
                 max_position_lots=risk_config.max_position_lots,
                 min_risk_reward=risk_config.min_risk_reward,
@@ -912,8 +973,13 @@ class TradingRuntimeManager:
                 max_total_open_risk_pct=risk_config.max_total_open_risk_pct,
                 max_consecutive_losses=risk_config.max_consecutive_losses,
                 loss_streak_pause_minutes=risk_config.loss_streak_pause_minutes,
+                economic_blackout_enabled=bool(getattr(risk_config, "economic_blackout_enabled", True)),
+                economic_pre_event_minutes=int(getattr(risk_config, "economic_pre_event_minutes", 15)),
+                economic_post_event_minutes=int(getattr(risk_config, "economic_post_event_minutes", 15)),
                 max_spread_to_sl_ratio=getattr(risk_config, "max_spread_to_sl_ratio", 0.45),
                 rollover_guard_enabled=bool(getattr(risk_config, "rollover_guard_enabled", False)),
+                market_hours_guard_enabled=bool(getattr(risk_config, "market_hours_guard_enabled", False)),
+                volatility_scaling_enabled=bool(getattr(risk_config, "volatility_scaling_enabled", False)),
                 enforce_margin_sufficiency=bool(getattr(risk_config, "enforce_margin_sufficiency", True)),
                 max_slippage_warning_pips=getattr(risk_config, "max_slippage_warning_pips", 2.0),
                 allow_live_trading=self._settings.allow_live_trading,
@@ -948,29 +1014,44 @@ class TradingRuntimeManager:
             symbol_mapper = BrokerSymbolMapper(available_symbols=list(ALL_GLOBAL_INSTRUMENTS))
 
         portfolio = PortfolioManager(leverage=limits.leverage)
+        portfolio_allocator = PortfolioAllocationEngine()
+        data_validator = DataValidator(
+            max_data_age_seconds=limits.max_data_age_seconds,
+            max_spread_pips=limits.max_spread_pips,
+        )
         risk_engine = RiskEngine(limits=limits, kill_switch=kill_switch)
         audit_ledger = TradeAuditLedger()
         session_shield = SessionLiquidityShield()
+        calendar_service = EconomicCalendarService(
+            provider=self._create_calendar_provider(),
+            pre_event_blackout_minutes=limits.economic_pre_event_minutes,
+            post_event_blackout_minutes=limits.economic_post_event_minutes,
+        )
+        correlation_shield = CrossAssetCorrelationShield()
+        guardrails = CustomGuardrailEvaluator()
+        intelligence = MarketIntelligenceEngine()
         execution_engine = ExecutionEngine(
             broker=broker,
             risk_engine=risk_engine,
             portfolio=portfolio,
             audit_ledger=audit_ledger,
             session_shield=session_shield,
+            calendar_service=calendar_service,
+            correlation_shield=correlation_shield,
+            guardrails=guardrails,
+            fx_converter=self.shared_fx_converter,
+            data_validator=data_validator,
+            portfolio_allocator=portfolio_allocator,
+            intelligence=intelligence,
+            observatory=self._observatory,
         )
         registry = StrategyRegistry()
         coordinator = StrategyCoordinator(registry)
-        intelligence = MarketIntelligenceEngine()
         radar = CyrvantaRadar(
             broker=broker,
             symbol_mapper=symbol_mapper,
             coordinator=coordinator,
             intelligence=intelligence,
-        )
-        calendar_service = EconomicCalendarService(
-            provider=self._create_calendar_provider(),
-            pre_event_blackout_minutes=limits.economic_pre_event_minutes,
-            post_event_blackout_minutes=limits.economic_post_event_minutes,
         )
         news_service = NewsIntelligenceService(finnhub_api_key=self._settings.finnhub_api_key)
         ai_analyst = AIMarketAnalyst()
@@ -999,6 +1080,8 @@ class TradingRuntimeManager:
             broker=broker,
             symbol_mapper=symbol_mapper,
             portfolio=portfolio,
+            portfolio_allocator=portfolio_allocator,
+            data_validator=data_validator,
             risk_engine=risk_engine,
             execution_engine=execution_engine,
             position_manager=position_manager,
@@ -1016,14 +1099,14 @@ class TradingRuntimeManager:
             market_data_router=self.shared_market_router,
             fx_converter=self.shared_fx_converter,
             fred_adapter=self.shared_fred,
-            passport_ledger=VerifiedPassportLedger(),
+            passport_ledger=VerifiedPassportLedger(signing_key=self._settings.encryption_key),
             meta_allocator=RegimeAdaptiveMetaAllocator(),
             devils_advocate=DevilsAdvocateEngine(),
-            guardrails=CustomGuardrailEvaluator(),
+            guardrails=guardrails,
             monte_carlo=MonteCarloSurvivalSimulator(),
             walk_forward=WalkForwardValidator(risk_limits=limits),
             broker_xray=SmartBrokerXRayRouter(),
-            correlation_shield=CrossAssetCorrelationShield(),
+            correlation_shield=correlation_shield,
             trade_autopsy=TradeAutopsyEngine(),
             adaptive_learner=adaptive_learner,
             voting_engine=voting_engine,
@@ -1035,6 +1118,17 @@ class TradingRuntimeManager:
             macro_shock=MacroShockSimulator(),
         )
         runtime.radar.bar_fetcher = lambda sym, tf, lim: runtime.get_bars_resilient(sym, tf, limit=lim)
+        runtime.execution_engine.bar_fetcher = lambda sym, tf, lim: runtime.get_bars_resilient(
+            sym, tf, limit=lim
+        )
+        if self._session_factory is not None:
+            sf = self._session_factory
+
+            def _enrich_account(ws_key: str, acct_snap: Any) -> Any:
+                with sf() as s:
+                    return sync_risk_watermark(s, ws_key, acct_snap)
+
+            runtime.execution_engine.account_enricher = _enrich_account
         if db is not None:
             self.hydrate_runtime(db, runtime)
         self._runtimes[workspace.id] = runtime

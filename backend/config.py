@@ -147,9 +147,9 @@ class Settings(BaseSettings):
                 raise ConfigurationError(
                     "Production mode requires a securely generated CYRVANTA_JWT_SECRET_KEY."
                 )
-            if "REPLACE_WITH" in self.encryption_key:
+            if self.encryption_key == _DEFAULT_DEV_FERNET or "REPLACE_WITH" in self.encryption_key:
                 raise ConfigurationError(
-                    "Production mode requires a securely generated CYRVANTA_ENCRYPTION_KEY."
+                    "Production mode requires a persistent, securely generated CYRVANTA_ENCRYPTION_KEY."
                 )
         # Validate Fernet key format early
         try:

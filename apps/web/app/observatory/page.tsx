@@ -3,7 +3,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
-import { CyrvantaLoader } from "@/components/motion/CyrvantaLoader";
+import { CyrvantaWorkspaceSkeleton } from "@/components/motion/CyrvantaLoader";
 import { cyrvantaApi } from "@/services/apiClient";
 import { useAuth } from "@/hooks/useAuth";
 
@@ -40,7 +40,7 @@ export default function ObservatoryPage() {
       subtitle="Verified live infrastructure health, DB/API latency, data freshness & alerts — never unverified"
     >
       {loading && !obs ? (
-        <div className="cy-card"><CyrvantaLoader label="Probing database health, broker connectivity, API P95 latency & 24/7 daemon..." /></div>
+        <CyrvantaWorkspaceSkeleton label="Probing database health, broker connectivity, API P95 latency & 24/7 daemon..." />
       ) : (
         <>
       <div className="cy-card" style={{ marginBottom: 16 }}>

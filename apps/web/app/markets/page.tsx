@@ -4,7 +4,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { CalendarDays, Newspaper, Landmark } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
-import { CyrvantaLoader } from "@/components/motion/CyrvantaLoader";
+import { CyrvantaWorkspaceSkeleton } from "@/components/motion/CyrvantaLoader";
 import { cyrvantaApi } from "@/services/apiClient";
 import { useAuth } from "@/hooks/useAuth";
 import { useUrlParam } from "@/hooks/useUrlParam";
@@ -112,7 +112,7 @@ export default function MarketsPage() {
       )}
 
       {loading && !sessions ? (
-        <div className="cy-card"><CyrvantaLoader label="Computing global FX sessions, currency strength, heatmap, correlations & FRED macro..." /></div>
+        <CyrvantaWorkspaceSkeleton label="Computing global FX sessions, currency strength, heatmap, correlations & FRED macro..." />
       ) : (
         <>
       {/* Federal Reserve Economic Data (FRED) Official US Macro Strip */}

@@ -1,11 +1,17 @@
 "use client";
 
 import React, { useState } from "react";
+import dynamic from "next/dynamic";
 import { Send, ShieldCheck } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
-import { AIAnalystVisualizer } from "@/components/motion/AIAnalystVisualizer";
+import { CyrvantaSkeleton } from "@/components/motion/CyrvantaLoader";
 import { cyrvantaApi } from "@/services/apiClient";
 import { useAuth } from "@/hooks/useAuth";
+
+const AIAnalystVisualizer = dynamic(
+  () => import("@/components/motion/AIAnalystVisualizer").then((m) => m.AIAnalystVisualizer),
+  { ssr: false, loading: () => <CyrvantaSkeleton height={160} /> },
+);
 
 const QUICK_PROMPTS = [
   "Explain current EURUSD market conditions and regime",

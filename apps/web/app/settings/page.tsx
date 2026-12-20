@@ -23,7 +23,7 @@ import {
 } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
 import { PolicyReader } from "@/components/common/PolicyReader";
-import { CyrvantaLoader } from "@/components/motion/CyrvantaLoader";
+import { CyrvantaWorkspaceSkeleton } from "@/components/motion/CyrvantaLoader";
 import { useToast } from "@/components/common/ToastProvider";
 import { cyrvantaApi } from "@/services/apiClient";
 import { useAuth } from "@/hooks/useAuth";
@@ -278,9 +278,7 @@ export default function SettingsHubPage() {
       )}
 
       {loading && tab !== "legal" ? (
-        <div className="cy-card">
-          <CyrvantaLoader label="Loading broker profiles, API quota health, 24/7 daemon & workspace configuration..." />
-        </div>
+        <CyrvantaWorkspaceSkeleton label="Loading broker profiles, API quota health, 24/7 daemon & workspace configuration..." />
       ) : null}
 
       {/* TAB 1: TOP GLOBAL BROKERS, ONE-CLICK SYMBOL IMPORT & BROKER X-RAY */}
@@ -549,11 +547,10 @@ export default function SettingsHubPage() {
               )}
 
               <div className="cy-card-elevated" style={{ fontSize: 12, lineHeight: 1.55, color: "var(--cy-text-secondary)" }}>
-                <strong style={{ color: "#00D5EB" }}>Running MT5 on Ubuntu Linux (No Windows PC)?</strong>{" "}
-                Launch the isolated Docker MT5 bridge in one command:{" "}
-                <code>./scripts/ubuntu_mt5_docker.sh</code> — then open{" "}
-                <code>http://127.0.0.1:6080</code> to sign into your broker (e.g.{" "}
-                <code>XMGlobal-MT5 6</code>) and click <strong>Test Connection</strong>.
+                <strong style={{ color: "#00D5EB" }}>Windows MetaTrader 5 (Demo OR Real Account):</strong>{" "}
+                Run <code>scripts\mt5_windows_connector.bat</code> (or add <code>--live</code> for Real MT5 accounts),
+                keep MT5 open with <strong>Algo Trading</strong> enabled, and save your required Account ID, Password &amp; Server above.
+                On Ubuntu Linux use <code>./scripts/ubuntu_mt5_docker.sh</code>.
               </div>
 
               <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, cursor: "pointer" }}>
@@ -570,6 +567,13 @@ export default function SettingsHubPage() {
                 className={`cy-btn ${brokerEnv === "live" ? "cy-btn-danger" : "cy-btn-primary"}`}
                 onClick={async () => {
                   if (!token || !activeWorkspace) return;
+                  if (brokerType !== "simulated_demo" && (!mt5Login.trim() || !mt5Password.trim() || !serverName.trim())) {
+                    notify(
+                      `Account ID / Login, Password / API Token, and Broker Server are strictly required for ${brokerEnv.toUpperCase()} accounts.`,
+                      "err",
+                    );
+                    return;
+                  }
                   try {
                     const resolvedType = resolveBrokerAdapterId(brokerType, brokerEnv);
                     await cyrvantaApi.addBroker(token, activeWorkspace.id, {

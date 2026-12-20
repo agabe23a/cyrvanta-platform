@@ -49,6 +49,24 @@ class TradingEnvironment(StrEnum):
     LIVE = "live"
 
 
+class OperatingMode(StrEnum):
+    """Explicit business & regulatory operating model separation (Foundation 12)."""
+
+    PAPER_DEMO = "paper_demo"
+    PROPRIETARY_INTERNAL = "proprietary_internal"
+    EXTERNAL_CLIENT_MANAGED = "external_client_managed"
+
+
+class ExecutionSource(StrEnum):
+    """Explicit separation of performance & trade provenance (Foundation 4 & 9)."""
+
+    LIVE_BROKER = "live_broker"
+    PAPER_BROKER = "paper_broker"
+    SIMULATED_DEMO = "simulated_demo"
+    BACKTEST_HISTORICAL = "backtest_historical"
+    BACKTEST_SYNTHETIC = "backtest_synthetic"
+
+
 class AutonomyMode(StrEnum):
     MANUAL = "manual"
     ASSISTED = "assisted"

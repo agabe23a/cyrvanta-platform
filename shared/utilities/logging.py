@@ -23,16 +23,18 @@ SENSITIVE_KEY_FRAGMENTS = (
 
 
 _URL_SECRET_RE = re.compile(
-    r"([?&](?:apikey|api_key|token|auth_token|auth-token|key|secret|password)=)([^&\s'\"]+)",
+    r"([?&](?:apikey|api_key|token|auth_token|auth-token|key|secret|password|c)=)([^&\s'\"]+)",
     re.IGNORECASE,
 )
+_TELEGRAM_BOT_PATH_RE = re.compile(r"(/bot)([^/\s'\"]+)(/)", re.IGNORECASE)
 
 
 def redact_secret_params(text: str) -> str:
-    """Redact API keys, tokens, and secrets embedded in HTTP error/URL strings."""
+    """Redact API keys, tokens, Telegram bot tokens, and secrets embedded in HTTP error/URL strings."""
     if not text:
         return text
-    return _URL_SECRET_RE.sub(r"\1***REDACTED***", str(text))
+    redacted = _URL_SECRET_RE.sub(r"\1***REDACTED***", str(text))
+    return _TELEGRAM_BOT_PATH_RE.sub(r"\1***REDACTED***\3", redacted)
 
 
 def scrub_sensitive_data(payload: Any) -> Any:
@@ -85,7 +87,7 @@ class JsonFormatter(logging.Formatter):
             "timestamp": datetime.fromtimestamp(record.created, tz=UTC).isoformat(),
             "level": record.levelname,
             "logger": record.name,
-            "message": record.getMessage(),
+            "message": redact_secret_params(record.getMessage()),
         }
         extras = {
             k: v for k, v in record.__dict__.items() if k not in self.STANDARD_ATTRS and not k.startswith("_")
@@ -93,7 +95,7 @@ class JsonFormatter(logging.Formatter):
         if extras:
             log_entry["context"] = scrub_sensitive_data(extras)
         if record.exc_info:
-            log_entry["exception"] = self.formatException(record.exc_info)
+            log_entry["exception"] = redact_secret_params(self.formatException(record.exc_info))
         return json.dumps(log_entry, default=str)
 
 

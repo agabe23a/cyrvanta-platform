@@ -3,7 +3,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { AppShell } from "@/components/layout/AppShell";
-import { CyrvantaLoader } from "@/components/motion/CyrvantaLoader";
+import { CyrvantaCardSkeleton } from "@/components/motion/CyrvantaLoader";
 import { cyrvantaApi } from "@/services/apiClient";
 import { useAuth } from "@/hooks/useAuth";
 
@@ -70,8 +70,8 @@ export default function AccountPage() {
       </div>
       {msg && <div className="cy-card-elevated" style={{ marginBottom: 14, borderColor: "#00D5EB", fontSize: 13 }}>{msg}</div>}
       {loading && (
-        <div className="cy-card" style={{ marginBottom: 16 }}>
-          <CyrvantaLoader label="Loading IAM profile, active sessions, encrypted demo brokers & plans..." />
+        <div style={{ marginBottom: 16 }}>
+          <CyrvantaCardSkeleton count={4} />
         </div>
       )}
 

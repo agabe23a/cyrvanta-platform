@@ -1,11 +1,16 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
+import dynamic from "next/dynamic";
 import { ShieldCheck, Trash2, SlidersHorizontal } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
-import { EmergencyStopPanel } from "@/components/risk/EmergencyStopPanel";
-import { CyrvantaLoader } from "@/components/motion/CyrvantaLoader";
+import { CyrvantaSkeleton, CyrvantaWorkspaceSkeleton } from "@/components/motion/CyrvantaLoader";
 import { useToast } from "@/components/common/ToastProvider";
+
+const EmergencyStopPanel = dynamic(
+  () => import("@/components/risk/EmergencyStopPanel").then((m) => m.EmergencyStopPanel),
+  { ssr: false, loading: () => <CyrvantaSkeleton height={110} /> },
+);
 import { cyrvantaApi } from "@/services/apiClient";
 import { useAuth } from "@/hooks/useAuth";
 
@@ -132,7 +137,7 @@ export default function RiskCentrePage() {
       {msg && <div className="cy-card-elevated" style={{ marginBottom: 14, borderColor: "#00D5EB", fontSize: 13 }}>{msg}</div>}
 
       {loading && !risk ? (
-        <div className="cy-card"><CyrvantaLoader label="Evaluating 20 server-side risk rules, prop-firm shield & correlation matrix..." /></div>
+        <CyrvantaWorkspaceSkeleton label="Evaluating 20 server-side risk rules, prop-firm shield & correlation matrix..." />
       ) : (
         <>
       {/* Automatic Drawdown Throttle (100% -> 40%) & Enhanced Guardrails Telemetry */}

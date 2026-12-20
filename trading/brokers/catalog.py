@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from shared.constants.markets import ALL_GLOBAL_INSTRUMENTS, get_instrument_spec
 
@@ -18,6 +18,7 @@ class BrokerProfile(BaseModel):
     tier: str  # "Tier-1 ECN / Raw" | "Global Multi-Asset" | "Direct API" | "Built-in Sandbox"
     connection_protocol: str  # MT5 Bridge | cTrader Open API | REST v20 | Client Portal | In-Process
     demo_servers: list[str]
+    live_servers: list[str] = Field(default_factory=list)
     account_types: list[str]
     typical_eurusd_spread_pips: float
     typical_xauusd_spread_pips: float
@@ -28,7 +29,7 @@ class BrokerProfile(BaseModel):
     supported_assets: list[str]
     estimated_instruments_count: int
     regulators: list[str]
-    demo_only_locked: bool = True
+    demo_only_locked: bool = False
     execution_supported: bool = True
     notes: str = ""
     default_endpoint_hint: str = ""
@@ -42,6 +43,7 @@ TOP_BROKER_DIRECTORY: list[BrokerProfile] = [
         tier="Tier-1 ECN / Raw",
         connection_protocol="MT5 Bridge / cTrader Open API",
         demo_servers=["ICMarketsSC-Demo", "ICMarketsEU-Demo", "ICMarketsAU-Demo01"],
+        live_servers=["ICMarketsSC-MT5", "ICMarketsSC-MT5-2", "ICMarketsEU-MT5", "ICMarketsAU-MT5"],
         account_types=["Raw Spread MT5", "Raw Spread cTrader", "Standard MT5"],
         typical_eurusd_spread_pips=0.1,
         typical_xauusd_spread_pips=0.8,
@@ -62,6 +64,7 @@ TOP_BROKER_DIRECTORY: list[BrokerProfile] = [
         tier="Tier-1 ECN / Raw",
         connection_protocol="MT5 Bridge / cTrader Open API",
         demo_servers=["Pepperstone-Demo", "PepperstoneUK-Demo", "PepperstoneEU-Demo"],
+        live_servers=["Pepperstone-MT5-Live01", "PepperstoneUK-Live", "PepperstoneEU-Live"],
         account_types=["Razor MT5", "Razor cTrader", "Standard MT5"],
         typical_eurusd_spread_pips=0.15,
         typical_xauusd_spread_pips=1.0,
@@ -82,6 +85,7 @@ TOP_BROKER_DIRECTORY: list[BrokerProfile] = [
         tier="Tier-1 ECN / Raw",
         connection_protocol="MT5 Bridge / cTrader Open API",
         demo_servers=["FPMarkets-Demo", "FPMarketsLLC-Demo", "FPMarketsEU-Demo"],
+        live_servers=["FPMarkets-Live", "FPMarketsLLC-Live", "FPMarketsEU-Live"],
         account_types=["Raw ECN MT5", "Raw cTrader", "Standard MT5"],
         typical_eurusd_spread_pips=0.15,
         typical_xauusd_spread_pips=1.1,
@@ -102,6 +106,7 @@ TOP_BROKER_DIRECTORY: list[BrokerProfile] = [
         tier="Tier-1 ECN / Raw",
         connection_protocol="MT5 Bridge",
         demo_servers=["Tickmill-Demo", "TickmillUK-Demo", "TickmillEU-Demo"],
+        live_servers=["Tickmill-Live", "TickmillUK-Live", "TickmillEU-Live"],
         account_types=["Raw MT5", "Classic MT5", "VIP Raw"],
         typical_eurusd_spread_pips=0.15,
         typical_xauusd_spread_pips=1.1,
@@ -122,6 +127,7 @@ TOP_BROKER_DIRECTORY: list[BrokerProfile] = [
         tier="Global Multi-Asset",
         connection_protocol="MT5 Bridge",
         demo_servers=["XMGlobal-MT5", "XMGlobal-MT5 2", "XMGlobal-MT5 3", "XMTrading-MT5"],
+        live_servers=["XMGlobal-MT5 4", "XMGlobal-MT5 6", "XMGlobal-MT5 7", "XMTrading-MT5 2"],
         account_types=["Ultra Low Micro", "Ultra Low Standard", "Standard MT5", "Micro MT5"],
         typical_eurusd_spread_pips=0.8,
         typical_xauusd_spread_pips=1.8,
@@ -142,6 +148,7 @@ TOP_BROKER_DIRECTORY: list[BrokerProfile] = [
         tier="Global Multi-Asset",
         connection_protocol="MT5 Bridge",
         demo_servers=["HFMarketsGlobal-Demo", "HFMarketsSV-Demo", "HFMarketsEU-Demo"],
+        live_servers=["HFMarketsGlobal-Live", "HFMarketsSV-Live", "HFMarketsEU-Live"],
         account_types=["Zero Spread MT5", "Pro MT5", "Cent MT5", "Premium MT5"],
         typical_eurusd_spread_pips=0.2,
         typical_xauusd_spread_pips=1.4,
@@ -162,6 +169,7 @@ TOP_BROKER_DIRECTORY: list[BrokerProfile] = [
         tier="Direct API",
         connection_protocol="REST v20",
         demo_servers=["api-fxpractice.oanda.com"],
+        live_servers=["api-fxtrade.oanda.com"],
         account_types=["v20 Practice (Zero Minimum Units)"],
         typical_eurusd_spread_pips=1.1,
         typical_xauusd_spread_pips=2.4,
@@ -195,6 +203,7 @@ TOP_BROKER_DIRECTORY: list[BrokerProfile] = [
         estimated_instruments_count=112,
         regulators=["Broker-Dependent (FCA/ASIC/CySEC)"],
         execution_supported=False,
+        demo_only_locked=True,
         default_endpoint_hint="https://openapi.ctrader.com",
         notes=(
             "OAuth2/gateway connectivity & reachability probe. For automated order execution, "
@@ -219,6 +228,7 @@ TOP_BROKER_DIRECTORY: list[BrokerProfile] = [
         estimated_instruments_count=112,
         regulators=["SEC/FINRA", "FCA", "MAS", "ASIC"],
         execution_supported=False,
+        demo_only_locked=True,
         default_endpoint_hint="https://127.0.0.1:5000/v1/api",
         notes=(
             "Client Portal authentication probe. Automated CYRVANTA execution currently routes "
@@ -232,7 +242,8 @@ TOP_BROKER_DIRECTORY: list[BrokerProfile] = [
         tier="Global Multi-Asset",
         connection_protocol="MT5 Bridge",
         demo_servers=["Any Broker MT5 Demo Server"],
-        account_types=["Any MT5 Demo Account"],
+        live_servers=["Any Broker MT5 Live Server"],
+        account_types=["Any MT5 Demo or Live Account"],
         typical_eurusd_spread_pips=0.6,
         typical_xauusd_spread_pips=1.6,
         commission_per_lot_round_turn_usd=5.0,
@@ -252,7 +263,8 @@ TOP_BROKER_DIRECTORY: list[BrokerProfile] = [
         tier="Cloud API",
         connection_protocol="MetaAPI REST",
         demo_servers=["mt-client-api-v1.new-york.agiliumtrade.ai"],
-        account_types=["Any Broker MT5 Demo (Cloud Hosted — Zero Local Setup)"],
+        live_servers=["mt-client-api-v1.new-york.agiliumtrade.ai"],
+        account_types=["Any Broker MT5 Demo or Live (Cloud Hosted — Zero Local Setup)"],
         typical_eurusd_spread_pips=0.5,
         typical_xauusd_spread_pips=1.5,
         commission_per_lot_round_turn_usd=5.0,
@@ -285,6 +297,7 @@ TOP_BROKER_DIRECTORY: list[BrokerProfile] = [
         supported_assets=["All 112 Global Instruments (FX, Metals, Indices, Crypto)"],
         estimated_instruments_count=112,
         regulators=["Internal Demo Sandbox (Non-Custodial)"],
+        demo_only_locked=True,
         default_endpoint_hint="in-process",
         notes="Zero-setup deterministic demo engine persisted in SQLAlchemy across restarts.",
     ),

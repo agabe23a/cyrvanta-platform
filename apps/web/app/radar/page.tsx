@@ -5,11 +5,11 @@ import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 import { Scissors, Layers } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
-import { CyrvantaLoader } from "@/components/motion/CyrvantaLoader";
+import { CyrvantaTableSkeleton } from "@/components/motion/CyrvantaLoader";
 
 const CyrvantaRadarWidget = dynamic(
   () => import("@/components/radar/CyrvantaRadarWidget").then((m) => m.CyrvantaRadarWidget),
-  { ssr: false, loading: () => <CyrvantaLoader label="Initializing CYRVANTA Radar scanner..." /> },
+  { ssr: false, loading: () => <CyrvantaTableSkeleton rows={6} /> },
 );
 import { useToast } from "@/components/common/ToastProvider";
 import { cyrvantaApi } from "@/services/apiClient";
@@ -143,9 +143,7 @@ export default function RadarPage() {
       )}
 
       {loading && !scan ? (
-        <div className="cy-card">
-          <CyrvantaLoader label="Scanning global instruments across institutional strategy engines & calculating weighted confluence..." />
-        </div>
+        <CyrvantaTableSkeleton rows={7} />
       ) : (
         <CyrvantaRadarWidget
           scanData={scan}

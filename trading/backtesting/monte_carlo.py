@@ -27,7 +27,9 @@ class MonteCarloSurvivalReport(BaseModel):
     num_simulations: int
     trades_per_path: int
     source_sample_trades: int
-    data_basis: str  # "empirical_oos_trades" | "parametric_fallback"
+    data_basis: str  # "empirical_oos_trades" | "insufficient_sample"
+    is_statistically_sufficient: bool = False
+    sample_warning: str | None = None
     daily_loss_limit_pct: float
     max_drawdown_limit_pct: float
     profit_target_pct: float
@@ -75,34 +77,78 @@ class MonteCarloSurvivalSimulator:
         num_sims = max(100, min(2500, num_simulations))
         horizon = max(20, min(250, trades_per_path))
 
-        # Build empirical return distribution (% of equity per trade) from real backtest trades
-        if len(source_trades) >= 5:
-            data_basis = "empirical_oos_trades"
-            base_cap = max(10.0, initial_capital_usd)
-            pct_returns = np.array(
-                [
-                    (
-                        t.net_pnl_usd
-                        - abs(t.commission_usd + t.slippage_pips * 0.5)
-                        * max(0.0, slippage_stress_multiplier - 1.0)
-                    )
-                    / base_cap
-                    for t in source_trades
-                ],
-                dtype=float,
+        # Store equity trajectories at 12 evenly spaced checkpoints for clean fan chart
+        sample_steps = sorted(set(np.linspace(0, horizon, num=13, dtype=int).tolist()))
+
+        # Foundation 1 & 4: NEVER manufacture empirical survival statistics when trade count is insufficient
+        if len(source_trades) < 5:
+            flat_fan = [
+                MonteCarloCurvePoint(
+                    trade_step=step_val,
+                    p5_equity=round(initial_capital_usd, 2),
+                    p50_equity=round(initial_capital_usd, 2),
+                    p95_equity=round(initial_capital_usd, 2),
+                )
+                for step_val in sample_steps
+            ]
+            return MonteCarloSurvivalReport(
+                strategy_id=strategy_id,
+                symbol=symbol,
+                initial_capital_usd=initial_capital_usd,
+                num_simulations=num_sims,
+                trades_per_path=horizon,
+                source_sample_trades=len(source_trades),
+                data_basis="insufficient_sample",
+                is_statistically_sufficient=False,
+                sample_warning=(
+                    f"Only {len(source_trades)} observed trade(s); minimum 5 required "
+                    "(30+ recommended) before estimating Monte Carlo survival probabilities."
+                ),
+                daily_loss_limit_pct=daily_loss_limit_pct,
+                max_drawdown_limit_pct=max_drawdown_limit_pct,
+                profit_target_pct=profit_target_pct,
+                trailing_drawdown_mode=trailing_drawdown,
+                slippage_stress_multiplier=slippage_stress_multiplier,
+                pass_probability_pct=0.0,
+                breach_probability_pct=0.0,
+                daily_breach_pct=0.0,
+                max_dd_breach_pct=0.0,
+                neither_reached_pct=100.0,
+                p5_final_equity_usd=round(initial_capital_usd, 2),
+                median_final_equity_usd=round(initial_capital_usd, 2),
+                p95_final_equity_usd=round(initial_capital_usd, 2),
+                worst_simulated_drawdown_pct=0.0,
+                median_max_drawdown_pct=0.0,
+                survival_verdict=(
+                    "INSUFFICIENT SAMPLE — Collect at least 5 empirical trades (30+ recommended) "
+                    "on real historical data; no synthetic return assumptions fabricated."
+                ),
+                equity_fan=flat_fan,
             )
-            # Clip single-trade extreme artifacts to realistic +/- 8% bounds
-            pct_returns = np.clip(pct_returns, -0.08, 0.15)
-        else:
-            # Honest conservative parametric fallback when strategy produced < 5 trades in sample
-            data_basis = "parametric_fallback"
-            r = risk_per_trade_pct / 100.0
-            cost_drag = 0.0004 * slippage_stress_multiplier
-            # 44% win rate at 1.8R vs 56% loss at -1.0R
-            pct_returns = np.array(
-                [1.8 * r - cost_drag] * 44 + [-1.0 * r - cost_drag] * 56,
-                dtype=float,
-            )
+
+        data_basis = "empirical_oos_trades"
+        is_sufficient = len(source_trades) >= 30
+        sample_warning = (
+            None
+            if is_sufficient
+            else f"Small empirical sample ({len(source_trades)} < 30 trades); widen historical window."
+        )
+        base_cap = max(10.0, initial_capital_usd)
+        # Apply stress strictly in USD units (commission + observed slippage_cost_usd + spread_cost_usd)
+        stress_extra = max(0.0, slippage_stress_multiplier - 1.0)
+        pct_returns = np.array(
+            [
+                (
+                    t.net_pnl_usd
+                    - (abs(t.commission_usd) + abs(t.slippage_cost_usd)) * stress_extra
+                )
+                / base_cap
+                for t in source_trades
+            ],
+            dtype=float,
+        )
+        # Clip single-trade extreme artifacts to realistic +/- 8% bounds
+        pct_returns = np.clip(pct_returns, -0.08, 0.15)
 
         target_eq = initial_capital_usd * (1.0 + profit_target_pct / 100.0)
         static_floor = initial_capital_usd * (1.0 - max_drawdown_limit_pct / 100.0)
@@ -112,8 +158,6 @@ class MonteCarloSurvivalSimulator:
         max_dd_breached = 0
         final_equities = np.zeros(num_sims, dtype=float)
         max_dds = np.zeros(num_sims, dtype=float)
-        # Store equity trajectories at 12 evenly spaced checkpoints for clean fan chart
-        sample_steps = sorted(set(np.linspace(0, horizon, num=13, dtype=int).tolist()))
         fan_matrix = np.zeros((num_sims, len(sample_steps)), dtype=float)
         step_to_col = {s: idx for idx, s in enumerate(sample_steps)}
 
@@ -194,6 +238,8 @@ class MonteCarloSurvivalSimulator:
             trades_per_path=horizon,
             source_sample_trades=len(source_trades),
             data_basis=data_basis,
+            is_statistically_sufficient=is_sufficient,
+            sample_warning=sample_warning,
             daily_loss_limit_pct=daily_loss_limit_pct,
             max_drawdown_limit_pct=max_drawdown_limit_pct,
             profit_target_pct=profit_target_pct,

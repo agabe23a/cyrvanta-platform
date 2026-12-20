@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 import json
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from backend.authentication.dependencies import (
@@ -104,7 +106,14 @@ def run_backtest(
         ),
         risk_limits=rt.risk_engine.limits,
     )
-    report = engine.run_out_of_sample(strategy, bars, split_ratio=body.split_ratio, symbol=body.symbol)
+    report = engine.run_out_of_sample(
+        strategy,
+        bars,
+        split_ratio=body.split_ratio,
+        symbol=body.symbol,
+        data_source=candle_source,
+        is_synthetic=is_synthetic,
+    )
 
     run_row = BacktestRunModel(
         workspace_id=workspace.id,
@@ -227,7 +236,7 @@ def export_trade_journal_csv(
         "trade_id",
         "symbol",
         "side",
-        "lots",
+        "volume_lots",
         "entry_price",
         "exit_price",
         "net_pnl_usd",
@@ -286,3 +295,179 @@ def post_trade_tca(
     rt = _get_runtime(request, workspace, db=db)
     trades = rt.get_closed_trades()
     return TransactionCostAnalyzer().analyze(trades)
+
+
+class Historical5YearRequest(BaseModel):
+    strategy_id: str = Field(default="ema_scalping", min_length=2, max_length=64)
+    symbol: str = Field(default="EURUSD", min_length=3, max_length=16)
+    timeframe: Timeframe = Timeframe.H1
+    years: float = Field(default=5.0, ge=0.25, le=10.0)
+    initial_capital_usd: float = Field(default=10_000.0, ge=10.0, le=10_000_000.0)
+    spread_pips: float = Field(default=1.0, ge=0.0, le=30.0)
+    commission_per_lot_usd: float = Field(default=7.0, ge=0.0, le=100.0)
+    slippage_pips: float = Field(default=0.3, ge=0.0, le=20.0)
+    split_ratio: float = Field(default=0.70, ge=0.5, le=0.85)
+    data_source: str = Field(default="auto", pattern="^(auto|csv|synthetic_benchmark)$")
+    csv_content: str | None = None
+    seed: int = Field(default=2021, ge=1, le=999999)
+
+
+@router.post("/backtests/historical-5y")
+def run_historical_5year_backtest(
+    body: Historical5YearRequest,
+    request: Request,
+    workspace: WorkspaceModel = Depends(get_authorized_workspace),
+    user: UserModel = Depends(require_roles(UserRole.TRADER, UserRole.ADMIN)),
+    db: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Run 5-Year Historical Data Execution Backtest with Year & Session Attribution."""
+    from trading.backtesting.historical_runner import Historical5YearRunner, parse_mt5_or_broker_csv
+
+    rt = _get_runtime(request, workspace, db=db)
+    try:
+        strategy = rt.strategy_registry.get(body.strategy_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    runner = Historical5YearRunner(
+        initial_capital_usd=body.initial_capital_usd,
+        cost_model=BacktestCostModel(
+            spread_pips=body.spread_pips,
+            commission_per_lot_round_turn_usd=body.commission_per_lot_usd,
+            slippage_pips=body.slippage_pips,
+        ),
+        risk_limits=rt.risk_engine.limits,
+    )
+
+    sym = body.symbol.upper().replace("/", "")
+    if body.csv_content and body.csv_content.strip():
+        bars = parse_mt5_or_broker_csv(body.csv_content, symbol=sym, timeframe=body.timeframe)
+        if len(bars) < 250:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    f"Uploaded CSV yielded {len(bars)} valid bars for {sym}; "
+                    "at least 250 bars are required."
+                ),
+            )
+        data_source = "uploaded_broker_csv"
+        is_synthetic = False
+    elif body.data_source == "csv":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="data_source='csv' requires non-empty csv_content.",
+        )
+    else:
+        bars = runner.build_benchmark_bars(
+            symbol=sym,
+            years=body.years,
+            timeframe=body.timeframe,
+            seed=body.seed,
+        )
+        data_source = "synthetic_multi_year_benchmark"
+        is_synthetic = True
+
+    try:
+        report = runner.run(
+            strategy,
+            bars,
+            symbol=sym,
+            timeframe=body.timeframe,
+            data_source=data_source,
+            is_synthetic=is_synthetic,
+            split_ratio=body.split_ratio,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    run_row = BacktestRunModel(
+        workspace_id=workspace.id,
+        strategy_id=report.strategy_id,
+        strategy_version=report.strategy_version,
+        symbol=report.symbol,
+        config_hash=report.config_hash,
+        dataset_hash=report.dataset_hash,
+        report_json=report.model_dump_json(),
+    )
+    db.add(run_row)
+    db.commit()
+
+    return {
+        "backtest_run_id": run_row.id,
+        "report": report.model_dump(mode="json"),
+        "markdown": report.to_markdown(),
+    }
+
+
+@router.get("/analytics/two-week-audit")
+def two_week_auditable_review(
+    request: Request,
+    window_days: int = 14,
+    environment: str = "all",
+    output_format: str = "json",
+    workspace: WorkspaceModel = Depends(get_authorized_workspace),
+    db: Session = Depends(get_db_session),
+) -> Any:
+    """Return auditable 14-day live/paper evaluation dossier & adjustment decisions."""
+    from trading.analytics.two_week_audit import TwoWeekEvaluationEngine
+
+    rt = _get_runtime(request, workspace, db=db)
+    trades = rt.get_closed_trades()
+    audits = rt.execution_engine.audit_ledger.list_records(workspace_id=workspace.id)
+    report = TwoWeekEvaluationEngine().evaluate(
+        workspace_id=workspace.id,
+        closed_trades=trades,
+        audit_records=audits,
+        initial_capital_usd=rt.get_equity_baseline(),
+        window_days=max(1, min(90, window_days)),
+        environment_filter=environment,
+    )
+    if output_format.lower() == "markdown":
+        return Response(
+            content=report.to_markdown(),
+            media_type="text/markdown; charset=utf-8",
+            headers={
+                "Content-Disposition": (
+                    f'attachment; filename="cyrvanta_{window_days}d_audit_{workspace.id[:8]}.md"'
+                )
+            },
+        )
+    return {"report": report.model_dump(mode="json"), "markdown": report.to_markdown()}
+
+
+@router.get("/analytics/audit-export")
+def export_tamper_evident_audit_bundle(
+    request: Request,
+    workspace: WorkspaceModel = Depends(get_authorized_workspace),
+    db: Session = Depends(get_db_session),
+) -> Response:
+    """Export complete workspace audit dossier with SHA-256 checksum & hash-chain integrity proof."""
+    rt = _get_runtime(request, workspace, db=db)
+    trades = [t.model_dump(mode="json") for t in rt.get_closed_trades()]
+    decisions = [
+        r.model_dump(mode="json")
+        for r in rt.execution_engine.audit_ledger.list_records(workspace_id=workspace.id)
+    ]
+    chain_verification = rt.passport_ledger.verify_chain()
+    body = {
+        "workspace_id": workspace.id,
+        "trading_environment": workspace.trading_environment,
+        "operating_mode": getattr(workspace, "operating_mode", "paper_demo"),
+        "exported_at": utc_now().isoformat(),
+        "chain_verification": chain_verification,
+        "closed_trades_count": len(trades),
+        "risk_decisions_count": len(decisions),
+        "closed_trades": trades,
+        "risk_decisions": decisions,
+    }
+    canonical = json.dumps(body, sort_keys=True, default=str)
+    body["bundle_sha256"] = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    return Response(
+        content=json.dumps(body, indent=2),
+        media_type="application/json; charset=utf-8",
+        headers={
+            "Content-Disposition": (
+                f'attachment; filename="cyrvanta_audit_bundle_{workspace.id[:8]}.json"'
+            )
+        },
+    )

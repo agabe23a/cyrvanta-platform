@@ -30,6 +30,9 @@ def compute_totp(
     return str(code_int).zfill(digits)
 
 
+_USED_TOTP_STEPS: dict[str, int] = {}
+
+
 def verify_totp(
     secret: str,
     code: str,
@@ -37,15 +40,25 @@ def verify_totp(
     for_time: float | None = None,
     step_seconds: int = 30,
     valid_window: int = 1,
+    replay_key: str | None = None,
 ) -> bool:
-    """Verify a TOTP code allowing +/- `valid_window` time steps for clock skew."""
+    """Verify a TOTP code allowing +/- `valid_window` steps with optional single-use replay protection."""
     clean = code.strip().replace(" ", "")
     if not clean.isdigit() or len(clean) != 6:
         return False
     now = time.time() if for_time is None else for_time
     for drift in range(-valid_window, valid_window + 1):
-        expected = compute_totp(secret, for_time=now + drift * step_seconds, step_seconds=step_seconds)
+        step_ts = now + drift * step_seconds
+        step_counter = int(step_ts // step_seconds)
+        expected = compute_totp(secret, for_time=step_ts, step_seconds=step_seconds)
         if hmac.compare_digest(clean, expected):
+            if replay_key is not None:
+                last_step = _USED_TOTP_STEPS.get(replay_key)
+                if last_step is not None and step_counter <= last_step:
+                    return False
+                if len(_USED_TOTP_STEPS) > 10_000:
+                    _USED_TOTP_STEPS.clear()
+                _USED_TOTP_STEPS[replay_key] = step_counter
             return True
     return False
 

@@ -3,12 +3,16 @@
 import React, { useState } from "react";
 import { ShieldAlert, Layers, FlaskConical } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
-import { CyrvantaLoader } from "@/components/motion/CyrvantaLoader";
+import {
+  CyrvantaCardSkeleton,
+  CyrvantaChartSkeleton,
+  CyrvantaTableSkeleton,
+} from "@/components/motion/CyrvantaLoader";
 import { cyrvantaApi } from "@/services/apiClient";
 import { useAuth } from "@/hooks/useAuth";
 import { useUrlParam } from "@/hooks/useUrlParam";
 
-const LAB_MODES = ["monte_carlo", "walk_forward", "stress_lab", "tick_replay"] as const;
+const LAB_MODES = ["monte_carlo", "walk_forward", "historical_5y", "stress_lab", "tick_replay"] as const;
 type LabMode = (typeof LAB_MODES)[number];
 
 const STRATEGIES = [
@@ -68,6 +72,37 @@ export default function SimulationLabPage() {
   // Tick-Level Variable-Spread Replay state
   const [tickCsv, setTickCsv] = useState("");
   const [tickReport, setTickReport] = useState<any>(null);
+
+  // 5-Year Historical Execution state
+  const [histTimeframe, setHistTimeframe] = useState<"H1" | "M15">("H1");
+  const [histYears, setHistYears] = useState(5);
+  const [histCsv, setHistCsv] = useState("");
+  const [histReport, setHistReport] = useState<any>(null);
+
+  async function runHistorical5Year() {
+    if (!token || !activeWorkspace) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await cyrvantaApi.runHistorical5Y(token, activeWorkspace.id, {
+        strategy_id: strategyId,
+        symbol: simSymbol,
+        timeframe: histTimeframe,
+        years: Number(histYears),
+        initial_capital_usd: Number(capital),
+        spread_pips: 1.0,
+        commission_per_lot_usd: 7.0,
+        slippage_pips: 0.3,
+        csv_content: histCsv.trim() || null,
+        data_source: histCsv.trim() ? "csv" : "synthetic_benchmark",
+      });
+      setHistReport(res.report);
+    } catch (e: any) {
+      setError(e?.message || "5-Year historical execution failed.");
+    } finally {
+      setBusy(false);
+    }
+  }
 
   function loadSampleTickCsv() {
     const lines = ["timestamp,bid,ask"];
@@ -195,6 +230,13 @@ export default function SimulationLabPage() {
         </button>
         <button
           type="button"
+          className={`cy-btn ${mode === "historical_5y" ? "cy-btn-primary" : "cy-btn-secondary"}`}
+          onClick={() => setMode("historical_5y")}
+        >
+          <Layers size={14} /> 5-Year Historical Execution
+        </button>
+        <button
+          type="button"
           className={`cy-btn ${mode === "stress_lab" ? "cy-btn-primary" : "cy-btn-secondary"}`}
           onClick={() => setMode("stress_lab")}
         >
@@ -266,7 +308,12 @@ export default function SimulationLabPage() {
             </div>
           </div>
 
-          {busy && <div className="cy-card"><CyrvantaLoader label={`Running ${numSims} shuffled Monte Carlo drawdown survival simulations...`} /></div>}
+          {busy && (
+            <div style={{ display: "grid", gap: 12 }}>
+              <CyrvantaCardSkeleton count={4} />
+              <CyrvantaChartSkeleton height={240} />
+            </div>
+          )}
 
           {!busy && mcReport && (
             <div className="cy-card">
@@ -369,7 +416,7 @@ export default function SimulationLabPage() {
             />
           </div>
 
-          {busy && <div className="cy-card"><CyrvantaLoader label={`Computing ${wfFolds} chronological in-sample vs out-of-sample walk-forward folds...`} /></div>}
+          {busy && <CyrvantaTableSkeleton rows={5} />}
 
           {!busy && wfReport && (
             <div className="cy-card">
@@ -456,7 +503,7 @@ export default function SimulationLabPage() {
             </div>
           </div>
 
-          {busy && <div className="cy-card"><CyrvantaLoader label="Executing causal volatility-shock & cost-drag stress scenarios..." /></div>}
+          {busy && <CyrvantaChartSkeleton height={280} />}
 
           {!busy && stressReport && (
             <>
@@ -524,6 +571,166 @@ export default function SimulationLabPage() {
                 )}
               </div>
             </>
+          )}
+        </div>
+      )}
+
+      {/* MODE 3B: 5-YEAR HISTORICAL EXECUTION */}
+      {mode === "historical_5y" && (
+        <div style={{ display: "grid", gap: 16 }}>
+          <div className="cy-card">
+            <h3 style={{ margin: "0 0 6px", fontSize: 16 }}>5-Year Multi-Regime Historical Execution Engine</h3>
+            <p style={{ margin: "0 0 12px", fontSize: 12.5, color: "var(--cy-text-secondary)" }}>
+              Upload a real 5-year MT5 History Center CSV/TSV export (up to 125,000 bars) or benchmark on 5 years of
+              deterministic multi-regime bars with Year-by-Year and UTC Session attribution.
+            </p>
+            <div className="cy-grid-4" style={{ marginBottom: 12 }}>
+              <div>
+                <label style={{ fontSize: 11.5, color: "var(--cy-text-secondary)", display: "block", marginBottom: 4 }}>Strategy</label>
+                <select className="cy-select" value={strategyId} onChange={(e) => setStrategyId(e.target.value)}>
+                  {STRATEGIES.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
+                </select>
+              </div>
+              <div>
+                <label style={{ fontSize: 11.5, color: "var(--cy-text-secondary)", display: "block", marginBottom: 4 }}>Symbol</label>
+                <select className="cy-select" value={simSymbol} onChange={(e) => setSimSymbol(e.target.value)}>
+                  {SIM_SYMBOLS.map((sym) => <option key={sym} value={sym}>{sym}</option>)}
+                </select>
+              </div>
+              <div>
+                <label style={{ fontSize: 11.5, color: "var(--cy-text-secondary)", display: "block", marginBottom: 4 }}>Timeframe</label>
+                <select className="cy-select" value={histTimeframe} onChange={(e) => setHistTimeframe(e.target.value as "H1" | "M15")}>
+                  <option value="H1">H1 (5y ≈ 31,200 bars)</option>
+                  <option value="M15">M15 (5y Scalping)</option>
+                </select>
+              </div>
+              <div>
+                <label style={{ fontSize: 11.5, color: "var(--cy-text-secondary)", display: "block", marginBottom: 4 }}>Years (Benchmark)</label>
+                <input className="cy-input cy-tabular" type="number" min={1} max={10} value={histYears} onChange={(e) => setHistYears(Number(e.target.value))} />
+              </div>
+            </div>
+            <div style={{ marginBottom: 10 }}>
+              <label style={{ fontSize: 11.5, color: "var(--cy-text-secondary)", display: "block", marginBottom: 4 }}>
+                Optional Real MT5 / Broker CSV File or Paste (timestamp,open,high,low,close,volume)
+              </label>
+              <input
+                type="file"
+                accept=".csv,.tsv,.txt"
+                style={{ fontSize: 12, marginBottom: 8, color: "var(--cy-text-secondary)" }}
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (!file) return;
+                  file.text().then(setHistCsv).catch(() => {});
+                }}
+              />
+              <textarea
+                className="cy-input"
+                rows={4}
+                value={histCsv}
+                onChange={(e) => setHistCsv(e.target.value)}
+                placeholder="Optional: paste MT5 History CSV/TSV here (leave empty to run 5-year multi-regime benchmark)..."
+                style={{ fontFamily: "monospace", fontSize: 11.5 }}
+              />
+            </div>
+            <button type="button" className="cy-btn cy-btn-primary" disabled={busy} onClick={runHistorical5Year}>
+              {busy ? "Executing 5-Year Historical Run..." : "Run 5-Year Historical Execution"}
+            </button>
+          </div>
+
+          {busy && (
+            <div style={{ display: "grid", gap: 12 }}>
+              <CyrvantaCardSkeleton count={4} />
+              <CyrvantaTableSkeleton rows={5} />
+            </div>
+          )}
+
+          {histReport && (
+            <div className="cy-card">
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8, marginBottom: 12 }}>
+                <div>
+                  <h3 style={{ margin: 0, fontSize: 15.5 }}>
+                    5-Year Execution Results · {histReport.symbol} ({histReport.strategy_id})
+                  </h3>
+                  <div style={{ fontSize: 12, color: "var(--cy-text-secondary)" }}>
+                    {histReport.bars_analyzed?.toLocaleString()} {histReport.timeframe} bars · {histReport.span_years} yrs ·
+                    Provenance: <code>{histReport.data_source}</code>
+                  </div>
+                </div>
+                <span className={`cy-badge ${histReport.is_synthetic_data ? "cy-badge-amber" : "cy-badge-green"}`}>
+                  {histReport.is_synthetic_data ? "SYNTHETIC BENCHMARK" : "HISTORICAL CSV"}
+                </span>
+              </div>
+
+              <div className="cy-grid-4 cy-tabular" style={{ marginBottom: 14 }}>
+                <div className="cy-card-elevated">
+                  <div style={{ fontSize: 11, color: "var(--cy-text-secondary)" }}>TOTAL TRADES / WR</div>
+                  <div style={{ fontSize: 20, fontWeight: 800, marginTop: 4 }}>
+                    {histReport.overall_summary?.total_trades ?? 0} ({histReport.overall_summary?.win_rate_pct ?? 0}%)
+                  </div>
+                </div>
+                <div className="cy-card-elevated">
+                  <div style={{ fontSize: 11, color: "var(--cy-text-secondary)" }}>NET P/L (AFTER COSTS)</div>
+                  <div style={{ fontSize: 20, fontWeight: 800, marginTop: 4, color: (histReport.overall_summary?.net_pnl_usd ?? 0) >= 0 ? "#4ADE80" : "#F87171" }}>
+                    ${Number(histReport.overall_summary?.net_pnl_usd ?? 0).toFixed(2)}
+                  </div>
+                </div>
+                <div className="cy-card-elevated">
+                  <div style={{ fontSize: 11, color: "var(--cy-text-secondary)" }}>MAX DRAWDOWN</div>
+                  <div style={{ fontSize: 20, fontWeight: 800, marginTop: 4 }}>
+                    {histReport.overall_summary?.max_drawdown_pct ?? 0}%
+                  </div>
+                </div>
+                <div className="cy-card-elevated">
+                  <div style={{ fontSize: 11, color: "var(--cy-text-secondary)" }}>WFE / SHARPE</div>
+                  <div style={{ fontSize: 20, fontWeight: 800, marginTop: 4, color: "#00D5EB" }}>
+                    {histReport.scalping_diagnostics?.walk_forward_efficiency ?? 0} / {histReport.overall_summary?.sharpe_ratio ?? 0}
+                  </div>
+                </div>
+              </div>
+
+              <div className="cy-grid-2" style={{ gap: 14, marginBottom: 12 }}>
+                <div className="cy-table-wrap">
+                  <table className="cy-table cy-tabular">
+                    <thead>
+                      <tr><th>Year</th><th>Trades</th><th>Win %</th><th>PF</th><th>Net P/L</th></tr>
+                    </thead>
+                    <tbody>
+                      {(histReport.yearly_breakdown ?? []).map((y: any) => (
+                        <tr key={y.year}>
+                          <td><strong>{y.year}</strong></td>
+                          <td>{y.trades}</td>
+                          <td>{y.win_rate_pct}%</td>
+                          <td>{y.profit_factor}</td>
+                          <td style={{ color: y.net_pnl_usd >= 0 ? "#4ADE80" : "#F87171" }}>${y.net_pnl_usd}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                <div className="cy-table-wrap">
+                  <table className="cy-table cy-tabular">
+                    <thead>
+                      <tr><th>UTC Session</th><th>Trades</th><th>Win %</th><th>Expectancy</th><th>Net P/L</th></tr>
+                    </thead>
+                    <tbody>
+                      {(histReport.session_breakdown ?? []).map((s: any) => (
+                        <tr key={s.session_name}>
+                          <td>{s.session_name}</td>
+                          <td>{s.trades}</td>
+                          <td>{s.win_rate_pct}%</td>
+                          <td>${s.expectancy_usd}</td>
+                          <td style={{ color: s.net_pnl_usd >= 0 ? "#4ADE80" : "#F87171" }}>${s.net_pnl_usd}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {(histReport.recommendations ?? []).map((r: string, i: number) => (
+                <div key={i} style={{ fontSize: 12.5, color: "var(--cy-text-secondary)", marginTop: 4 }}>• {r}</div>
+              ))}
+            </div>
           )}
         </div>
       )}

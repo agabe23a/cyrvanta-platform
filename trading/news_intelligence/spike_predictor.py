@@ -116,11 +116,22 @@ class NewsFirstSpikePredictor:
         pip_size = max(1e-9, spec.pip_size)
 
         if len(bars) < 20:
+            exp_sp = round(max(0.2, float(spec.default_max_spread_pips) * 0.45), 2)
             return {
                 "symbol": sym,
                 "verdict": "NEUTRAL",
                 "pattern": "INSUFFICIENT_BARS",
                 "confidence_pct": 0.0,
+                "continuation_probability_pct": 0.0,
+                "fade_probability_pct": 0.0,
+                "scalping_readiness": "PRE_RELEASE_HOLD",
+                "stabilization_bars_remaining": 0,
+                "pre_news_compression_pips": 0.0,
+                "spread_shock": {
+                    "expected_spread_pips": exp_sp,
+                    "observed_or_estimated_spread_pips": exp_sp,
+                    "shock_multiple": 1.0,
+                },
                 "headline_summary": f"Need at least 20 candles on {sym} to score post-news first spike.",
                 "first_spike": None,
                 "macro_drivers": [],
@@ -385,11 +396,52 @@ class NewsFirstSpikePredictor:
             f"{pattern.replace('_', ' ').title()} ({spike_pips}p / {spike_atr_mult}x ATR)."
         )
 
+        # Build pre-news compression, spread expansion shock & scalping stabilization guidance
+        pre_range_pips = round(med_range / pip_size, 2)
+        expected_spread = max(0.2, float(spec.default_max_spread_pips) * 0.45)
+        raw_obs_spread = macro_context.get("current_spread_pips") if macro_context else None
+        observed_spread = (
+            float(raw_obs_spread)
+            if raw_obs_spread is not None
+            else expected_spread * (1.0 + max(0.0, spike_atr_mult - 1.0) * 0.65)
+        )
+        spread_shock_mult = round(observed_spread / max(0.1, expected_spread), 2)
+        stabilization_bars = (
+            0
+            if verdict in ("BUY", "SELL") and spread_shock_mult <= 1.8
+            else (2 if verdict == "WAIT_FADE_RISK" else 1)
+        )
+        scalping_readiness = (
+            "WAIT_SPREAD_NORMALIZE"
+            if spread_shock_mult > 2.0
+            else (
+                "EXECUTE_CONTINUATION"
+                if verdict in ("BUY", "SELL")
+                else ("AVOID_STOP_HUNT" if verdict == "WAIT_FADE_RISK" else "PRE_RELEASE_HOLD")
+            )
+        )
+        continuation_prob = (
+            round(confidence, 1)
+            if verdict in ("BUY", "SELL")
+            else round(max(12.0, 100.0 - confidence), 1)
+        )
+        fade_prob = round(100.0 - continuation_prob, 1)
+
         return {
             "symbol": sym,
             "verdict": verdict,
             "pattern": pattern,
             "confidence_pct": confidence,
+            "continuation_probability_pct": continuation_prob,
+            "fade_probability_pct": fade_prob,
+            "scalping_readiness": scalping_readiness,
+            "stabilization_bars_remaining": stabilization_bars,
+            "pre_news_compression_pips": pre_range_pips,
+            "spread_shock": {
+                "expected_spread_pips": round(expected_spread, 2),
+                "observed_or_estimated_spread_pips": round(observed_spread, 2),
+                "shock_multiple": spread_shock_mult,
+            },
             "headline_summary": headline_summary,
             "first_spike": {
                 "timestamp": spike_bar.timestamp.isoformat(),
@@ -412,3 +464,51 @@ class NewsFirstSpikePredictor:
             "advisory_only": True,
             "analyzed_at": utc_now().isoformat(),
         }
+
+    def analyze_custom_news(
+        self,
+        *,
+        symbol: str,
+        bars: list[OHLCVBar],
+        headline: str,
+        currency: str = "USD",
+        actual: str | None = None,
+        consensus: str | None = None,
+        previous: str | None = None,
+        impact: str = "high",
+        current_spread_pips: float | None = None,
+        calendar_events: list[dict[str, Any]] | None = None,
+        news_items: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        """Inject any arbitrary breaking news release or headline and score its first-spike impact."""
+        ccy = currency.strip().upper()[:6] or "USD"
+        synthetic_event = {
+            "currency": ccy,
+            "title": headline.strip(),
+            "impact": impact.strip().lower(),
+            "actual": actual,
+            "consensus": consensus,
+            "previous": previous,
+        }
+        synthetic_news = {
+            "headline": headline.strip(),
+            "summary": headline.strip(),
+            "source": "Operator Custom Catalyst",
+            "verification_status": "editorial_report" if actual is not None else "unverified_headline",
+            "currencies": [ccy],
+            "exposed_instruments": [symbol.upper().replace("/", "")],
+        }
+        merged_events = [synthetic_event, *(calendar_events or [])]
+        merged_news = [synthetic_news, *(news_items or [])]
+        ctx: dict[str, Any] = {"custom_catalyst": headline.strip()}
+        if current_spread_pips is not None:
+            ctx["current_spread_pips"] = float(current_spread_pips)
+        result = self.analyze_symbol(
+            symbol=symbol,
+            bars=bars,
+            calendar_events=merged_events,
+            news_items=merged_news,
+            macro_context=ctx,
+        )
+        result["catalyst_input"] = synthetic_event
+        return result

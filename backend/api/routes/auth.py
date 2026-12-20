@@ -14,7 +14,7 @@ from typing import Any
 from urllib.parse import urlencode
 
 import httpx
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response, status
 from fastapi.responses import RedirectResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -460,10 +460,50 @@ def confirm_password_reset(
     return {"password_reset": True, "sessions_revoked": len(sessions)}
 
 
+_REFRESH_COOKIE_NAME = "cyrvanta_refresh_token"
+_CSRF_COOKIE_NAME = "cyrvanta_csrf_token"
+
+
+def _set_auth_cookies(
+    response: Response,
+    *,
+    refresh_token: str,
+    settings: Settings,
+) -> str:
+    csrf_token = secrets.token_urlsafe(24)
+    secure_cookie = settings.app_env == "production"
+    max_age = int(settings.refresh_token_expire_days * 86400)
+    response.set_cookie(
+        key=_REFRESH_COOKIE_NAME,
+        value=refresh_token,
+        httponly=True,
+        secure=secure_cookie,
+        samesite="lax",
+        max_age=max_age,
+        path="/api/v1/auth",
+    )
+    response.set_cookie(
+        key=_CSRF_COOKIE_NAME,
+        value=csrf_token,
+        httponly=False,
+        secure=secure_cookie,
+        samesite="lax",
+        max_age=max_age,
+        path="/",
+    )
+    return csrf_token
+
+
+def _clear_auth_cookies(response: Response) -> None:
+    response.delete_cookie(key=_REFRESH_COOKIE_NAME, path="/api/v1/auth")
+    response.delete_cookie(key=_CSRF_COOKIE_NAME, path="/")
+
+
 @router.post("/auth/login", response_model=TokenResponse)
 def login(
     body: LoginRequest,
     request: Request,
+    response: Response,
     settings: Settings = Depends(get_app_settings),
     db: Session = Depends(get_db_session),
 ) -> TokenResponse:
@@ -514,7 +554,20 @@ def login(
             )
         cipher = CredentialCipher(settings.encryption_key)
         secret = cipher.decrypt_dict(user.mfa_secret_encrypted)["secret"]
-        if not verify_totp(secret, body.mfa_code):
+        if not verify_totp(secret, body.mfa_code, replay_key=f"login:{user.id}"):
+            user.failed_login_attempts += 1
+            if user.failed_login_attempts >= settings.max_failed_login_attempts:
+                user.locked_until = utc_now() + timedelta(minutes=settings.login_lockout_minutes)
+            db.commit()
+            record_security_audit(
+                db,
+                action="user.login.mfa_failed",
+                resource=f"user:{user.id}",
+                outcome="denied",
+                user_id=user.id,
+                ip_address=ip,
+                details={"failed_attempts": user.failed_login_attempts},
+            )
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Invalid MFA verification code.",
@@ -529,6 +582,7 @@ def login(
         device_label=body.device_label,
         ip_address=ip,
         revoked=False,
+        token_version=1,
         expires_at=refresh_exp,
     )
     db.add(session)
@@ -542,6 +596,7 @@ def login(
         settings=settings,
         expires_delta=timedelta(minutes=settings.access_token_expire_minutes),
         session_id=session.id,
+        token_version=session.token_version,
     )
     refresh = create_jwt_token(
         subject=user.id,
@@ -550,6 +605,7 @@ def login(
         settings=settings,
         expires_delta=timedelta(days=settings.refresh_token_expire_days),
         session_id=session.id,
+        token_version=session.token_version,
     )
     record_security_audit(
         db,
@@ -560,6 +616,7 @@ def login(
         ip_address=ip,
         details={"session_id": session.id, "mfa_used": user.mfa_enabled},
     )
+    _set_auth_cookies(response, refresh_token=refresh, settings=settings)
     return TokenResponse(
         access_token=access,
         refresh_token=refresh,
@@ -570,25 +627,67 @@ def login(
 
 @router.post("/auth/refresh", response_model=TokenResponse)
 def refresh_access_token(
-    body: RefreshTokenRequest,
     request: Request,
+    response: Response,
+    body: RefreshTokenRequest | None = None,
     settings: Settings = Depends(get_app_settings),
     db: Session = Depends(get_db_session),
 ) -> TokenResponse:
-    """Rotate JWT access & refresh tokens while strictly verifying server-side session revocation."""
-    payload = decode_jwt_token(body.refresh_token, settings=settings, expected_type="refresh")
+    """Rotate JWT access & refresh tokens with HttpOnly cookie + CSRF double-submit verification."""
+    raw_refresh = (body.refresh_token if body and body.refresh_token else "").strip()
+    if not raw_refresh:
+        raw_refresh = (request.cookies.get(_REFRESH_COOKIE_NAME) or "").strip()
+        if not raw_refresh:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Missing refresh token.",
+            )
+        cookie_csrf = (request.cookies.get(_CSRF_COOKIE_NAME) or "").strip()
+        header_csrf = (request.headers.get("X-CSRF-Token") or "").strip()
+        if not cookie_csrf or not header_csrf or not hmac.compare_digest(cookie_csrf, header_csrf):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Invalid or missing CSRF token for cookie refresh.",
+            )
+    payload = decode_jwt_token(raw_refresh, settings=settings, expected_type="refresh")
     user_id = str(payload.get("sub", ""))
     session_id = payload.get("jti") or payload.get("sid")
     user = db.get(UserModel, user_id)
     if user is None or not user.is_active or user.account_status != "active":
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid refresh account.")
 
+    next_version = 1
     if session_id:
         sess = db.get(UserSessionModel, str(session_id))
-        if sess is None or sess.revoked or ensure_utc(sess.expires_at) <= utc_now():
+        if (
+            sess is None
+            or sess.user_id != user.id
+            or sess.revoked
+            or ensure_utc(sess.expires_at) <= utc_now()
+        ):
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED, detail="Session has been revoked or expired."
             )
+        token_tv = payload.get("tv")
+        if token_tv is not None and int(token_tv) != int(sess.token_version):
+            # Refresh-token reuse detected: revoke entire session immediately (OWASP ASVS)
+            sess.revoked = True
+            db.commit()
+            record_security_audit(
+                db,
+                action="user.token.refresh_reuse_detected",
+                resource=f"session:{sess.id}",
+                outcome="revoked",
+                user_id=user.id,
+                ip_address=request.client.host if request.client else None,
+                details={"presented_tv": token_tv, "expected_tv": sess.token_version},
+            )
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Refresh token replay detected; session has been revoked.",
+            )
+        sess.token_version = int(sess.token_version) + 1
+        next_version = sess.token_version
         sess.expires_at = utc_now() + timedelta(days=settings.refresh_token_expire_days)
         db.commit()
 
@@ -599,6 +698,7 @@ def refresh_access_token(
         settings=settings,
         expires_delta=timedelta(minutes=settings.access_token_expire_minutes),
         session_id=str(session_id) if session_id else None,
+        token_version=next_version,
     )
     new_refresh = create_jwt_token(
         subject=user.id,
@@ -607,6 +707,7 @@ def refresh_access_token(
         settings=settings,
         expires_delta=timedelta(days=settings.refresh_token_expire_days),
         session_id=str(session_id) if session_id else None,
+        token_version=next_version,
     )
     record_security_audit(
         db,
@@ -617,6 +718,7 @@ def refresh_access_token(
         ip_address=request.client.host if request.client else None,
         details={"session_id": session_id},
     )
+    _set_auth_cookies(response, refresh_token=new_refresh, settings=settings)
     return TokenResponse(
         access_token=new_access,
         refresh_token=new_refresh,
@@ -627,9 +729,11 @@ def refresh_access_token(
 
 @router.post("/auth/logout")
 def logout(
+    response: Response,
     ctx: tuple[UserModel, str | None] = Depends(get_current_auth_context),
     db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
+    _clear_auth_cookies(response)
     user, session_id = ctx
     if session_id:
         sess = db.get(UserSessionModel, session_id)
@@ -657,6 +761,13 @@ def mfa_setup(
     settings: Settings = Depends(get_app_settings),
     db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
+    if user.mfa_enabled:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                "MFA is already enabled. Disable existing MFA with a valid TOTP code before re-provisioning."
+            ),
+        )
     secret = generate_totp_secret()
     cipher = CredentialCipher(settings.encryption_key)
     user.mfa_secret_encrypted = cipher.encrypt_dict({"secret": secret})
@@ -897,6 +1008,16 @@ def update_workspace_environment(
                     "Explicit live-capital risk confirmation (confirm_live_capital_risk=true) is required."
                 ),
             )
+        if getattr(workspace, "operating_mode", "paper_demo") == "external_client_managed" and (
+            not settings.legal_counsel_approved or user.kyc_status != "verified"
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=(
+                    "External client capital execution requires legal counsel authorization "
+                    "and verified KYC/regulatory licensing (e.g. CMA / FCA / SEC)."
+                ),
+            )
         active_conn = db.scalar(
             select(BrokerConnectionModel).where(
                 BrokerConnectionModel.workspace_id == workspace.id,
@@ -1065,6 +1186,38 @@ def add_broker_connection(
                 "under LIVE environment."
             ),
         )
+    if body.broker_type != "simulated_demo":
+        creds = body.credentials or {}
+        acct_id = str(
+            creds.get("mt5_login") or creds.get("account_id") or creds.get("login") or ""
+        ).strip()
+        secret = str(
+            creds.get("mt5_password")
+            or creds.get("password")
+            or creds.get("access_token")
+            or creds.get("auth_token")
+            or creds.get("bridge_api_key")
+            or ""
+        ).strip()
+        if body.broker_type in (MT5_BRIDGE_TYPES | CLOUD_MT5_TYPES | OANDA_TYPES):
+            if not acct_id or not secret:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail=(
+                        f"Broker '{body.broker_type}' ({body.environment.value.upper()}) requires "
+                        "user-supplied Account / Login ID AND Password / API Token."
+                    ),
+                )
+        elif body.broker_type in ("ctrader_demo", "ctrader_live") and not secret:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="cTrader requires an OAuth access token or bridge API key.",
+            )
+        elif body.broker_type == "ibkr_paper" and not str(creds.get("bridge_url") or acct_id).strip():
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="IBKR Paper requires a Client Portal Gateway URL or Account ID.",
+            )
 
     cipher = CredentialCipher(settings.encryption_key)
     encrypted = cipher.encrypt_dict(body.credentials)
@@ -1262,15 +1415,21 @@ def test_broker_connection(
             else "cTrader Open API Demo gateway requires valid OAuth token & network access."
         )
     elif conn.broker_type == "ibkr_paper":
+        from urllib.parse import urlparse
+
+        from shared.utilities.network_security import is_exact_loopback_host, validate_outbound_broker_url
+
         cipher = CredentialCipher(settings.encryption_key)
         creds = cipher.decrypt_dict(conn.encrypted_credentials)
+        gw_url = validate_outbound_broker_url(
+            str(creds.get("bridge_url") or "https://127.0.0.1:5000/v1/api"),
+            allow_loopback=True,
+            require_https_for_remote=True,
+        )
+        gw_host = urlparse(gw_url).hostname
         ib = InteractiveBrokersClientPortalAdapter(
-            gateway_url=str(creds.get("bridge_url") or "https://127.0.0.1:5000/v1/api"),
-            verify_ssl=bool(creds.get("verify_ssl", False))
-            if str(creds.get("bridge_url") or "https://127.0.0.1:5000/v1/api").startswith(
-                ("https://127.0.0.1", "https://localhost")
-            )
-            else True,
+            gateway_url=gw_url,
+            verify_ssl=bool(creds.get("verify_ssl", False)) if is_exact_loopback_host(gw_host) else True,
         )
         reachable = ib.health_check()
         message = (
@@ -1429,6 +1588,9 @@ def _sign_oauth_state(secret_key: str, nonce: str, ts: int) -> str:
     return f"{payload}.{sig}"
 
 
+_CONSUMED_OAUTH_NONCES: dict[str, int] = {}
+
+
 def _verify_oauth_state(secret_key: str, state: str, max_age_seconds: int = 600) -> bool:
     parts = state.split(".")
     if len(parts) != 3:
@@ -1438,10 +1600,21 @@ def _verify_oauth_state(secret_key: str, state: str, max_age_seconds: int = 600)
         ts = int(ts_str)
     except ValueError:
         return False
-    if abs(int(time.time()) - ts) > max_age_seconds:
+    now_i = int(time.time())
+    if abs(now_i - ts) > max_age_seconds:
         return False
     expected = _sign_oauth_state(secret_key, nonce, ts)
-    return hmac.compare_digest(expected, state)
+    if not hmac.compare_digest(expected, state):
+        return False
+    # Single-use nonce check prevents OAuth state replay
+    if nonce in _CONSUMED_OAUTH_NONCES:
+        return False
+    if len(_CONSUMED_OAUTH_NONCES) > 5000:
+        cutoff = now_i - max_age_seconds
+        for k in [nk for nk, nts in _CONSUMED_OAUTH_NONCES.items() if nts < cutoff]:
+            _CONSUMED_OAUTH_NONCES.pop(k, None)
+    _CONSUMED_OAUTH_NONCES[nonce] = now_i
+    return True
 
 
 def _issue_tokens_for_google_profile(
@@ -1474,6 +1647,16 @@ def _issue_tokens_for_google_profile(
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=f"Account status '{user.account_status}' cannot sign in.",
+        )
+    elif user.mfa_enabled:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Accounts with MFA enabled must complete TOTP verification via /api/v1/auth/login.",
+        )
+    elif user.locked_until is not None and ensure_utc(user.locked_until) > utc_now():
+        raise HTTPException(
+            status_code=status.HTTP_423_LOCKED,
+            detail="Account is temporarily locked due to failed login attempts.",
         )
     else:
         user.email_verified = True

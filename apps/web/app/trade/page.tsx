@@ -4,16 +4,16 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import { Bell, Calculator, Trash2, RefreshCw, ShieldAlert, ArrowLeftRight, Zap } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
-import { CyrvantaLoader } from "@/components/motion/CyrvantaLoader";
+import { CyrvantaChartSkeleton } from "@/components/motion/CyrvantaLoader";
 import { useToast } from "@/components/common/ToastProvider";
 
 const TradingViewChart = dynamic(
   () => import("@/components/charts/TradingViewChart").then((m) => m.TradingViewChart),
-  { ssr: false, loading: () => <CyrvantaLoader compact label="Loading TradingView feed..." /> },
+  { ssr: false, loading: () => <CyrvantaChartSkeleton height={480} /> },
 );
 const ExecutionOverlayChart = dynamic(
   () => import("@/components/charts/ExecutionOverlayChart").then((m) => m.ExecutionOverlayChart),
-  { ssr: false, loading: () => <CyrvantaLoader compact label="Loading Execution Overlay..." /> },
+  { ssr: false, loading: () => <CyrvantaChartSkeleton height={420} /> },
 );
 const TapToTradeModal = dynamic(
   () => import("@/components/trade/TapToTradeModal").then((m) => m.TapToTradeModal),
@@ -268,7 +268,7 @@ export default function TradePage() {
             </span>
           </div>
           {loadingMarket && bars.length === 0 ? (
-            <CyrvantaLoader label={`Fetching live ${symbol} ${timeframe} candles & multi-provider failover quote...`} />
+            <CyrvantaChartSkeleton height={420} />
           ) : chartMode === "overlay" ? (
             <ExecutionOverlayChart
               symbol={symbol}

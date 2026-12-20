@@ -96,6 +96,7 @@ class SimulatedDemoBrokerAdapter(BrokerAdapter):
 
         self._connected = True
         self._transient_failures_remaining = 0
+        self._next_partial_fill_ratio: float | None = None
         self._orders_by_client_id: dict[str, ExecutionReport] = {}
         self._pending_orders: dict[str, tuple[OrderRequest, float, datetime]] = {}
         self._positions: dict[str, Position] = {}
@@ -161,6 +162,10 @@ class SimulatedDemoBrokerAdapter(BrokerAdapter):
     def inject_transient_failures(self, count: int) -> None:
         """Fail the next `count` broker calls with retryable BrokerConnectionError."""
         self._transient_failures_remaining = max(0, count)
+
+    def inject_partial_fill_ratio(self, ratio: float | None) -> None:
+        """Simulate a partial fill (e.g., 0.5) on the next order for lifecycle verification."""
+        self._next_partial_fill_ratio = ratio if (ratio is None or 0.0 < ratio < 1.0) else None
 
     def inject_orphan_position(self, position: Position) -> None:
         """Insert a broker-only position to test reconciliation discrepancy detection."""
@@ -359,6 +364,17 @@ class SimulatedDemoBrokerAdapter(BrokerAdapter):
             strategy_version=order.strategy_version,
             commission_usd=half_commission,
         )
+        fill_ratio = self._next_partial_fill_ratio
+        self._next_partial_fill_ratio = None
+        actual_lots = approved_lots
+        fill_status = OrderStatus.FILLED
+        if fill_ratio is not None and 0.0 < fill_ratio < 1.0:
+            actual_lots = max(0.00001, round(approved_lots * fill_ratio, 5))
+            pos.volume_lots = actual_lots
+            half_commission = round((self._commission_per_lot * actual_lots) / 2.0, 4)
+            pos.commission_usd = half_commission
+            fill_status = OrderStatus.PARTIALLY_FILLED
+
         self._positions[position_id] = pos
         self._mark_positions_to_market(order.symbol, tick)
 
@@ -368,9 +384,9 @@ class SimulatedDemoBrokerAdapter(BrokerAdapter):
             position_id=position_id,
             symbol=order.symbol,
             side=order.side,
-            status=OrderStatus.FILLED,
+            status=fill_status,
             requested_lots=approved_lots,
-            filled_lots=approved_lots,
+            filled_lots=actual_lots,
             requested_price=order.requested_price,
             fill_price=fill_price,
             stop_loss=order.stop_loss,
@@ -473,6 +489,9 @@ class SimulatedDemoBrokerAdapter(BrokerAdapter):
         r_mult = round(net_pnl / risk_usd, 3) if risk_usd > 0 else 0.0
 
         now = utc_now()
+        entry_rep = self._orders_by_client_id.get(pos.client_order_id)
+        entry_slip_pips = float(entry_rep.slippage_pips) if entry_rep is not None else self._slippage_pips
+        slip_cost_usd = round(abs(entry_slip_pips) * pip_val * pos.volume_lots, 2)
         self._closed_trades.append(
             ClosedTrade(
                 client_order_id=pos.client_order_id,
@@ -491,8 +510,13 @@ class SimulatedDemoBrokerAdapter(BrokerAdapter):
                 gross_pnl_usd=gross_pnl,
                 spread_cost_usd=round(tick.spread_pips * pip_val * pos.volume_lots, 2),
                 commission_usd=round(pos.commission_usd + exit_commission, 2),
+                slippage_cost_usd=slip_cost_usd,
                 net_pnl_usd=net_pnl,
+                slippage_pips=entry_slip_pips,
                 r_multiple=r_mult,
+                environment=self.environment.value,
+                execution_source="simulated_demo",
+                cost_basis="estimated_model",
             )
         )
 
@@ -595,8 +619,28 @@ class SimulatedDemoBrokerAdapter(BrokerAdapter):
             "source": "simulated_demo_broker",
         }
 
+    def modify_position(
+        self,
+        position_id: str,
+        *,
+        stop_loss: float | None = None,
+        take_profit: float | None = None,
+        trailing_stop: bool | None = None,
+    ) -> Position:
+        self._check_connection()
+        pos = self._positions.get(position_id)
+        if pos is None:
+            raise ExecutionError(f"Position {position_id} not found at broker.", code="NOT_FOUND")
+        if stop_loss is not None:
+            pos.stop_loss = stop_loss
+        if take_profit is not None:
+            pos.take_profit = take_profit
+        if trailing_stop is not None:
+            pos.trailing_stop = trailing_stop
+        return pos
+
     def export_state(self) -> dict[str, Any]:
-        """Serialize simulated demo account balance, open positions, pending orders, and closed trades."""
+        """Serialize demo balance, open positions, pending orders, order IDs & closed trades."""
         return {
             "balance_usd": self._balance_usd,
             "start_of_day_equity_usd": self._start_of_day_equity_usd,
@@ -611,11 +655,14 @@ class SimulatedDemoBrokerAdapter(BrokerAdapter):
                 }
                 for ord_req, lots, created_at in self._pending_orders.values()
             ],
+            "orders_by_client_id": [
+                r.model_dump(mode="json") for r in list(self._orders_by_client_id.values())[-500:]
+            ],
             "closed_trades": [t.model_dump(mode="json") for t in self._closed_trades[-250:]],
         }
 
     def import_state(self, state: dict[str, Any]) -> None:
-        """Restore persisted demo balance, open positions, pending orders, and closed trades."""
+        """Restore persisted demo balance, open positions, pending orders, order ids & closed trades."""
         if not state:
             return
         if "balance_usd" in state:
@@ -638,6 +685,10 @@ class SimulatedDemoBrokerAdapter(BrokerAdapter):
             lots = float(raw_po.get("approved_lots", 0.01))
             created_at = datetime.fromisoformat(str(raw_po.get("submitted_at") or utc_now().isoformat()))
             self._pending_orders[ord_req.client_order_id] = (ord_req, lots, created_at)
+        self._orders_by_client_id = {}
+        for raw_ord in state.get("orders_by_client_id") or []:
+            rep = ExecutionReport.model_validate(raw_ord)
+            self._orders_by_client_id[rep.client_order_id] = rep
         self._closed_trades = [
             ClosedTrade.model_validate(raw_t) for raw_t in (state.get("closed_trades") or [])
         ]

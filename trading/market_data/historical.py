@@ -9,7 +9,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from shared.constants.markets import Timeframe
+from shared.constants.markets import AssetClass, Timeframe, get_instrument_spec
 from shared.models.trading import OHLCVBar, Tick
 from shared.utilities.time_utils import ensure_utc
 from trading.market_data.interfaces import MarketDataProvider
@@ -166,6 +166,108 @@ def generate_synthetic_eurusd_m15(
     return bars
 
 
+def generate_synthetic_bars_for_symbol(
+    symbol: str,
+    *,
+    num_bars: int = 2400,
+    seed: int = 42,
+    start_time: datetime | None = None,
+) -> list[OHLCVBar]:
+    """Generate deterministic symbol-specific M15 synthetic bars honoring InstrumentSpec.
+
+    Never substitutes EURUSD prices for other instruments (Foundation 4).
+    """
+    sym = symbol.upper().replace("/", "")
+    if sym == "EURUSD":
+        return generate_synthetic_eurusd_m15(num_bars=num_bars, seed=seed, start_time=start_time)
+
+    spec = get_instrument_spec(sym)
+    sym_seed = (seed * 31 + sum(ord(ch) * (i + 1) for i, ch in enumerate(sym))) % (2**31 - 1)
+    rng = np.random.default_rng(sym_seed)
+    base_start = ensure_utc(start_time or datetime(2025, 1, 6, 0, 15, tzinfo=UTC))
+
+    is_crypto = spec.asset_class == AssetClass.DIGITAL_ASSETS
+    price = spec.reference_price if spec.reference_price > 0 else 1.0
+    pip = spec.pip_size
+    # Calibrate per-bar volatility realistically in pips (~0.03% - 0.12% of reference price)
+    base_vol_pips = max(2.0, round((price * (0.0012 if is_crypto else 0.00045)) / max(pip, 1e-9), 2))
+    drift_unit = max(0.25, round(base_vol_pips * 0.10, 3))
+
+    regimes: list[tuple[int, float, float]] = [
+        (220, drift_unit, base_vol_pips),
+        (150, -drift_unit * 0.05, base_vol_pips * 0.72),
+        (240, -drift_unit * 1.05, base_vol_pips * 1.05),
+        (140, drift_unit * 0.06, base_vol_pips * 0.70),
+        (260, drift_unit * 1.15, base_vol_pips * 1.10),
+        (180, -drift_unit * 0.90, base_vol_pips * 0.98),
+        (170, 0.0, base_vol_pips * 0.75),
+        (250, drift_unit * 1.02, base_vol_pips * 0.96),
+        (210, -drift_unit * 1.08, base_vol_pips * 1.04),
+        (160, drift_unit * 0.04, base_vol_pips * 0.72),
+    ]
+
+    schedule: list[tuple[float, float]] = []
+    while len(schedule) < num_bars:
+        for length, drift_p, vol_p in regimes:
+            for step in range(length):
+                wave = (
+                    -drift_p * 1.12
+                    if (abs(drift_p) > drift_unit * 0.25 and (step % 28) in (10, 11, 12, 13))
+                    else 0.0
+                )
+                schedule.append((drift_p + wave, vol_p))
+                if len(schedule) >= num_bars:
+                    break
+            if len(schedule) >= num_bars:
+                break
+
+    min_floor = max(pip * 10.0, spec.reference_price * 0.35)
+    max_ceil = spec.reference_price * 2.50
+    base_spread_active = max(0.3, round(spec.default_max_spread_pips * 0.30, 2))
+    base_spread_quiet = max(0.5, round(spec.default_max_spread_pips * 0.48, 2))
+
+    bars: list[OHLCVBar] = []
+    current_ts = base_start
+    for i in range(num_bars):
+        if not is_crypto:
+            while current_ts.weekday() >= 5:
+                current_ts += timedelta(minutes=15)
+
+        drift_p, vol_p = schedule[i]
+        session_mult = 1.0 if is_crypto else (1.22 if 7 <= current_ts.hour <= 17 else 0.75)
+        sigma = vol_p * session_mult * pip
+        drift = drift_p * pip
+
+        open_px = price
+        close_px = max(min_floor, min(max_ceil, open_px + drift + float(rng.normal(0.0, sigma))))
+        wick_up = abs(float(rng.normal(0.0, sigma * 0.55)))
+        wick_dn = abs(float(rng.normal(0.0, sigma * 0.55)))
+        high_px = max(open_px, close_px) + wick_up
+        low_px = max(min_floor * 0.5, min(open_px, close_px) - wick_dn)
+
+        base_sp = base_spread_active if (is_crypto or 7 <= current_ts.hour <= 17) else base_spread_quiet
+        spread_pips = round(max(0.2, base_sp + float(rng.normal(0.0, max(0.1, base_sp * 0.12)))), 2)
+        volume = round(float(rng.uniform(450, 2400) * session_mult), 1)
+
+        bars.append(
+            OHLCVBar(
+                symbol=sym,
+                timeframe=Timeframe.M15,
+                timestamp=current_ts,
+                open=round(open_px, spec.digits),
+                high=round(high_px, spec.digits),
+                low=round(low_px, spec.digits),
+                close=round(close_px, spec.digits),
+                volume=volume,
+                spread_pips=spread_pips,
+            )
+        )
+        price = close_px
+        current_ts += timedelta(minutes=15)
+
+    return bars
+
+
 def bars_to_dataframe(bars: list[OHLCVBar]) -> pd.DataFrame:
     """Convert OHLCVBar list to an indexed Pandas DataFrame."""
     records = [
@@ -251,11 +353,12 @@ class HistoricalDataStore(MarketDataProvider):
         if not m15:
             raise KeyError(f"No historical bars stored for {sym}")
         last = m15[-1]
-        half_spread = (last.spread_pips * 0.0001) / 2.0
+        spec = get_instrument_spec(sym)
+        half_spread = (last.spread_pips * spec.pip_size) / 2.0
         return Tick(
             symbol=sym,
             timestamp=last.timestamp,
-            bid=round(last.close - half_spread, 5),
-            ask=round(last.close + half_spread, 5),
-            pip_size=0.0001,
+            bid=round(last.close - half_spread, spec.digits),
+            ask=round(last.close + half_spread, spec.digits),
+            pip_size=spec.pip_size,
         )

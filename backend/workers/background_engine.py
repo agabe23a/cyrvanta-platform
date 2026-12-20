@@ -71,6 +71,20 @@ class BackgroundTradingDaemon:
         pos_adjustments = 0
 
         if runtime_mgr is not None:
+            # Hydrate persisted workspaces with bots/positions (fixes standalone worker container)
+            factory = getattr(self._app.state, "session_factory", None)
+            if factory is not None and not runtime_mgr._runtimes:
+                try:
+                    from sqlalchemy import select as sa_select
+
+                    from backend.database.models import WorkspaceModel
+
+                    with factory() as init_db:
+                        for ws_row in init_db.scalars(sa_select(WorkspaceModel).limit(100)).all():
+                            runtime_mgr.get_or_create(ws_row, ws_row.risk_config, db=init_db)
+                except Exception as exc:
+                    logger.debug("Background daemon workspace bootstrap skipped: %s", exc)
+
             for ws_id, rt in list(runtime_mgr._runtimes.items()):
                 workspaces_checked += 1
                 try:
@@ -138,6 +152,19 @@ class BackgroundTradingDaemon:
                                         t = rt.broker.get_latest_tick(pos.symbol)
                                         evts = rt.position_manager.evaluate_position(pos, t)
                                         if evts:
+                                            try:
+                                                rt.execution_engine.modify_position(
+                                                    pos.position_id,
+                                                    stop_loss=pos.stop_loss,
+                                                    take_profit=pos.take_profit,
+                                                    trailing_stop=pos.trailing_stop,
+                                                )
+                                            except Exception as mod_exc:
+                                                logger.debug(
+                                                    "Daemon broker modify skipped for %s: %s",
+                                                    pos.position_id,
+                                                    mod_exc,
+                                                )
                                             pos_adjustments += len(evts)
                                             ws_dirty = True
                                         cur_px = t.bid if pos.side.value == "buy" else t.ask
@@ -149,7 +176,12 @@ class BackgroundTradingDaemon:
                                         logger.debug(
                                             "Daemon position adjust error on %s: %s", pos.symbol, exc
                                         )
-                                # Enforce server-side Immediate Cut guard on any active A+ 4-Leg Scalp Bursts
+
+                        # ALWAYS enforce server-side Immediate Cut guard on active A+ 4-Leg Scalp Bursts
+                        # (whether bot orchestrator is enabled or disabled)
+                        if rt.broker.health_check():
+                            try:
+                                active_open = rt.broker.get_open_positions()
                                 for burst in rt.scalp_burst.list_bursts(
                                     environment=rt.bot_orchestrator.environment
                                 ):
@@ -160,7 +192,7 @@ class BackgroundTradingDaemon:
                                         should_cut, cut_reason = rt.scalp_burst.check_immediate_cut(
                                             burst_id=burst["burst_id"],
                                             tick=bt,
-                                            open_positions=open_positions,
+                                            open_positions=active_open,
                                         )
                                         if should_cut and cut_reason:
                                             for pid in burst.get("position_ids", []):
@@ -177,6 +209,20 @@ class BackgroundTradingDaemon:
                                             ws_dirty = True
                                     except Exception as exc:
                                         logger.debug("Daemon scalp burst cut check error: %s", exc)
+                            except Exception as exc:
+                                logger.debug("Daemon scalp burst scan skipped: %s", exc)
+
+                        # Periodic automated broker/position reconciliation (every 4th daemon cycle)
+                        if self.cycles_executed % 4 == 0 and rt.broker.health_check():
+                            try:
+                                rec_rep = rt.execution_engine.reconcile_positions(halt_on_mismatch=True)
+                                if obs is not None:
+                                    obs.record_job_run(
+                                        "position_reconciliation",
+                                        status="operational" if rec_rep.is_clean else "degraded",
+                                    )
+                            except Exception as exc:
+                                logger.debug("Daemon periodic reconciliation skipped: %s", exc)
 
                     if ws_dirty:
                         factory = getattr(self._app.state, "session_factory", None)

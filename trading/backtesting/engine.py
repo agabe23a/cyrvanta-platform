@@ -31,6 +31,7 @@ from shared.utilities.time_utils import stable_hash, utc_now
 from trading.analytics.metrics import AnalyticsEngine, PerformanceSummary
 from trading.intelligence.indicators import compute_adx, compute_atr, compute_ema, compute_rsi
 from trading.market_data.historical import bars_to_dataframe, resample_bars_causal
+from trading.market_data.validator import DataValidator
 from trading.risk_engine.engine import RiskEngine
 from trading.risk_engine.limits import KillSwitchState, RiskLimits
 from trading.strategies.base import BaseStrategy
@@ -54,13 +55,16 @@ class _SimPosition:
 
 
 class BacktestResult(BaseModel):
-    """Single reproducible backtest run result."""
+    """Single reproducible backtest run result with explicit data provenance (Foundation 4)."""
 
     strategy_id: str
     strategy_version: str
     symbol: str
     config_hash: str
     dataset_hash: str
+    data_source: str = "unspecified"
+    is_synthetic: bool = False
+    dataset_version: str = "v1"
     bars_evaluated: int
     signals_generated: int
     signals_risk_rejected: int
@@ -80,6 +84,8 @@ class OutOfSampleReport(BaseModel):
     split_ratio: float
     config_hash: str
     dataset_hash: str
+    data_source: str = "unspecified"
+    is_synthetic: bool = False
     in_sample: BacktestResult
     out_of_sample: BacktestResult
     robustness_notes: list[str] = Field(default_factory=list)
@@ -157,10 +163,25 @@ class BacktestEngine:
         h4_bars: list[OHLCVBar] | None = None,
         *,
         symbol: str = "EURUSD",
+        data_source: str = "unspecified",
+        is_synthetic: bool = False,
+        num_trials: int = 1,
     ) -> BacktestResult:
-        """Execute a strictly causal backtest on chronological M15 & H4 bars."""
+        """Execute a strictly causal, data-validated backtest on chronological M15 & H4 bars."""
         sym = symbol.upper().replace("/", "")
         spec = get_instrument_spec(sym)
+
+        if m15_bars:
+            # Foundation 4: never silently substitute another instrument's bars
+            bar_syms = {b.symbol for b in m15_bars}
+            if bar_syms != {sym}:
+                raise ValueError(
+                    f"Symbol mismatch in backtest bars: requested '{sym}' but received {sorted(bar_syms)}."
+                )
+            # Foundation 8: validate market data integrity before backtesting
+            validator = DataValidator(max_single_bar_move_pct=25.0)
+            validator.validate_bars(m15_bars, expected_timeframe=m15_bars[0].timeframe)
+
         if h4_bars is None:
             h4_bars = resample_bars_causal(m15_bars, Timeframe.H4)
 
@@ -174,15 +195,21 @@ class BacktestEngine:
                 "initial_capital_usd": self.initial_capital_usd,
             }
         )
+        # Full content dataset hash (any interior OHLCV/spread mutation changes hash)
         dataset_hash = stable_hash(
-            {
-                "symbol": sym,
-                "count": len(m15_bars),
-                "first": m15_bars[0].timestamp.isoformat() if m15_bars else None,
-                "last": m15_bars[-1].timestamp.isoformat() if m15_bars else None,
-                "first_close": m15_bars[0].close if m15_bars else None,
-                "last_close": m15_bars[-1].close if m15_bars else None,
-            }
+            [
+                (
+                    b.symbol,
+                    b.timestamp.isoformat(),
+                    b.open,
+                    b.high,
+                    b.low,
+                    b.close,
+                    b.volume,
+                    b.spread_pips,
+                )
+                for b in m15_bars
+            ]
         )
 
         risk_engine = RiskEngine(
@@ -283,7 +310,9 @@ class BacktestEngine:
                 continue
 
             h_i = h4_ptr - 1
-            if isinstance(strategy, EURUSDTrendFollowingStrategy):
+            if isinstance(strategy, EURUSDTrendFollowingStrategy) and (
+                not strategy.supported_symbols or sym in strategy.supported_symbols
+            ):
                 signal = self._evaluate_eurusd_fast(
                     strategy=strategy,
                     sym=sym,
@@ -359,12 +388,13 @@ class BacktestEngine:
                 timestamp=bar.timestamp,
             )
 
+            # Zero look-ahead in sizing: use decision-time bar.close (t), NEVER future next_bar.open (t+1)
             order = OrderRequest(
                 client_order_id=f"bt-{idx}-{signal.side.value}",
                 workspace_id="backtest",
                 symbol=sym,
                 side=signal.side,
-                requested_price=next_bar.open,
+                requested_price=bar.close,
                 stop_loss=signal.stop_loss,
                 take_profit=signal.take_profit,
                 strategy_id=strategy.strategy_id,
@@ -385,8 +415,31 @@ class BacktestEngine:
                 signals_rejected += 1
                 continue
 
-            # Execute strictly at NEXT bar open + spread/2 + adverse slippage
-            slip_pips = self.cost_model.slippage_pips
+            # Execute strictly at NEXT bar open + spread/2 + adverse slippage + latency + market impact
+            atr_ratio = (
+                float(m15_atr[idx] / m15_atr_med[idx])
+                if (not pd.isna(m15_atr[idx]) and not pd.isna(m15_atr_med[idx]) and m15_atr_med[idx] > 0)
+                else 1.0
+            )
+            vol_extra_slip = (
+                max(0.0, atr_ratio - 1.0) * self.cost_model.volatility_slippage_multiplier
+                if self.cost_model.volatility_slippage_multiplier > 0
+                else 0.0
+            )
+            impact_pips = (
+                (self.cost_model.market_impact_bps_per_lot * approval.approved_lots / 10_000.0)
+                * next_bar.open
+                / max(spec.pip_size, 1e-9)
+                if self.cost_model.market_impact_bps_per_lot > 0
+                else 0.0
+            )
+            slip_pips = round(
+                self.cost_model.slippage_pips
+                + vol_extra_slip
+                + self.cost_model.latency_adverse_pips
+                + impact_pips,
+                4,
+            )
             slip_px = slip_pips * spec.pip_size
             if signal.side == OrderSide.BUY:
                 entry_fill = round(next_bar.open + half_sp + slip_px, spec.digits)
@@ -463,10 +516,21 @@ class BacktestEngine:
                 )
             equity_curve.append(balance)
 
+        benchmark_return_pct: float | None = None
+        if len(m15_bars) >= 2 and m15_bars[0].close > 0:
+            benchmark_return_pct = round(
+                ((m15_bars[-1].close - m15_bars[0].close) / m15_bars[0].close) * 100.0,
+                2,
+            )
+
+        exec_src = "backtest_synthetic" if is_synthetic else "backtest_historical"
         summary = self.analytics.compute_summary(
             closed_trades,
             initial_capital_usd=self.initial_capital_usd,
             equity_curve=equity_curve,
+            benchmark_return_pct=benchmark_return_pct,
+            num_trials=num_trials,
+            execution_source=exec_src,
         )
 
         return BacktestResult(
@@ -475,6 +539,8 @@ class BacktestEngine:
             symbol=sym,
             config_hash=config_hash,
             dataset_hash=dataset_hash,
+            data_source=data_source,
+            is_synthetic=is_synthetic,
             bars_evaluated=len(m15_bars),
             signals_generated=signals_generated,
             signals_risk_rejected=signals_rejected,
@@ -635,6 +701,9 @@ class BacktestEngine:
         *,
         split_ratio: float = 0.70,
         symbol: str = "EURUSD",
+        data_source: str = "unspecified",
+        is_synthetic: bool = False,
+        num_trials: int = 1,
     ) -> OutOfSampleReport:
         """Split historical data chronologically into In-Sample and Out-of-Sample windows."""
         if not 0.5 <= split_ratio <= 0.85:
@@ -650,10 +719,31 @@ class BacktestEngine:
             else []
         )
 
-        in_res = self.run(strategy, in_sample_bars, h4_bars=in_h4, symbol=symbol)
-        out_res = self.run(strategy, out_sample_bars, h4_bars=out_h4, symbol=symbol)
+        in_res = self.run(
+            strategy,
+            in_sample_bars,
+            h4_bars=in_h4,
+            symbol=symbol,
+            data_source=data_source,
+            is_synthetic=is_synthetic,
+            num_trials=num_trials,
+        )
+        out_res = self.run(
+            strategy,
+            out_sample_bars,
+            h4_bars=out_h4,
+            symbol=symbol,
+            data_source=data_source,
+            is_synthetic=is_synthetic,
+            num_trials=num_trials,
+        )
 
         notes: list[str] = []
+        if is_synthetic:
+            notes.append(
+                f"DATA PROVENANCE: Synthetic reference bars ({data_source}) — engineering validation only, "
+                "never empirical live-market evidence."
+            )
         if out_res.summary.total_trades == 0:
             notes.append("Out-of-sample window generated 0 trades; expand sample length before conclusions.")
         else:
@@ -668,8 +758,10 @@ class BacktestEngine:
             )
             notes.append(
                 f"Transaction cost drag absorbed ${out_res.summary.total_cost_drag_usd:.2f} "
-                "in out-of-sample testing (spread + commission + slippage)."
+                "in out-of-sample testing (spread + commission + slippage + swap)."
             )
+            if not out_res.summary.sample_size_sufficient:
+                notes.append(out_res.summary.sample_size_warning or "Out-of-sample trade count < 30.")
 
         return OutOfSampleReport(
             strategy_id=strategy.strategy_id,
@@ -678,10 +770,60 @@ class BacktestEngine:
             split_ratio=split_ratio,
             config_hash=in_res.config_hash,
             dataset_hash=stable_hash([in_res.dataset_hash, out_res.dataset_hash]),
+            data_source=data_source,
+            is_synthetic=is_synthetic,
             in_sample=in_res,
             out_of_sample=out_res,
             robustness_notes=notes,
         )
+
+    def run_parameter_sensitivity(
+        self,
+        strategy_factory: Any,
+        m15_bars: list[OHLCVBar],
+        *,
+        parameter_grid: list[dict[str, Any]],
+        symbol: str = "EURUSD",
+        data_source: str = "unspecified",
+        is_synthetic: bool = False,
+    ) -> dict[str, Any]:
+        """Parameter sensitivity sweep with multiple-testing Deflated Sharpe awareness."""
+        num_trials = max(1, len(parameter_grid))
+        runs: list[dict[str, Any]] = []
+        for params in parameter_grid:
+            strat = strategy_factory(**params)
+            res = self.run(
+                strat,
+                m15_bars,
+                symbol=symbol,
+                data_source=data_source,
+                is_synthetic=is_synthetic,
+                num_trials=num_trials,
+            )
+            runs.append(
+                {
+                    "parameters": params,
+                    "total_trades": res.summary.total_trades,
+                    "net_pnl_usd": res.summary.net_pnl_usd,
+                    "profit_factor": res.summary.profit_factor,
+                    "sharpe_ratio": res.summary.sharpe_ratio,
+                    "deflated_sharpe_ratio": res.summary.deflated_sharpe_ratio,
+                    "max_drawdown_pct": res.summary.max_drawdown_pct,
+                }
+            )
+        positive_runs = sum(1 for r in runs if r["net_pnl_usd"] > 0)
+        stability_pct = round((positive_runs / num_trials) * 100.0, 2)
+        return {
+            "symbol": symbol.upper().replace("/", ""),
+            "trials_evaluated": num_trials,
+            "positive_parameter_sets_pct": stability_pct,
+            "robustness_verdict": (
+                "STABLE"
+                if stability_pct >= 65.0
+                else ("FRAGILE" if stability_pct >= 35.0 else "OVERFIT_RISK")
+            ),
+            "runs": runs,
+        }
 
     def _compute_unrealized(
         self,
@@ -708,9 +850,18 @@ class BacktestEngine:
         bar: OHLCVBar,
         spec: Any,
     ) -> tuple[float | None, str | None]:
-        """Conservative intrabar SL/TP check: if both hit in same candle, SL executes first."""
+        """Conservative intrabar SL/TP check with gap-through SL & bid/ask spread awareness."""
         slip = self.cost_model.slippage_pips * spec.pip_size
+        bar_sp = (
+            bar.spread_pips
+            if self.cost_model.use_bar_spread_when_available and bar.spread_pips > 0
+            else self.cost_model.spread_pips
+        )
+        half_sp = (max(bar_sp, self.cost_model.spread_pips) * spec.pip_size) / 2.0
         if pos.side == OrderSide.BUY:
+            # Gap-through SL check on bar open (worst-case fill at open - slip)
+            if bar.open <= pos.stop_loss:
+                return round(bar.open - slip, spec.digits), "stop_loss"
             sl_hit = bar.low <= pos.stop_loss
             tp_hit = bar.high >= pos.take_profit
             if sl_hit:
@@ -718,13 +869,49 @@ class BacktestEngine:
             if tp_hit:
                 return round(pos.take_profit, spec.digits), "take_profit"
         else:
-            sl_hit = bar.high >= pos.stop_loss
-            tp_hit = bar.low <= pos.take_profit
+            # Short closes on ASK (mid + half_sp); check gap-through SL on open + half_sp
+            if bar.open + half_sp >= pos.stop_loss:
+                return round(bar.open + half_sp + slip, spec.digits), "stop_loss"
+            sl_hit = (bar.high + half_sp) >= pos.stop_loss
+            tp_hit = (bar.low + half_sp) <= pos.take_profit
             if sl_hit:
                 return round(pos.stop_loss + slip, spec.digits), "stop_loss"
             if tp_hit:
                 return round(pos.take_profit, spec.digits), "take_profit"
         return None, None
+
+    def _compute_overnight_swap_cost_usd(
+        self,
+        pos: _SimPosition,
+        closed_at: datetime,
+        spec: Any,
+    ) -> float:
+        """Compute lot-proportional overnight financing/swap cost across 22:00 UTC rollovers."""
+        if not self.cost_model.enable_overnight_swap:
+            return 0.0
+        nights = max(0, (closed_at.date() - pos.opened_at.date()).days)
+        if nights <= 0:
+            return 0.0
+        rate_per_lot = (
+            self.cost_model.swap_long_usd_per_lot_day
+            if pos.side == OrderSide.BUY
+            else self.cost_model.swap_short_usd_per_lot_day
+        )
+        if rate_per_lot is None:
+            rate_per_lot = spec.swap_long if pos.side == OrderSide.BUY else spec.swap_short
+        # Negative swap rate = cost to trader; positive = carry credit. Apply Wed 3x triple-swap.
+        weighted_nights = float(nights)
+        if self.cost_model.wednesday_triple_swap:
+            # Count Wednesdays crossed during holding window
+            from datetime import timedelta
+
+            cur = pos.opened_at.date()
+            for _ in range(nights):
+                if cur.weekday() == 2:  # Wednesday
+                    weighted_nights += 2.0
+                cur += timedelta(days=1)
+        # Convention: swap_cost_usd > 0 means cost deducted from net_pnl
+        return round(-rate_per_lot * pos.volume_lots * weighted_nights, 4)
 
     def _finalize_trade(
         self,
@@ -747,12 +934,19 @@ class BacktestEngine:
         commission = round(
             self.cost_model.commission_per_lot_round_turn_usd * pos.volume_lots, balance_digits
         )
+        swap_cost = round(self._compute_overnight_swap_cost_usd(pos, closed_at, spec), balance_digits)
+        fx_conv_cost = 0.0
+        if self.cost_model.currency_conversion_bps > 0 and spec.quote_currency != "USD":
+            fx_conv_cost = round(
+                abs(gross_pnl) * (self.cost_model.currency_conversion_bps / 10_000.0),
+                balance_digits,
+            )
         exit_slip_cost = (
             round(self.cost_model.slippage_pips * pip_val * pos.volume_lots, balance_digits)
             if close_reason == "stop_loss"
             else 0.0
         )
-        net_pnl = round(gross_pnl - commission, balance_digits)
+        net_pnl = round(gross_pnl - commission - swap_cost - fx_conv_cost, balance_digits)
         r_mult = round(net_pnl / pos.risk_usd, 3) if pos.risk_usd > 0 else 0.0
 
         return ClosedTrade(
@@ -771,9 +965,13 @@ class BacktestEngine:
             close_reason=close_reason,
             gross_pnl_usd=gross_pnl,
             spread_cost_usd=pos.entry_spread_cost_usd,
-            commission_usd=commission,
+            commission_usd=round(commission + fx_conv_cost, balance_digits),
             slippage_cost_usd=round(pos.entry_slippage_cost_usd + exit_slip_cost, 2),
+            swap_cost_usd=swap_cost,
             net_pnl_usd=net_pnl,
             slippage_pips=pos.entry_slippage_pips,
             r_multiple=r_mult,
+            environment=TradingEnvironment.DEMO.value,
+            execution_source="backtest",
+            cost_basis=self.cost_model.cost_basis,
         )

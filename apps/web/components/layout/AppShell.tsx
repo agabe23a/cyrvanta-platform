@@ -32,7 +32,7 @@ import {
   Gauge,
 } from "lucide-react";
 import { CyrvantaLogo } from "@/components/common/CyrvantaLogo";
-import { CyrvantaLoader } from "@/components/motion/CyrvantaLoader";
+import { CyrvantaLoader, CyrvantaWorkspaceSkeleton } from "@/components/motion/CyrvantaLoader";
 import { useAuth } from "@/hooks/useAuth";
 
 const TapToTradeModal = dynamic(
@@ -179,10 +179,8 @@ export function AppShell({
 
   if (loading) {
     return (
-      <div style={{ minHeight: "100vh", display: "grid", placeItems: "center", padding: 24 }}>
-        <div className="cy-card" style={{ minWidth: 320 }}>
-          <CyrvantaLoader label="Restoring workspace session..." />
-        </div>
+      <div style={{ minHeight: "100vh", padding: "28px 24px", maxWidth: 1400, margin: "0 auto" }}>
+        <CyrvantaWorkspaceSkeleton label="Restoring encrypted CYRVANTA workspace session..." />
       </div>
     );
   }
@@ -195,7 +193,6 @@ export function AppShell({
           display: "grid",
           placeItems: "center",
           padding: 24,
-          background: "radial-gradient(circle at 50% 25%, #0F2747 0%, #071426 68%)",
         }}
       >
         <div className="cy-card cy-animate-in" style={{ maxWidth: 460, width: "100%", textAlign: "center" }}>
@@ -206,8 +203,8 @@ export function AppShell({
             Sign in to Access CYRVANTA Workspace
           </h1>
           <p style={{ color: "var(--cy-text-secondary)", fontSize: 13, marginBottom: 20, lineHeight: 1.5 }}>
-            All 8 strategies, multi-provider real data failover, CYRVANTA Radar, Monte Carlo Lab,
-            and Risk Centre operate inside an isolated, authenticated <strong>DEMO</strong> workspace.
+            All 8 strategies, multi-provider real data failover, CYRVANTA Radar, 5-Year Simulation Lab,
+            and Risk Centre operate inside an authenticated <strong>DEMO</strong> or verified <strong>LIVE</strong> workspace.
           </p>
           {demoErr && (
             <div

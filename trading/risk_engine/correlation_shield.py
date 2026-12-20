@@ -58,14 +58,24 @@ def _symbol_factor_weights(symbol: str, side: OrderSide) -> dict[str, float]:
 
 
 def _rolling_corr(bars_a: list[OHLCVBar], bars_b: list[OHLCVBar], lookback: int = 80) -> float:
+    """Compute timestamp-aligned rolling Pearson correlation on overlapping returns."""
     if len(bars_a) < 20 or len(bars_b) < 20:
         return 0.0
-    n = min(len(bars_a), len(bars_b), lookback)
-    a = np.array([b.close for b in bars_a[-n:]], dtype=float)
-    b = np.array([b.close for b in bars_b[-n:]], dtype=float)
+    map_a = {b.timestamp: b.close for b in bars_a}
+    map_b = {b.timestamp: b.close for b in bars_b}
+    common_ts = sorted(set(map_a.keys()) & set(map_b.keys()))
+    if len(common_ts) >= 20:
+        aligned = common_ts[-lookback:]
+        a = np.array([map_a[t] for t in aligned], dtype=float)
+        b = np.array([map_b[t] for t in aligned], dtype=float)
+    else:
+        # Fallback only if synthetic datasets use offset clocks (never hides real overlap)
+        n = min(len(bars_a), len(bars_b), lookback)
+        a = np.array([bar.close for bar in bars_a[-n:]], dtype=float)
+        b = np.array([bar.close for bar in bars_b[-n:]], dtype=float)
     ra = np.diff(a) / np.maximum(a[:-1], 1e-9)
     rb = np.diff(b) / np.maximum(b[:-1], 1e-9)
-    if float(np.std(ra)) < 1e-12 or float(np.std(rb)) < 1e-12:
+    if len(ra) < 5 or float(np.std(ra)) < 1e-12 or float(np.std(rb)) < 1e-12:
         return 0.0
     val = float(np.corrcoef(ra, rb)[0, 1])
     return round(val if np.isfinite(val) else 0.0, 3)
@@ -73,6 +83,29 @@ def _rolling_corr(bars_a: list[OHLCVBar], bars_b: list[OHLCVBar], lookback: int 
 
 class CrossAssetCorrelationShield:
     """Evaluates net currency/factor concentration & rolling pairwise correlation across positions."""
+
+    def pairwise_correlations_for_symbol(
+        self,
+        *,
+        target_symbol: str,
+        open_positions: list[Position],
+        bars_by_symbol: dict[str, list[OHLCVBar]],
+        lookback: int = 80,
+    ) -> dict[str, float]:
+        """Compute rolling return correlations between target_symbol and each open position symbol."""
+        sym = target_symbol.upper().replace("/", "")
+        target_bars = bars_by_symbol.get(sym, [])
+        if len(target_bars) < 20:
+            return {}
+        out: dict[str, float] = {}
+        for pos in open_positions:
+            osym = pos.symbol.upper().replace("/", "")
+            if osym == sym or osym in out:
+                continue
+            other_bars = bars_by_symbol.get(osym, [])
+            if len(other_bars) >= 20:
+                out[osym] = _rolling_corr(target_bars, other_bars, lookback=lookback)
+        return out
 
     def analyze(
         self,

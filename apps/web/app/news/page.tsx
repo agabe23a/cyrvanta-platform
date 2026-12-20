@@ -2,29 +2,39 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { RefreshCw, Zap, TrendingUp, TrendingDown, AlertTriangle } from "lucide-react";
+import { RefreshCw, Zap, TrendingUp, TrendingDown, AlertTriangle, Sparkles } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
-import { CyrvantaLoader } from "@/components/motion/CyrvantaLoader";
+import { CyrvantaCardSkeleton, CyrvantaTableSkeleton } from "@/components/motion/CyrvantaLoader";
 import { cyrvantaApi } from "@/services/apiClient";
 import { useAuth } from "@/hooks/useAuth";
 
 const SPIKE_SYMBOLS = ["EURUSD", "GBPUSD", "USDJPY", "XAUUSD", "US100", "BTCUSD", "GBPJPY", "USDCAD"];
+const SPIKE_TFS = ["M1", "M5", "M15", "M30", "H1"];
 
 export default function NewsPage() {
   const { token, activeWorkspace } = useAuth();
   const [currency, setCurrency] = useState("");
   const [spikeSymbol, setSpikeSymbol] = useState("EURUSD");
+  const [spikeTf, setSpikeTf] = useState("M15");
   const [data, setData] = useState<any>(null);
   const [spikeData, setSpikeData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [spikeLoading, setSpikeLoading] = useState(false);
 
+  // Any-News Custom Catalyst Analyzer state
+  const [customHeadline, setCustomHeadline] = useState("");
+  const [customCcy, setCustomCcy] = useState("USD");
+  const [customActual, setCustomActual] = useState("");
+  const [customConsensus, setCustomConsensus] = useState("");
+  const [customImpact, setCustomImpact] = useState<"high" | "medium" | "low">("high");
+  const [customBusy, setCustomBusy] = useState(false);
+
   const loadSpike = useCallback(
-    async (sym: string) => {
+    async (sym: string, tf: string) => {
       if (!token || !activeWorkspace) return;
       setSpikeLoading(true);
       try {
-        const res = await cyrvantaApi.newsSpikeAnalysis(token, activeWorkspace.id, sym, true);
+        const res = await cyrvantaApi.newsSpikeAnalysis(token, activeWorkspace.id, sym, true, tf);
         setSpikeData(res);
       } catch {
         // non-blocking
@@ -34,6 +44,30 @@ export default function NewsPage() {
     },
     [token, activeWorkspace],
   );
+
+  async function runCustomNewsAnalyze(e: React.FormEvent) {
+    e.preventDefault();
+    if (!token || !activeWorkspace || !customHeadline.trim()) return;
+    setCustomBusy(true);
+    try {
+      const res = await cyrvantaApi.newsSpikeAnalyzeCustom(token, activeWorkspace.id, {
+        symbol: spikeSymbol,
+        headline: customHeadline.trim(),
+        currency: customCcy,
+        actual: customActual.trim() || undefined,
+        consensus: customConsensus.trim() || undefined,
+        impact: customImpact,
+        timeframe: spikeTf,
+        include_radar: true,
+      });
+      setSpikeData({
+        ...res,
+        multi_pair_radar: res.affected_instruments_ranking ?? [],
+      });
+    } finally {
+      setCustomBusy(false);
+    }
+  }
 
   useEffect(() => {
     if (!token || !activeWorkspace) return;
@@ -46,8 +80,8 @@ export default function NewsPage() {
   }, [token, activeWorkspace, currency]);
 
   useEffect(() => {
-    loadSpike(spikeSymbol).catch(() => {});
-  }, [loadSpike, spikeSymbol]);
+    loadSpike(spikeSymbol, spikeTf).catch(() => {});
+  }, [loadSpike, spikeSymbol, spikeTf]);
 
   const badgeFor = (v: string) =>
     v === "verified_official"
@@ -70,10 +104,10 @@ export default function NewsPage() {
   return (
     <AppShell
       title="News Intelligence & First-Spike Desk"
-      subtitle="Post-news first-spike Buy/Sell analysis paired with verified calendar surprises & live FX wire"
+      subtitle="Post-news first-spike Buy/Sell engine for any news catalyst paired with calendar surprises & live FX wire"
     >
       {/* News First-Spike Reaction & Buy/Sell Prediction Panel */}
-      <div className="cy-card" style={{ marginBottom: 18, borderColor: "rgba(0,213,235,0.42)" }}>
+      <div className="cy-card cy-animate-in" style={{ marginBottom: 18, borderColor: "rgba(0,213,235,0.42)" }}>
         <div
           style={{
             display: "flex",
@@ -86,17 +120,17 @@ export default function NewsPage() {
         >
           <div>
             <h3 style={{ margin: 0, fontSize: 16, display: "flex", alignItems: "center", gap: 7 }}>
-              <Zap size={16} color="#00D5EB" /> News First-Spike Reaction &amp; Directional Predictor
+              <Zap size={16} color="#00D5EB" /> News First-Spike Reaction &amp; Scalping Readiness Predictor
             </h3>
             <div style={{ fontSize: 12, color: "var(--cy-text-secondary)", marginTop: 2 }}>
-              Scores the first post-news impulse candle (body conviction, wick rejection, ATR multiple) against
-              calendar actual-vs-consensus surprises &amp; live Finnhub headlines.
+              Scores the first post-news impulse candle (body conviction, rejection wicks, ATR expansion, spread shock,
+              fade vs continuation probability) for ANY scheduled release or breaking headline.
             </div>
           </div>
-          <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+          <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
             <select
               className="cy-select"
-              style={{ width: 130, padding: "6px 10px", fontSize: 12.5 }}
+              style={{ width: 125, padding: "6px 10px", fontSize: 12.5 }}
               value={spikeSymbol}
               onChange={(e) => setSpikeSymbol(e.target.value)}
             >
@@ -106,17 +140,91 @@ export default function NewsPage() {
                 </option>
               ))}
             </select>
+            <select
+              className="cy-select"
+              style={{ width: 85, padding: "6px 10px", fontSize: 12.5 }}
+              value={spikeTf}
+              onChange={(e) => setSpikeTf(e.target.value)}
+            >
+              {SPIKE_TFS.map((tf) => (
+                <option key={tf} value={tf}>
+                  {tf}
+                </option>
+              ))}
+            </select>
             <button
               type="button"
               className="cy-btn cy-btn-secondary"
               style={{ padding: "6px 10px", fontSize: 12 }}
               disabled={spikeLoading}
-              onClick={() => loadSpike(spikeSymbol)}
+              onClick={() => loadSpike(spikeSymbol, spikeTf)}
             >
               <RefreshCw size={13} /> {spikeLoading ? "Analyzing..." : "Re-Scan Spike"}
             </button>
           </div>
         </div>
+
+        {/* Custom / Any-News Spike Analyzer Input */}
+        <form
+          onSubmit={runCustomNewsAnalyze}
+          className="cy-card-elevated"
+          style={{ marginBottom: 14, display: "grid", gap: 10 }}
+        >
+          <div style={{ fontSize: 12, fontWeight: 700, color: "#00D5EB", display: "flex", alignItems: "center", gap: 6 }}>
+            <Sparkles size={13} /> Analyze Any Breaking News or Macro Surprise (POST /news/spike-analyze)
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "minmax(220px, 2.5fr) 90px 105px 105px 95px auto", gap: 8 }}>
+            <input
+              className="cy-input"
+              style={{ padding: "7px 10px", fontSize: 12.5 }}
+              placeholder="Paste headline or event (e.g. US Core CPI beats forecast, Fed hawkish surprise)"
+              value={customHeadline}
+              onChange={(e) => setCustomHeadline(e.target.value)}
+            />
+            <select
+              className="cy-select"
+              style={{ padding: "7px 8px", fontSize: 12.5 }}
+              value={customCcy}
+              onChange={(e) => setCustomCcy(e.target.value)}
+            >
+              {["USD", "EUR", "GBP", "JPY", "CHF", "CAD", "AUD", "NZD"].map((c) => (
+                <option key={c} value={c}>{c}</option>
+              ))}
+            </select>
+            <input
+              className="cy-input"
+              style={{ padding: "7px 8px", fontSize: 12.5 }}
+              placeholder="Actual (3.1%)"
+              value={customActual}
+              onChange={(e) => setCustomActual(e.target.value)}
+            />
+            <input
+              className="cy-input"
+              style={{ padding: "7px 8px", fontSize: 12.5 }}
+              placeholder="Consensus"
+              value={customConsensus}
+              onChange={(e) => setCustomConsensus(e.target.value)}
+            />
+            <select
+              className="cy-select"
+              style={{ padding: "7px 8px", fontSize: 12.5 }}
+              value={customImpact}
+              onChange={(e) => setCustomImpact(e.target.value as "high" | "medium" | "low")}
+            >
+              <option value="high">High Impact</option>
+              <option value="medium">Medium</option>
+              <option value="low">Low</option>
+            </select>
+            <button
+              type="submit"
+              className="cy-btn cy-btn-primary"
+              style={{ padding: "7px 14px", fontSize: 12 }}
+              disabled={customBusy || !customHeadline.trim()}
+            >
+              {customBusy ? "Scoring..." : "Analyze News"}
+            </button>
+          </div>
+        </form>
 
         {/* Multi-Pair First-Spike Radar Strip */}
         {(spikeData?.multi_pair_radar ?? []).length > 0 && (
@@ -131,7 +239,7 @@ export default function NewsPage() {
                   padding: "6px 10px",
                   cursor: "pointer",
                   borderColor:
-                    item.symbol === spikeSymbol ? "rgba(0,213,235,0.8)" : "rgba(30,58,95,0.5)",
+                    item.symbol === spikeSymbol ? "rgba(0,213,235,0.8)" : "rgba(125,185,255,0.18)",
                   display: "flex",
                   alignItems: "center",
                   gap: 6,
@@ -150,7 +258,9 @@ export default function NewsPage() {
           </div>
         )}
 
-        {analysis ? (
+        {spikeLoading && !analysis ? (
+          <CyrvantaCardSkeleton count={4} />
+        ) : analysis ? (
           <div style={{ display: "grid", gap: 12 }}>
             <div
               className="cy-card-elevated"
@@ -175,9 +285,10 @@ export default function NewsPage() {
                 <div>
                   <div style={{ fontWeight: 700, fontSize: 14 }}>{analysis.headline_summary}</div>
                   <div style={{ fontSize: 11.5, color: "var(--cy-text-secondary)", marginTop: 2 }}>
-                    Pattern: <strong>{String(analysis.pattern || "").replaceAll("_", " ")}</strong> ·
-                    Confidence: <strong>{analysis.confidence_pct}%</strong> · Headline Polarity:{" "}
-                    <strong>{analysis.headline_sentiment_score >= 0 ? "+" : ""}{analysis.headline_sentiment_score}</strong>
+                    Readiness: <strong>{String(analysis.scalping_readiness || "MONITORING").replaceAll("_", " ")}</strong> ·
+                    Cont/Fade: <strong>{analysis.continuation_probability_pct ?? analysis.confidence_pct}% / {analysis.fade_probability_pct ?? 0}%</strong> ·
+                    Spread Shock: <strong>{analysis.spread_shock?.shock_multiple ?? 1.0}x</strong> ·
+                    Stabilize: <strong>{analysis.stabilization_bars_remaining ?? 0} bar(s)</strong>
                   </div>
                 </div>
               </div>
@@ -265,7 +376,7 @@ export default function NewsPage() {
             </div>
           </div>
         ) : (
-          <CyrvantaLoader compact label="Scanning post-news first-spike impulse & macro surprises..." />
+          <CyrvantaCardSkeleton count={4} />
         )}
       </div>
 
@@ -298,7 +409,7 @@ export default function NewsPage() {
       )}
 
       {loading && !data ? (
-        <div className="cy-card"><CyrvantaLoader label="Loading Finnhub FX news wire & separating verified official releases..." /></div>
+        <CyrvantaTableSkeleton rows={5} />
       ) : (
       <div style={{ display: "grid", gap: 12 }}>
         {(data?.items ?? []).map((item: any) => (

@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import { AppShell } from "@/components/layout/AppShell";
-import { CyrvantaLoader } from "@/components/motion/CyrvantaLoader";
+import { CyrvantaTableSkeleton } from "@/components/motion/CyrvantaLoader";
 import { cyrvantaApi } from "@/services/apiClient";
 import { useAuth } from "@/hooks/useAuth";
 import { useUrlParam } from "@/hooks/useUrlParam";
@@ -140,7 +140,7 @@ export default function CalendarPage() {
       {/* Events Table */}
       <div className="cy-card">
         {loading && !data ? (
-          <CyrvantaLoader label={`Fetching ${horizon} economic releases in ${tz} & checking blackout windows...`} />
+          <CyrvantaTableSkeleton rows={6} />
         ) : (
         <div className="cy-table-wrap">
           <table className="cy-table cy-tabular">

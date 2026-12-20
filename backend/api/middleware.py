@@ -39,7 +39,9 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
     """Attaches strict defensive HTTP headers and records verified API latency in Observatory."""
 
     async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
-        correlation_id = request.headers.get("X-Correlation-ID", str(uuid4()))
+        raw_cid = request.headers.get("X-Correlation-ID", "")
+        safe_cid = "".join(ch for ch in raw_cid if ch.isalnum() or ch in ("-", "_"))[:64]
+        correlation_id = safe_cid or str(uuid4())
         t0 = time.perf_counter()
         response = await call_next(request)
         latency_ms = (time.perf_counter() - t0) * 1000.0
@@ -47,13 +49,20 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         if obs is not None:
             obs.record_api_request(latency_ms, response.status_code)
 
+        peer_host = request.client.host if request.client else None
         response.headers["X-Correlation-ID"] = correlation_id
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "no-referrer"
         response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'none'; frame-ancestors 'none'; base-uri 'none'"
+        )
         response.headers["Cache-Control"] = "no-store"
-        if request.headers.get("x-forwarded-proto", "").lower() == "https":
+        if (
+            _is_trusted_proxy_peer(peer_host)
+            and request.headers.get("x-forwarded-proto", "").lower() == "https"
+        ):
             response.headers["Strict-Transport-Security"] = "max-age=63072000; includeSubDomains"
         return response
 
@@ -90,8 +99,27 @@ class SlidingWindowRateLimiterMiddleware(BaseHTTPMiddleware):
         peer_host = request.client.host if request.client else None
         forwarded_for = ""
         if _is_trusted_proxy_peer(peer_host):
-            forwarded_for = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
-        client_key = forwarded_for or (peer_host or "unknown")
+            # Take rightmost non-trusted-proxy IP in X-Forwarded-For to prevent client header spoofing
+            hops = [h.strip() for h in request.headers.get("x-forwarded-for", "").split(",") if h.strip()]
+            for hop in reversed(hops):
+                if not _is_trusted_proxy_peer(hop):
+                    forwarded_for = hop
+                    break
+            if not forwarded_for and hops:
+                forwarded_for = hops[-1]
+        is_sensitive_auth = request.url.path in (
+            "/api/v1/auth/login",
+            "/api/v1/auth/register",
+            "/api/v1/auth/password-reset/request",
+            "/api/v1/auth/password-reset/confirm",
+        )
+        effective_limit = (
+            min(self._max_requests, max(30, self._max_requests // 5))
+            if is_sensitive_auth
+            else self._max_requests
+        )
+        bucket_scope = "auth" if is_sensitive_auth else "api"
+        client_key = f"{bucket_scope}:{forwarded_for or (peer_host or 'unknown')}"
         now = time.monotonic()
         scaling = getattr(request.app.state, "scaling", None)
         redis_client = getattr(scaling, "_client", None)
@@ -124,12 +152,16 @@ class SlidingWindowRateLimiterMiddleware(BaseHTTPMiddleware):
                 logging.getLogger(__name__).debug("Redis rate-limiter fallback: %s", exc)
 
         self._evict_stale(now)
+        if len(self._hits) > 10_000:
+            # Emergency bound against distributed IP-flood memory exhaustion
+            for k in list(self._hits.keys())[:2000]:
+                self._hits.pop(k, None)
         bucket = self._hits.setdefault(client_key, deque())
         cutoff = now - self._window_seconds
         while bucket and bucket[0] < cutoff:
             bucket.popleft()
 
-        if len(bucket) >= self._max_requests:
+        if len(bucket) >= effective_limit:
             retry_after = max(1, int(self._window_seconds - (now - bucket[0])) + 1)
             return JSONResponse(
                 status_code=429,

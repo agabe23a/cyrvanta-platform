@@ -47,6 +47,9 @@ class TransactionCostAnalyzer:
         total_spread = 0.0
         total_comm = 0.0
         total_slip_usd = 0.0
+        total_swap_usd = 0.0
+        observed_count = 0
+        estimated_count = 0
         slip_pips_samples: list[float] = []
         bps_samples: list[float] = []
 
@@ -59,18 +62,29 @@ class TransactionCostAnalyzer:
 
         for t in trades:
             spec = get_instrument_spec(t.symbol)
-            notional = max(100.0, float(t.volume_lots) * float(spec.contract_size) * max(0.01, t.entry_price))
+            # Use true USD notional per standard lot (prevents 150x inflation on USDJPY / JPY crosses)
+            notional = max(
+                100.0,
+                float(t.volume_lots) * spec.notional_usd_per_standard_lot(max(1e-6, t.entry_price)),
+            )
             spread_c = max(0.0, float(t.spread_cost_usd))
             comm_c = max(0.0, float(t.commission_usd))
             slip_c = max(0.0, float(t.slippage_cost_usd))
-            drag = spread_c + comm_c + slip_c
+            swap_c = abs(float(t.swap_cost_usd))
+            drag = spread_c + comm_c + slip_c + swap_c
             shortfall_bps = (drag / notional) * 10_000.0
+
+            if t.cost_basis == "observed_broker":
+                observed_count += 1
+            else:
+                estimated_count += 1
 
             total_gross += float(t.gross_pnl_usd)
             total_net += float(t.net_pnl_usd)
             total_spread += spread_c
             total_comm += comm_c
             total_slip_usd += slip_c
+            total_swap_usd += swap_c
             slip_pips_samples.append(float(t.slippage_pips))
             bps_samples.append(shortfall_bps)
 
@@ -87,7 +101,7 @@ class TransactionCostAnalyzer:
             stb["net_pnl_usd"] += float(t.net_pnl_usd)
             stb["gross_pnl_usd"] += float(t.gross_pnl_usd)
 
-        total_drag = total_spread + total_comm + total_slip_usd
+        total_drag = total_spread + total_comm + total_slip_usd + total_swap_usd
         avg_slip = sum(slip_pips_samples) / len(slip_pips_samples)
         avg_bps = sum(bps_samples) / len(bps_samples)
 
@@ -96,9 +110,10 @@ class TransactionCostAnalyzer:
                 "spread": round((total_spread / total_drag) * 100.0, 1),
                 "commission": round((total_comm / total_drag) * 100.0, 1),
                 "slippage": round((total_slip_usd / total_drag) * 100.0, 1),
+                "swap": round((total_swap_usd / total_drag) * 100.0, 1),
             }
         else:
-            cost_share = {"spread": 0.0, "commission": 0.0, "slippage": 0.0}
+            cost_share = {"spread": 0.0, "commission": 0.0, "slippage": 0.0, "swap": 0.0}
 
         if avg_bps <= 1.2 and avg_slip <= 0.35:
             grade = "A"
@@ -171,6 +186,11 @@ class TransactionCostAnalyzer:
             "total_spread_cost_usd": round(total_spread, 2),
             "total_commission_usd": round(total_comm, 2),
             "total_slippage_cost_usd": round(total_slip_usd, 2),
+            "total_swap_cost_usd": round(total_swap_usd, 2),
+            "cost_basis_breakdown": {
+                "observed_broker_trades": observed_count,
+                "estimated_model_trades": estimated_count,
+            },
             "avg_slippage_pips": round(avg_slip, 3),
             "avg_shortfall_bps": round(avg_bps, 2),
             "cost_share_pct": cost_share,

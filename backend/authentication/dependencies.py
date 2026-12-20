@@ -86,8 +86,13 @@ def get_current_auth_context(
 
     session_id = payload.get("jti")
     if session_id:
-        sess = db.get(UserSessionModel, session_id)
-        if sess is None or sess.revoked or ensure_utc(sess.expires_at) <= utc_now():
+        sess = db.get(UserSessionModel, str(session_id))
+        if (
+            sess is None
+            or sess.user_id != user.id
+            or sess.revoked
+            or ensure_utc(sess.expires_at) <= utc_now()
+        ):
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Session has been revoked or expired. Please sign in again.",

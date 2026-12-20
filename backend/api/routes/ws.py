@@ -14,7 +14,7 @@ from backend.database.models import UserModel, UserSessionModel, WorkspaceModel
 from shared.constants.markets import ADMIN_ROLES
 from shared.utilities.exceptions import BrokerConnectionError
 from shared.utilities.logging import get_logger
-from shared.utilities.time_utils import utc_now
+from shared.utilities.time_utils import ensure_utc, utc_now
 
 logger = get_logger(__name__)
 router = APIRouter(tags=["WebSocket Streaming"])
@@ -80,18 +80,27 @@ async def workspace_live_stream(
     try:
         if session_id:
             user_session = db.get(UserSessionModel, str(session_id))
-            if user_session is None or user_session.revoked:
-                await websocket.close(code=4401, reason="Session revoked")
+            if (
+                user_session is None
+                or user_session.user_id != user_id
+                or user_session.revoked
+                or ensure_utc(user_session.expires_at) <= utc_now()
+            ):
+                await websocket.close(code=4401, reason="Session revoked or expired")
                 return
         user = db.get(UserModel, user_id)
         workspace = db.get(WorkspaceModel, workspace_id)
         if (
             user is None
             or not user.is_active
+            or user.account_status != "active"
             or workspace is None
             or (workspace.owner_id != user.id and user.role not in ADMIN_ROLES)
         ):
             await websocket.close(code=4403, reason="Forbidden workspace")
+            return
+        if len(hub._connections.get(workspace_id, set())) >= 25:
+            await websocket.close(code=4429, reason="Too many concurrent WebSocket connections")
             return
         rt = app.state.runtime_manager.get_or_create(workspace, workspace.risk_config, db=db)
     finally:

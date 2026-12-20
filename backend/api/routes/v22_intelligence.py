@@ -29,7 +29,6 @@ from shared.models.trading import BacktestCostModel
 from shared.utilities.crypto import CredentialCipher
 from trading.backtesting.engine import BacktestEngine
 from trading.backtesting.walk_forward import parse_ohlcv_csv
-from trading.market_data.historical import generate_synthetic_eurusd_m15
 
 router = APIRouter(prefix="/api/v1", tags=["Quantitative Intelligence, Data Failover & Governance"])
 
@@ -315,13 +314,24 @@ def run_monte_carlo_survival(
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
-    bars = generate_synthetic_eurusd_m15(num_bars=1800, seed=body.seed)
+    bars, candle_source, is_synthetic = rt.resolve_research_bars(
+        symbol=body.symbol,
+        num_bars=1800,
+        seed=body.seed,
+        data_source="auto",
+    )
     engine = BacktestEngine(
         initial_capital_usd=body.initial_capital_usd,
         cost_model=BacktestCostModel(),
         risk_limits=rt.risk_engine.limits,
     )
-    bt = engine.run(strategy, bars, symbol=body.symbol)
+    bt = engine.run(
+        strategy,
+        bars,
+        symbol=body.symbol,
+        data_source=candle_source,
+        is_synthetic=is_synthetic,
+    )
     report = rt.monte_carlo.simulate(
         strategy_id=body.strategy_id,
         symbol=body.symbol,
@@ -337,7 +347,10 @@ def run_monte_carlo_survival(
         risk_per_trade_pct=body.risk_per_trade_pct,
         seed=body.seed,
     )
-    return report.model_dump(mode="json")
+    out = report.model_dump(mode="json")
+    out["candle_source"] = candle_source
+    out["is_synthetic_data"] = is_synthetic
+    return out
 
 
 # --- 6. Devil's Advocate Pre-Trade Copilot & Custom Guardrails ---
@@ -428,8 +441,13 @@ def delete_custom_guardrail(
     db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
     rt = _get_rt(request, workspace, db=db)
-    rt.guardrails.delete(rule_id)
-    delete_guardrail_row(db, rule_id)
+    removed_db = delete_guardrail_row(db, rule_id, workspace_id=workspace.id)
+    removed_mem = rt.guardrails.delete(rule_id)
+    if not removed_db and not removed_mem:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Guardrail '{rule_id}' not found in workspace.",
+        )
     return {"deleted": True, "rule_id": rule_id}
 
 
@@ -455,11 +473,16 @@ def run_walk_forward_validation(
         try:
             bars = parse_ohlcv_csv(body.csv_content, symbol=body.symbol, timeframe=Timeframe.M15)
             data_source = "uploaded_broker_csv"
+            is_synthetic = False
         except ValueError as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     else:
-        bars = generate_synthetic_eurusd_m15(num_bars=body.num_bars, seed=body.seed)
-        data_source = "synthetic_m15_reference"
+        bars, data_source, is_synthetic = rt.resolve_research_bars(
+            symbol=body.symbol,
+            num_bars=body.num_bars,
+            seed=body.seed,
+            data_source="auto",
+        )
 
     rt.walk_forward.initial_capital_usd = body.initial_capital_usd
     rt.walk_forward.cost_model = BacktestCostModel(
@@ -621,10 +644,14 @@ async def stripe_billing_webhook(
             detail="Stripe billing webhook is not active in Demo No-Op mode.",
         )
     raw_body = await request.body()
+    max_age = 300 if settings.app_env != "test" else None
     if not StripeWebhookBillingAdapter.verify_signature(
-        raw_body, stripe_signature or "", settings.stripe_webhook_secret
+        raw_body,
+        stripe_signature or "",
+        settings.stripe_webhook_secret,
+        max_age_seconds=max_age,
     ):
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid Stripe-Signature header."
+            status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid or expired Stripe-Signature header."
         )
     return {"received": True, "signature_verified": True}

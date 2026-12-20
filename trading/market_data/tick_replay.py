@@ -107,11 +107,13 @@ def replay_ticks_to_bars(
         b_ticks = buckets[b_epoch]
         mids = [t.mid for t in b_ticks]
         max_sp = max(t.spread_pips for t in b_ticks)
+        # Stamp bar with bucket CLOSE UTC timestamp to match OHLCVBar & resample_bars_causal contract
+        bucket_close_epoch = b_epoch + tf_sec
         bars.append(
             OHLCVBar(
                 symbol=sym,
                 timeframe=timeframe,
-                timestamp=datetime.fromtimestamp(b_epoch, tz=UTC),
+                timestamp=datetime.fromtimestamp(bucket_close_epoch, tz=UTC),
                 open=round(mids[0], spec.digits),
                 high=round(max(mids), spec.digits),
                 low=round(min(mids), spec.digits),

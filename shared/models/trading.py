@@ -109,6 +109,12 @@ class MarketContext(BaseModel):
     m15_rsi: float
     current_spread_pips: float
     volatility_regime: str = "normal"  # "low" | "normal" | "high"
+    momentum_regime: str = "neutral"  # strong_bullish|bullish|neutral|bearish|strong_bearish
+    liquidity_regime: str = "normal"  # "high" | "normal" | "thin" | "stressed"
+    stress_score: float = 0.0  # 0.0 (calm) .. 1.0 (crisis/stress)
+    atr_to_median_ratio: float = 1.0
+    previous_regime: MarketRegime | None = None
+    regime_changed: bool = False
     notes: str = ""
 
 
@@ -288,9 +294,13 @@ class ClosedTrade(BaseModel):
     spread_cost_usd: float = 0.0
     commission_usd: float = 0.0
     slippage_cost_usd: float = 0.0
+    swap_cost_usd: float = 0.0
     net_pnl_usd: float
     slippage_pips: float = 0.0
     r_multiple: float = 0.0
+    environment: str = "demo"
+    execution_source: str = "simulated_demo"
+    cost_basis: str = "estimated_model"  # "observed_broker" | "estimated_model"
 
 
 class AccountSnapshot(BaseModel):
@@ -306,6 +316,8 @@ class AccountSnapshot(BaseModel):
     high_water_mark_equity_usd: float
     daily_realized_pnl_usd: float = 0.0
     daily_unrealized_pnl_usd: float = 0.0
+    weekly_realized_pnl_usd: float = 0.0
+    start_of_week_equity_usd: float | None = None
     open_positions_count: int = 0
     total_exposure_usd: float = 0.0
     exposure_by_symbol_usd: dict[str, float] = Field(default_factory=dict)
@@ -321,6 +333,19 @@ class AccountSnapshot(BaseModel):
             return 0.0
         loss = max(0.0, -self.daily_pnl_usd)
         return (loss / self.start_of_day_equity_usd) * 100.0
+
+    @property
+    def weekly_loss_pct(self) -> float:
+        base = (
+            self.start_of_week_equity_usd
+            if self.start_of_week_equity_usd is not None and self.start_of_week_equity_usd > 0
+            else self.start_of_day_equity_usd
+        )
+        if base <= 0:
+            return 0.0
+        weekly_pnl = self.weekly_realized_pnl_usd + self.daily_unrealized_pnl_usd
+        loss = max(0.0, -weekly_pnl)
+        return (loss / base) * 100.0
 
     @property
     def drawdown_pct(self) -> float:
@@ -348,17 +373,18 @@ class ReconciliationDiscrepancy(BaseModel):
 
 
 class ReconciliationReport(BaseModel):
-    """Result of comparing internal positions against broker positions."""
+    """Result of comparing internal positions, pending orders & account state against broker."""
 
     checked_at: datetime = Field(default_factory=utc_now)
     matched_count: int
     internal_count: int
     broker_count: int
     discrepancies: list[ReconciliationDiscrepancy] = Field(default_factory=list)
+    account_discrepancies: list[str] = Field(default_factory=list)
 
     @property
     def is_clean(self) -> bool:
-        return len(self.discrepancies) == 0
+        return len(self.discrepancies) == 0 and len(self.account_discrepancies) == 0
 
 
 class TradeAuditRecord(BaseModel):
@@ -387,9 +413,18 @@ class TradeAuditRecord(BaseModel):
 
 
 class BacktestCostModel(BaseModel):
-    """Realistic transaction cost specification for backtesting."""
+    """Realistic transaction cost specification for backtesting (Foundation 3)."""
 
     spread_pips: float = Field(default=1.2, ge=0.0)
     commission_per_lot_round_turn_usd: float = Field(default=7.0, ge=0.0)
     slippage_pips: float = Field(default=0.3, ge=0.0)
     use_bar_spread_when_available: bool = True
+    enable_overnight_swap: bool = True
+    swap_long_usd_per_lot_day: float | None = None  # Defaults to InstrumentSpec.swap_long
+    swap_short_usd_per_lot_day: float | None = None  # Defaults to InstrumentSpec.swap_short
+    wednesday_triple_swap: bool = True
+    market_impact_bps_per_lot: float = Field(default=0.0, ge=0.0, le=50.0)
+    currency_conversion_bps: float = Field(default=0.0, ge=0.0, le=100.0)
+    volatility_slippage_multiplier: float = Field(default=0.0, ge=0.0, le=5.0)
+    latency_adverse_pips: float = Field(default=0.0, ge=0.0, le=5.0)
+    cost_basis: str = "estimated_model"  # "estimated_model" | "observed_broker"

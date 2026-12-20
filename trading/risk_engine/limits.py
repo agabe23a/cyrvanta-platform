@@ -14,6 +14,7 @@ class RiskLimits(BaseModel):
 
     max_per_trade_pct: float = Field(default=1.0, gt=0.0, le=5.0)
     max_daily_loss_pct: float = Field(default=3.0, gt=0.0, le=15.0)
+    max_weekly_loss_pct: float = Field(default=6.0, gt=0.0, le=25.0)
     max_drawdown_pct: float = Field(default=10.0, gt=0.0, le=30.0)
     max_exposure_pct: float = Field(default=30.0, gt=0.0, le=100.0)
     max_single_instrument_exposure_pct: float = Field(default=15.0, gt=0.0, le=50.0)
@@ -42,9 +43,12 @@ class RiskLimits(BaseModel):
     economic_blackout_enabled: bool = True
     economic_pre_event_minutes: int = Field(default=15, ge=0, le=120)
     economic_post_event_minutes: int = Field(default=15, ge=0, le=120)
-    # Execution microstructure, rollover & margin guardrails
+    # Execution microstructure, rollover, volatility scaling & market-hours guardrails
     max_spread_to_sl_ratio: float = Field(default=0.45, ge=0.05, le=1.0)
     rollover_guard_enabled: bool = False
+    market_hours_guard_enabled: bool = False
+    volatility_scaling_enabled: bool = False
+    volatility_target_atr_ratio: float = Field(default=1.5, gt=0.5, le=5.0)
     enforce_margin_sufficiency: bool = True
     max_slippage_warning_pips: float = Field(default=2.0, gt=0.1, le=20.0)
     allow_live_trading: bool = False
@@ -66,3 +70,6 @@ class KillSwitchState(BaseModel):
     new_trades_disabled: bool = False
     autonomy_mode: AutonomyMode = AutonomyMode.ASSISTED
     authorized_autonomous_strategies: set[str] = Field(default_factory=set)
+    halted_symbols: set[str] = Field(default_factory=set)
+    halted_strategies: set[str] = Field(default_factory=set)
+    halted_desks: set[str] = Field(default_factory=set)

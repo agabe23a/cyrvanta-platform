@@ -3,7 +3,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { ShieldCheck, Copy, Sliders, CheckCircle2, AlertTriangle } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
-import { CyrvantaLoader } from "@/components/motion/CyrvantaLoader";
+import { CyrvantaWorkspaceSkeleton } from "@/components/motion/CyrvantaLoader";
 import { cyrvantaApi } from "@/services/apiClient";
 import { useAuth } from "@/hooks/useAuth";
 
@@ -78,9 +78,7 @@ export default function PortfolioPage() {
       )}
 
       {loading && !status ? (
-        <div className="cy-card">
-          <CyrvantaLoader label="Syncing demo portfolio valuation, Hybrid Copilot hygiene & Prop-Shield followers..." />
-        </div>
+        <CyrvantaWorkspaceSkeleton label="Syncing portfolio valuation, Hybrid Copilot hygiene & Prop-Shield followers..." />
       ) : (
         <>
           <div className="cy-grid-4 cy-tabular" style={{ marginBottom: 16 }}>

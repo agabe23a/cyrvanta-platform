@@ -223,8 +223,13 @@ def compute_correlation_observatory(
         bars = bars_by_symbol.get(sym, [])
         if len(bars) < window + 2:
             continue
-        closes = pd.Series([b.close for b in bars[-window - 1 :]])
-        returns_map[sym] = closes.pct_change().dropna()
+        # Timestamp-index closes so rolling correlation aligns identical UTC timestamps
+        series = pd.Series(
+            [b.close for b in bars[-window - 5 :]],
+            index=[b.timestamp for b in bars[-window - 5 :]],
+        )
+        series = series[~series.index.duplicated(keep="last")].sort_index()
+        returns_map[sym] = series.pct_change().dropna()
 
     if len(returns_map) < 2:
         return {"window": window, "symbols": list(returns_map.keys()), "matrix": {}, "alerts": []}

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 from datetime import datetime
 from typing import Any
@@ -54,12 +55,19 @@ def _sha256_hex(data: str) -> str:
     return hashlib.sha256(data.encode("utf-8")).hexdigest()
 
 
+def _chain_digest(material: str, signing_key: str | None = None) -> str:
+    if signing_key:
+        return hmac.new(signing_key.encode("utf-8"), material.encode("utf-8"), hashlib.sha256).hexdigest()
+    return _sha256_hex(material)
+
+
 class VerifiedPassportLedger:
-    """Append-only SHA-256 hash-chained ledger proving execution & risk-decision integrity."""
+    """Append-only SHA-256 / HMAC-SHA256 hash-chained ledger proving execution & risk-decision integrity."""
 
     GENESIS_HASH = "0" * 64
 
-    def __init__(self) -> None:
+    def __init__(self, *, signing_key: str | None = None) -> None:
+        self._signing_key = signing_key
         self._entries: list[HashChainEntry] = []
         self._passports: dict[str, StrategyPassport] = {}
 
@@ -77,7 +85,7 @@ class VerifiedPassportLedger:
         canonical_payload = json.dumps(payload, sort_keys=True, default=str)
         payload_hash = _sha256_hex(canonical_payload)
         material = f"{seq}|{ts.isoformat()}|{workspace_id}|{event_type}|{payload_hash}|{prev_hash}"
-        entry_hash = _sha256_hex(material)
+        entry_hash = _chain_digest(material, self._signing_key)
         entry = HashChainEntry(
             seq=seq,
             timestamp=ts,
@@ -105,10 +113,15 @@ class VerifiedPassportLedger:
                 f"{e.seq}|{e.timestamp.isoformat()}|{e.workspace_id}|"
                 f"{e.event_type}|{e.payload_hash}|{e.prev_hash}"
             )
-            if _sha256_hex(material) != e.entry_hash:
+            valid_keyed = self._signing_key and hmac.compare_digest(
+                _chain_digest(material, self._signing_key), e.entry_hash
+            )
+            valid_sha = hmac.compare_digest(_sha256_hex(material), e.entry_hash)
+            if not (valid_keyed or valid_sha):
                 return False, f"Hash tamper detected at seq #{e.seq}."
             expected_prev = e.entry_hash
-        return True, f"All {len(self._entries)} cryptographic audit links verified intact."
+        mode = "HMAC-SHA256" if self._signing_key else "SHA-256"
+        return True, f"All {len(self._entries)} cryptographic ({mode}) audit links verified intact."
 
     def issue_passport(
         self,

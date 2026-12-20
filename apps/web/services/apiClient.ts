@@ -15,18 +15,32 @@ export interface ApiErrorShape {
 
 let _refreshInFlight: Promise<string | null> | null = null;
 
+function getCsrfCookie(): string | null {
+  if (typeof document === "undefined") return null;
+  const match = document.cookie
+    .split(";")
+    .map((p) => p.trim())
+    .find((p) => p.startsWith("cyrvanta_csrf_token="));
+  return match ? decodeURIComponent(match.split("=").slice(1).join("=")) : null;
+}
+
 async function tryRefreshAccessToken(): Promise<string | null> {
   if (typeof window === "undefined") return null;
   if (_refreshInFlight) return _refreshInFlight;
   const refreshTok = localStorage.getItem("cyrvanta_refresh_token");
-  if (!refreshTok) return null;
+  const csrf = getCsrfCookie();
+  if (!refreshTok && !csrf) return null;
 
   _refreshInFlight = (async () => {
     try {
       const rr = await fetch(`${API_BASE_URL}/api/v1/auth/refresh`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ refresh_token: refreshTok }),
+        credentials: "include",
+        headers: {
+          "Content-Type": "application/json",
+          ...(csrf ? { "X-CSRF-Token": csrf } : {}),
+        },
+        body: JSON.stringify(refreshTok ? { refresh_token: refreshTok } : {}),
         cache: "no-store",
       });
       if (!rr.ok) {
@@ -58,6 +72,7 @@ export async function apiFetch<T = any>(
   const executeFetch = (bearer: string | null | undefined) =>
     fetch(`${API_BASE_URL}${path}`, {
       ...rest,
+      credentials: "include",
       headers: {
         "Content-Type": "application/json",
         ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}),
@@ -796,11 +811,62 @@ export const cyrvantaApi = {
     apiFetch<any>(`/api/v1/workspaces/${wsId}/analytics/trade-replay/${encodeURIComponent(tradeId)}`, {
       token,
     }),
-  newsSpikeAnalysis: (token: string, wsId: string, symbol = "EURUSD", includeRadar = true) =>
+  newsSpikeAnalysis: (
+    token: string,
+    wsId: string,
+    symbol = "EURUSD",
+    includeRadar = true,
+    timeframe = "M15",
+  ) =>
     apiFetch<any>(
-      `/api/v1/workspaces/${wsId}/news/spike-analysis?symbol=${encodeURIComponent(symbol)}&include_radar=${includeRadar ? "true" : "false"}`,
+      `/api/v1/workspaces/${wsId}/news/spike-analysis?symbol=${encodeURIComponent(symbol)}&include_radar=${includeRadar ? "true" : "false"}&timeframe=${encodeURIComponent(timeframe)}`,
       { token },
     ),
+  newsSpikeAnalyzeCustom: (
+    token: string,
+    wsId: string,
+    body: {
+      symbol: string;
+      headline: string;
+      currency?: string;
+      actual?: string;
+      consensus?: string;
+      previous?: string;
+      impact?: "low" | "medium" | "high";
+      timeframe?: string;
+      include_radar?: boolean;
+    },
+  ) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/news/spike-analyze`, {
+      method: "POST",
+      token,
+      body: JSON.stringify(body),
+    }),
+  runHistorical5Y: (token: string, wsId: string, body: Record<string, unknown>) =>
+    apiFetch<any>(`/api/v1/workspaces/${wsId}/backtests/historical-5y`, {
+      method: "POST",
+      token,
+      body: JSON.stringify(body),
+    }),
+  twoWeekAudit: (token: string, wsId: string, windowDays = 14, environment = "all") =>
+    apiFetch<any>(
+      `/api/v1/workspaces/${wsId}/analytics/two-week-audit?window_days=${windowDays}&environment=${encodeURIComponent(environment)}`,
+      { token },
+    ),
+  downloadAuditBundle: async (token: string, wsId: string) => {
+    const res = await fetch(`${API_BASE_URL}/api/v1/workspaces/${wsId}/analytics/audit-export`, {
+      headers: { Authorization: `Bearer ${token}` },
+      credentials: "include",
+    });
+    if (!res.ok) throw new Error(`Audit export failed (${res.status})`);
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `cyrvanta_audit_bundle_${wsId.slice(0, 8)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  },
   applyTradingStyle: (
     token: string,
     wsId: string,

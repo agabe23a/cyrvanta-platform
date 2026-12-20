@@ -6,7 +6,7 @@ import hashlib
 import json
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from backend.database.models import (
@@ -16,6 +16,7 @@ from backend.database.models import (
     CustomGuardrailModel,
     HybridCopilotStateModel,
     PriceAlertModel,
+    RiskWatermarkModel,
     ScalpBurstStateModel,
     ShadowPlaybookStateModel,
     SimulatedBrokerStateModel,
@@ -24,9 +25,9 @@ from backend.database.models import (
     TradeProposalModel,
 )
 from shared.constants.markets import OrderSide
-from shared.models.trading import ClosedTrade
+from shared.models.trading import AccountSnapshot, ClosedTrade
 from shared.utilities.logging import get_logger
-from shared.utilities.time_utils import ensure_utc
+from shared.utilities.time_utils import ensure_utc, utc_now
 from trading.analytics.passport import HashChainEntry, VerifiedPassportLedger
 from trading.execution.bot_runner import BotAutomationConfig, PendingTradeProposal
 from trading.market_data.alerts import AlertCondition, PriceAlert
@@ -132,11 +133,17 @@ def upsert_price_alert(db: Session, alert: PriceAlert) -> None:
     db.commit()
 
 
-def delete_price_alert_row(db: Session, alert_id: str) -> None:
+def delete_price_alert_row(
+    db: Session, alert_id: str, *, workspace_id: str | None = None
+) -> bool:
     row = db.get(PriceAlertModel, alert_id)
-    if row is not None:
-        db.delete(row)
-        db.commit()
+    if row is None:
+        return False
+    if workspace_id is not None and row.workspace_id != workspace_id:
+        return False
+    db.delete(row)
+    db.commit()
+    return True
 
 
 def load_price_alerts(db: Session, workspace_id: str) -> list[PriceAlert]:
@@ -178,11 +185,17 @@ def save_guardrail_row(db: Session, rule: CustomGuardrailRule) -> None:
     db.commit()
 
 
-def delete_guardrail_row(db: Session, rule_id: str) -> None:
+def delete_guardrail_row(
+    db: Session, rule_id: str, *, workspace_id: str | None = None
+) -> bool:
     row = db.get(CustomGuardrailModel, rule_id)
-    if row is not None:
-        db.delete(row)
-        db.commit()
+    if row is None:
+        return False
+    if workspace_id is not None and row.workspace_id != workspace_id:
+        return False
+    db.delete(row)
+    db.commit()
+    return True
 
 
 def load_guardrail_rows(db: Session, workspace_id: str) -> list[CustomGuardrailRule]:
@@ -443,17 +456,162 @@ def load_live_closed_trades(db: Session, workspace_id: str) -> list[ClosedTrade]
     return out
 
 
+def sync_risk_watermark(
+    db: Session,
+    workspace_id: str,
+    account: AccountSnapshot,
+) -> AccountSnapshot:
+    """Persist and enrich HWM, daily & weekly equity watermarks across restarts."""
+    now = utc_now()
+    day_str = now.strftime("%Y-%m-%d")
+    iso = now.isocalendar()
+    week_str = f"{iso.year}-W{iso.week:02d}"
+    env_key = account.environment.value
+    row = db.scalar(
+        select(RiskWatermarkModel).where(
+            RiskWatermarkModel.workspace_id == workspace_id,
+            RiskWatermarkModel.environment == env_key,
+        )
+    )
+    eq = max(0.01, float(account.equity_usd))
+    hwm_cand = max(eq, float(account.high_water_mark_equity_usd))
+    sod_cand = max(0.01, float(account.start_of_day_equity_usd or eq))
+    if row is None:
+        row = RiskWatermarkModel(
+            workspace_id=workspace_id,
+            environment=env_key,
+            trading_day_utc=day_str,
+            week_key_utc=week_str,
+            start_of_day_equity_usd=round(sod_cand, 2),
+            high_water_mark_equity_usd=round(hwm_cand, 2),
+            weekly_start_equity_usd=round(sod_cand, 2),
+            daily_realized_pnl_usd=round(float(account.daily_realized_pnl_usd), 2),
+            weekly_realized_pnl_usd=round(float(account.weekly_realized_pnl_usd), 2),
+        )
+        db.add(row)
+        db.commit()
+        return account
+
+    changed = False
+    if row.trading_day_utc != day_str:
+        row.trading_day_utc = day_str
+        row.start_of_day_equity_usd = round(eq, 2)
+        row.daily_realized_pnl_usd = round(float(account.daily_realized_pnl_usd), 2)
+        changed = True
+    elif abs(float(account.daily_realized_pnl_usd)) > abs(float(row.daily_realized_pnl_usd)):
+        row.daily_realized_pnl_usd = round(float(account.daily_realized_pnl_usd), 2)
+        changed = True
+
+    if row.week_key_utc != week_str:
+        row.week_key_utc = week_str
+        row.weekly_start_equity_usd = round(eq, 2)
+        row.weekly_realized_pnl_usd = round(float(account.weekly_realized_pnl_usd), 2)
+        changed = True
+    elif abs(float(account.weekly_realized_pnl_usd)) > abs(float(row.weekly_realized_pnl_usd)):
+        row.weekly_realized_pnl_usd = round(float(account.weekly_realized_pnl_usd), 2)
+        changed = True
+
+    if hwm_cand > row.high_water_mark_equity_usd + 1e-6:
+        row.high_water_mark_equity_usd = round(hwm_cand, 2)
+        changed = True
+
+    if changed:
+        db.commit()
+
+    return account.model_copy(
+        update={
+            "high_water_mark_equity_usd": max(
+                float(account.high_water_mark_equity_usd), float(row.high_water_mark_equity_usd), eq
+            ),
+            "start_of_day_equity_usd": float(row.start_of_day_equity_usd),
+            "daily_realized_pnl_usd": float(row.daily_realized_pnl_usd),
+            "weekly_realized_pnl_usd": float(row.weekly_realized_pnl_usd),
+        }
+    )
+
+
+def record_risk_watermark_close(
+    db: Session,
+    workspace_id: str,
+    environment: str,
+    net_pnl_usd: float,
+    equity_usd: float,
+) -> None:
+    """Update persistent daily/weekly PnL & HWM watermarks when any trade closes."""
+    now = utc_now()
+    day_str = now.strftime("%Y-%m-%d")
+    iso = now.isocalendar()
+    week_str = f"{iso.year}-W{iso.week:02d}"
+    row = db.scalar(
+        select(RiskWatermarkModel).where(
+            RiskWatermarkModel.workspace_id == workspace_id,
+            RiskWatermarkModel.environment == environment,
+        )
+    )
+    eq = max(0.01, float(equity_usd))
+    if row is None:
+        row = RiskWatermarkModel(
+            workspace_id=workspace_id,
+            environment=environment,
+            trading_day_utc=day_str,
+            week_key_utc=week_str,
+            start_of_day_equity_usd=round(max(0.01, eq - net_pnl_usd), 2),
+            high_water_mark_equity_usd=round(eq, 2),
+            weekly_start_equity_usd=round(max(0.01, eq - net_pnl_usd), 2),
+            daily_realized_pnl_usd=round(net_pnl_usd, 2),
+            weekly_realized_pnl_usd=round(net_pnl_usd, 2),
+        )
+        db.add(row)
+    else:
+        if row.trading_day_utc != day_str:
+            row.trading_day_utc = day_str
+            row.start_of_day_equity_usd = round(max(0.01, eq - net_pnl_usd), 2)
+            row.daily_realized_pnl_usd = round(net_pnl_usd, 2)
+        else:
+            row.daily_realized_pnl_usd = round(float(row.daily_realized_pnl_usd) + net_pnl_usd, 2)
+        if row.week_key_utc != week_str:
+            row.week_key_utc = week_str
+            row.weekly_start_equity_usd = round(max(0.01, eq - net_pnl_usd), 2)
+            row.weekly_realized_pnl_usd = round(net_pnl_usd, 2)
+        else:
+            row.weekly_realized_pnl_usd = round(float(row.weekly_realized_pnl_usd) + net_pnl_usd, 2)
+        if eq > row.high_water_mark_equity_usd:
+            row.high_water_mark_equity_usd = round(eq, 2)
+    db.commit()
+
+
 def persistence_summary(db: Session, workspace_id: str) -> dict[str, Any]:
     return {
         "bot_state_persisted": db.scalar(
-            select(BotStateModel).where(BotStateModel.workspace_id == workspace_id)
+            select(BotStateModel.id).where(BotStateModel.workspace_id == workspace_id).limit(1)
         )
         is not None,
         "demo_broker_state_persisted": db.scalar(
-            select(SimulatedBrokerStateModel).where(SimulatedBrokerStateModel.workspace_id == workspace_id)
+            select(SimulatedBrokerStateModel.id)
+            .where(SimulatedBrokerStateModel.workspace_id == workspace_id)
+            .limit(1)
         )
         is not None,
-        "persisted_proposals": len(load_proposals(db, workspace_id)),
-        "persisted_alerts": len(load_price_alerts(db, workspace_id)),
-        "persisted_guardrails": len(load_guardrail_rows(db, workspace_id)),
+        "persisted_proposals": int(
+            db.scalar(
+                select(func.count(TradeProposalModel.id)).where(
+                    TradeProposalModel.workspace_id == workspace_id
+                )
+            )
+            or 0
+        ),
+        "persisted_alerts": int(
+            db.scalar(
+                select(func.count(PriceAlertModel.id)).where(PriceAlertModel.workspace_id == workspace_id)
+            )
+            or 0
+        ),
+        "persisted_guardrails": int(
+            db.scalar(
+                select(func.count(CustomGuardrailModel.id)).where(
+                    CustomGuardrailModel.workspace_id == workspace_id
+                )
+            )
+            or 0
+        ),
     }

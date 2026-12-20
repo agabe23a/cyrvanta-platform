@@ -4,7 +4,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { FlaskConical, Trophy, Sliders, Vote, Brain, Building2, ShieldAlert } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
-import { CyrvantaLoader } from "@/components/motion/CyrvantaLoader";
+import { CyrvantaCardSkeleton, CyrvantaTableSkeleton } from "@/components/motion/CyrvantaLoader";
 import { cyrvantaApi } from "@/services/apiClient";
 import { useAuth } from "@/hooks/useAuth";
 
@@ -79,7 +79,10 @@ export default function StrategiesPage() {
       </div>
 
       {loading && strategies.length === 0 ? (
-        <div className="cy-card"><CyrvantaLoader label="Loading quantitative strategies & computing live Regime-Adaptive Meta-Allocator..." /></div>
+        <div style={{ display: "grid", gap: 14 }}>
+          <CyrvantaCardSkeleton count={4} />
+          <CyrvantaTableSkeleton rows={6} />
+        </div>
       ) : (
         <>
           {/* Multi-Timeframe Weighted Voting Engine & Hard Pre-Trade Gates */}
@@ -385,7 +388,7 @@ export default function StrategiesPage() {
               </div>
             </div>
 
-            {busy && <CyrvantaLoader compact label="Running out-of-sample competition with spread & commission drag..." />}
+            {busy && <CyrvantaTableSkeleton rows={5} />}
 
             {!busy && arena && (
               <>

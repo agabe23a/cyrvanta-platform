@@ -530,6 +530,12 @@ def receive_tradingview_webhook(
     workspace = db.get(WorkspaceModel, workspace_id)
     if workspace is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workspace not found.")
+    owner = db.get(UserModel, workspace.owner_id)
+    if owner is None or not owner.is_active or owner.account_status != "active":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Workspace owner account is inactive or suspended.",
+        )
 
     expected = _workspace_webhook_token(settings, workspace.id)
     if not hmac.compare_digest(body.secret.strip(), expected):
@@ -577,6 +583,16 @@ def receive_tradingview_webhook(
     ctx = rt.intelligence.analyze(sym, m15_bars, h4_bars)
     blocks = rt.guardrails.evaluate(workspace_id=workspace.id, symbol=sym, tick=tick, context=ctx)
     if blocks:
+        record_security_audit(
+            db,
+            action="webhook.tradingview.guardrail_block",
+            resource=f"symbol:{sym}",
+            outcome="blocked",
+            user_id=workspace.owner_id,
+            workspace_id=workspace.id,
+            ip_address=request.client.host if request.client else None,
+            details={"blocks": blocks, "strategy_name": body.strategy_name},
+        )
         return {"accepted": False, "blocked_by_guardrails": blocks}
 
     order_kwargs: dict[str, Any] = {
